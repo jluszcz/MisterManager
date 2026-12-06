@@ -246,18 +246,18 @@ impl App {
     /// One or more characters in a form's description field opens the popup;
     /// an empty field, or a form with no description field at all, closes it.
     pub(super) fn refresh_suggestions(&mut self) -> Result<()> {
-        let prefix = self
-            .modal
-            .as_mut()
-            .and_then(Modal::fields_mut)
-            .and_then(|f| f.suggestion_prefix())
-            .unwrap_or_default()
-            .to_string();
+        let (prefix, scope) = match self.modal.as_mut().and_then(Modal::fields_mut) {
+            Some(f) => (
+                f.suggestion_prefix().unwrap_or_default().to_string(),
+                f.suggestion_scope(),
+            ),
+            None => (String::new(), None),
+        };
         if prefix.is_empty() {
             self.popup.clear();
             return Ok(());
         }
-        let hits = txn::autocomplete(&self.db, &prefix, None, Autocomplete::LIMIT)?;
+        let hits = txn::autocomplete(&self.db, &prefix, scope, Autocomplete::LIMIT)?;
         self.popup.set(hits);
         Ok(())
     }
@@ -1211,6 +1211,44 @@ mod tests {
             form(&app).display(TxnField::Account).plain_text(),
             "CC1 — Card One"
         );
+    }
+
+    /// The case suggestions are scoped for: one description on two cards,
+    /// the other card's row the more recent.
+    #[test]
+    fn a_filtered_ledger_suggests_from_its_own_account() {
+        let mut app = app();
+        let cards = account::list_by_kind(&app.db, Kind::Credit).unwrap();
+        let (card_one, card_two) = (cards[0].id, cards[1].id);
+        write(&app.db, card_two, day(2026, 7, 15), -100, "Interest");
+        write(&app.db, card_one, day(2026, 8, 14), -700, "Interest");
+
+        press(&mut app, KeyCode::Char('3'));
+        press(&mut app, KeyCode::Tab);
+        press(&mut app, KeyCode::Tab);
+        press(&mut app, KeyCode::Char('a'));
+        focus(&mut app, TxnField::Description);
+        type_str(&mut app, "Inter");
+
+        let hit = app.popup.selected().expect("\"Interest\" is a suggestion");
+        assert_eq!((hit.account_id, hit.cents), (card_two, Cents(-100)));
+    }
+
+    #[test]
+    fn an_unfiltered_ledger_suggests_from_its_own_kind() {
+        let mut app = app();
+        let savings = account::list_by_kind(&app.db, Kind::Cash).unwrap()[1].id;
+        let card_one = account::list_by_kind(&app.db, Kind::Credit).unwrap()[0].id;
+        write(&app.db, savings, day(2026, 7, 15), 1_200, "Interest");
+        write(&app.db, card_one, day(2026, 8, 14), -700, "Interest");
+
+        press(&mut app, KeyCode::Char('2'));
+        press(&mut app, KeyCode::Char('a'));
+        focus(&mut app, TxnField::Description);
+        type_str(&mut app, "Inter");
+
+        let hit = app.popup.selected().expect("\"Interest\" is a suggestion");
+        assert_eq!((hit.account_id, hit.cents), (savings, Cents(1_200)));
     }
 
     /// Without this the only way out of the popup is `Esc`, which discarded

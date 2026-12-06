@@ -15,7 +15,7 @@ use super::text::{self, Edit, TextBuffer};
 use super::widget::{field_line_labeled, render_fields};
 use crate::db::AccountId;
 use crate::db::account;
-use crate::db::txn::Suggestion;
+use crate::db::txn::{Scope, Suggestion};
 use crate::money::Cents;
 use crate::rate::BasisPoints;
 use anyhow::{Context, Result, ensure};
@@ -446,6 +446,20 @@ impl AccountChoice {
         self.touched = true;
     }
 
+    /// What this selector says about which rows a suggestion should come
+    /// from: the account, once the owner has chosen one; otherwise the kind,
+    /// where every account offered shares one; otherwise nothing.
+    pub(super) fn scope(&self) -> Option<Scope> {
+        if self.touched {
+            return self.selected().map(|a| Scope::Account(a.id));
+        }
+        let kind = self.accounts.first()?.kind;
+        self.accounts
+            .iter()
+            .all(|a| a.kind == kind)
+            .then_some(Scope::Kind(kind))
+    }
+
     /// Move to the suggestion's account, unless the owner has already chosen
     /// one. A suggestion naming an account this form was not handed moves
     /// nothing.
@@ -809,6 +823,11 @@ pub(super) trait FormFields {
     }
 
     fn apply_suggestion(&mut self, _hit: &Suggestion) {}
+
+    /// Which rows the suggestions prefer. `None` ranks them all alike.
+    fn suggestion_scope(&self) -> Option<Scope> {
+        None
+    }
 }
 
 /// One labelled, prefilled field. Backs the Planning screen's `e`.
@@ -945,13 +964,41 @@ mod tests {
     use super::*;
     use crate::db::AccountId;
     use crate::db::account;
-    use crate::test_support::{cash, day};
+    use crate::db::txn::Scope;
+    use crate::test_support::{cash, credit, day};
     use crate::tui::Account;
     use ratatui::crossterm::event::{KeyCode, KeyModifiers};
 
     /// The two accounts a label's account segment is resolved against.
     fn accounts() -> Vec<account::Account> {
         vec![cash(1, "CHK"), cash(2, "SAV")]
+    }
+
+    #[test]
+    fn a_touched_choice_scopes_to_its_account() {
+        let choice = AccountChoice::preselected(accounts(), Some(AccountId(2)));
+        assert_eq!(choice.scope(), Some(Scope::Account(AccountId(2))));
+    }
+
+    #[test]
+    fn an_untouched_choice_over_one_kind_scopes_to_that_kind() {
+        let choice = AccountChoice::untouched(accounts());
+        assert_eq!(choice.scope(), Some(Scope::Kind(account::Kind::Cash)));
+    }
+
+    /// The recurring form offers every kind at once, so an untouched selector
+    /// there says nothing about which ledger the row is for.
+    #[test]
+    fn an_untouched_choice_over_mixed_kinds_has_no_scope() {
+        let choice = AccountChoice::untouched(vec![cash(1, "CHK"), credit(3, "CC1")]);
+        assert_eq!(choice.scope(), None);
+    }
+
+    #[test]
+    fn stepping_an_untouched_choice_scopes_to_the_account_stepped_to() {
+        let mut choice = AccountChoice::untouched(accounts());
+        choice.step(Step::NEXT);
+        assert_eq!(choice.scope(), Some(Scope::Account(AccountId(2))));
     }
 
     fn ctrl(c: char) -> KeyEvent {

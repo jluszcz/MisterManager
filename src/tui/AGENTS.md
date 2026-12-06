@@ -684,6 +684,13 @@ deferred to nothing.
   so the two forms that carry one cannot come to answer it differently. `TransferForm` takes no
   account from a suggestion at all — a one-sided row's account says nothing about which side of a transfer
   it belongs on.
+- **Suggestions prefer the rows the form is entering for.** `AccountChoice::scope` is the one
+  answer: the chosen account once the hand or the filter has said one, else the kind every offered
+  account shares, else nothing — so `All` on a ledger still prefers its own kind, and the recurring
+  form, which offers both kinds, prefers nothing until an account is picked. `txn::autocomplete`
+  ranks in-scope descriptions first and fills each from its latest in-scope row, so `Interest`
+  brings this account's figure rather than whichever account earned last; out-of-scope descriptions
+  follow rather than vanish.
 - **A form's prefilled fields lead, and it opens on the first field the hand has to fill.** Those
   are two rules, and on `TxnForm` they point at different fields: the account arrives from the
   ledger's own filter and the date from the last row added, so `TxnField::ORDER` runs
