@@ -440,25 +440,82 @@ pub struct Suggestion {
     pub description: String,
     pub account_id: AccountId,
     pub cents: Cents,
+    /// Uses at the nearest tier of the scope this description reaches -- the
+    /// count it was ranked by, which is why two suggestions in one list may
+    /// be counting different rows.
     pub uses: i64,
 }
 
-/// Descriptions starting with `prefix`, most-used first, ties broken by most
-/// recent. The account and amount come from the most recent use, so the entry
-/// form can prefill them.
-pub fn autocomplete(db: &Db, prefix: &str, limit: i64) -> Result<Vec<Suggestion>> {
-    // SQLite's bare-column rule: with MAX(date) in the select list, the bare
-    // columns come from the row that produced that maximum.
+/// What a form is entering a row for, which its suggestions prefer: the one
+/// account it has settled on, or failing that the kind every account it
+/// offers shares.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scope {
+    Account(AccountId),
+    Kind(Kind),
+}
+
+/// Descriptions starting with `prefix`.
+///
+/// A `scope` puts each row in a tier: the scoped account, then the scoped
+/// kind -- an account's own kind, under `Scope::Account` -- then anywhere.
+/// A description ranks by the nearest tier it reaches, then by its uses and
+/// latest date *within* that tier, and its account and amount come from its
+/// most recent row there. That is the reason a scope exists: one description
+/// recurs across accounts (`Interest`) with figures only right for their own,
+/// and cash and credit rows are signed opposite ways, so a figure off the
+/// other kind would land in the wrong direction. Descriptions used only in
+/// the furthest tier still follow rather than vanishing. With no scope every
+/// row is in that tier, which is the plain ranking: most-used first, ties
+/// broken by most recent.
+///
+/// Two rows on one date fill from the one entered last.
+pub fn autocomplete(
+    db: &Db,
+    prefix: &str,
+    scope: Option<Scope>,
+    limit: i64,
+) -> Result<Vec<Suggestion>> {
+    // `?3` is the scoped account and `?4` the scoped kind, either unbound; an
+    // account scope's kind is its account's. An unbound one compares as NULL,
+    // which matches no `WHEN`.
     let mut stmt = db.conn.prepare(
-        "SELECT description, account_id, cents, COUNT(*) AS uses, MAX(date) AS last_used
-           FROM txn
-          WHERE description LIKE ?1 ESCAPE '\\'
-          GROUP BY description
-          ORDER BY uses DESC, last_used DESC
+        "WITH hits AS (
+             SELECT t.id, t.description, t.account_id, t.cents, t.date,
+                    CASE
+                        WHEN t.account_id = ?3 THEN 2
+                        WHEN a.kind = COALESCE(?4, (SELECT kind FROM account WHERE id = ?3))
+                            THEN 1
+                        ELSE 0
+                    END AS tier
+               FROM txn t JOIN account a ON a.id = t.account_id
+              WHERE t.description LIKE ?1 ESCAPE '\\'
+         ), reached AS (
+             SELECT *, MAX(tier) OVER (PARTITION BY description) AS best
+               FROM hits
+         ), ranked AS (
+             SELECT description, account_id, cents, best,
+                    ROW_NUMBER() OVER fill AS rn,
+                    SUM(tier = best) OVER d AS uses,
+                    MAX(CASE WHEN tier = best THEN date END) OVER d AS last_used
+               FROM reached
+             WINDOW d AS (PARTITION BY description),
+                    fill AS (PARTITION BY description
+                             ORDER BY tier DESC, date DESC, id DESC)
+         )
+         SELECT description, account_id, cents, uses
+           FROM ranked
+          WHERE rn = 1
+          ORDER BY best DESC, uses DESC, last_used DESC
           LIMIT ?2",
     )?;
     let pattern = format!("{}%", like_escape(prefix));
-    let rows = stmt.query_map(params![pattern, limit], |r| {
+    let (account, kind) = match scope {
+        Some(Scope::Account(id)) => (Some(id), None),
+        Some(Scope::Kind(kind)) => (None, Some(kind.as_str())),
+        None => (None, None),
+    };
+    let rows = stmt.query_map(params![pattern, limit, account, kind], |r| {
         Ok(Suggestion {
             description: r.get(0)?,
             account_id: r.get(1)?,
@@ -865,7 +922,7 @@ mod tests {
         add(&db, card_one, day(2026, 7, 1), 1_499, "Movies");
         add(&db, card_one, day(2026, 8, 1), 950, "Mother's Day");
 
-        let hits = autocomplete(&db, "M", 10).unwrap();
+        let hits = autocomplete(&db, "M", None, 10).unwrap();
         assert_eq!(hits[0].description, "MBTA");
         assert_eq!(hits[1].description, "Movies");
         // The prefill carries the most recent (2026-07-01) account and
@@ -874,7 +931,7 @@ mod tests {
         assert_eq!(hits[1].account_id, card_one);
 
         // Prefix must actually filter.
-        let hits = autocomplete(&db, "MB", 10).unwrap();
+        let hits = autocomplete(&db, "MB", None, 10).unwrap();
         assert_eq!(hits.len(), 1);
     }
 
@@ -888,12 +945,101 @@ mod tests {
         add(&db, card_one, day(2026, 1, 10), 200, "Zoo");
         add(&db, card_one, day(2026, 1, 20), 200, "Zoo");
 
-        let hits = autocomplete(&db, "Z", 10).unwrap();
+        let hits = autocomplete(&db, "Z", None, 10).unwrap();
         assert_eq!(
             hits[0].description, "Zoo",
             "more recent last use must rank first on a tie"
         );
         assert_eq!(hits[1].description, "Zebra");
+    }
+
+    /// The case the scope exists for: one description in two accounts, where
+    /// the other account's row is the more recent.
+    #[test]
+    fn an_account_scope_prefills_from_that_accounts_latest_row() {
+        let (db, checking, savings, _) = fixture();
+        add(&db, savings, day(2026, 7, 1), 300, "Interest");
+        add(&db, checking, day(2026, 8, 1), 5, "Interest");
+
+        let hits = autocomplete(&db, "Int", Some(Scope::Account(savings)), 10).unwrap();
+        assert_eq!((hits[0].account_id, hits[0].cents), (savings, Cents(300)));
+    }
+
+    #[test]
+    fn in_scope_descriptions_rank_ahead_of_more_used_ones_outside_it() {
+        let (db, checking, _, card_one) = fixture();
+        for i in 1..=5 {
+            add(&db, card_one, day(2026, 1, i), 240, "MBTA");
+        }
+        add(&db, checking, day(2026, 2, 1), 1_000, "Movies");
+
+        let hits = autocomplete(&db, "M", Some(Scope::Kind(Kind::Cash)), 10).unwrap();
+        let names: Vec<&str> = hits.iter().map(|h| h.description.as_str()).collect();
+        assert_eq!(names, ["Movies", "MBTA"]);
+        // Out of scope, but still offered, filling from its own latest row.
+        assert_eq!(hits[1].account_id, card_one);
+    }
+
+    #[test]
+    fn a_description_never_used_in_scope_prefills_from_its_latest_row_anywhere() {
+        let (db, checking, savings, card_one) = fixture();
+        add(&db, card_one, day(2026, 7, 1), 900, "Interest");
+        add(&db, savings, day(2026, 8, 1), 300, "Interest");
+
+        let hits = autocomplete(&db, "Int", Some(Scope::Account(checking)), 10).unwrap();
+        assert_eq!((hits[0].account_id, hits[0].cents), (savings, Cents(300)));
+    }
+
+    /// Cash and credit rows are signed opposite ways, so a figure lifted off
+    /// the other kind would be the wrong direction in this ledger.
+    #[test]
+    fn an_account_scope_falls_back_to_its_own_kind_before_any_other() {
+        let (db, checking, savings, card_one) = fixture();
+        add(&db, savings, day(2026, 7, 1), 300, "Interest");
+        add(&db, card_one, day(2026, 8, 1), 900, "Interest");
+
+        let hits = autocomplete(&db, "Int", Some(Scope::Account(checking)), 10).unwrap();
+        assert_eq!((hits[0].account_id, hits[0].cents), (savings, Cents(300)));
+    }
+
+    #[test]
+    fn an_account_scope_ranks_its_kind_ahead_of_the_other_kind() {
+        let (db, checking, savings, card_one) = fixture();
+        for i in 1..=5 {
+            add(&db, card_one, day(2026, 1, i), 240, "MBTA");
+        }
+        add(&db, savings, day(2026, 2, 1), 1_000, "Movies");
+        add(&db, checking, day(2026, 2, 2), 50, "Mail");
+
+        let hits = autocomplete(&db, "M", Some(Scope::Account(checking)), 10).unwrap();
+        let names: Vec<&str> = hits.iter().map(|h| h.description.as_str()).collect();
+        assert_eq!(names, ["Mail", "Movies", "MBTA"]);
+    }
+
+    #[test]
+    fn in_scope_ranking_counts_uses_inside_the_scope_only() {
+        let (db, checking, savings, _) = fixture();
+        // "Zoo" is used more overall but only once in SAV; "Zebra" twice there.
+        for i in 1..=4 {
+            add(&db, checking, day(2026, 1, i), 100, "Zoo");
+        }
+        add(&db, savings, day(2026, 1, 10), 100, "Zoo");
+        add(&db, savings, day(2026, 1, 11), 200, "Zebra");
+        add(&db, savings, day(2026, 1, 12), 200, "Zebra");
+
+        let hits = autocomplete(&db, "Z", Some(Scope::Account(savings)), 10).unwrap();
+        assert_eq!(hits[0].description, "Zebra");
+        assert_eq!(hits[0].uses, 2);
+    }
+
+    #[test]
+    fn two_rows_on_one_day_in_scope_prefill_from_the_one_entered_last() {
+        let (db, _, savings, _) = fixture();
+        add(&db, savings, day(2026, 7, 1), 100, "Interest");
+        add(&db, savings, day(2026, 7, 1), 200, "Interest");
+
+        let hits = autocomplete(&db, "Int", Some(Scope::Account(savings)), 10).unwrap();
+        assert_eq!(hits[0].cents, Cents(200));
     }
 
     fn descriptions(rows: &[Txn]) -> Vec<&str> {

@@ -12,7 +12,7 @@ use super::form::{
 use crate::db::RecurringTxnId;
 use crate::db::account::Account;
 use crate::db::recurring_txn::{Cadence, NewRecurringTxn, RecurringTxn};
-use crate::db::txn::Suggestion;
+use crate::db::txn::{Scope, Suggestion};
 use crate::money::Cents;
 use anyhow::{Result, ensure};
 use chrono::NaiveDate;
@@ -412,6 +412,10 @@ impl FormFields for RecurringTxnForm {
 
     fn suggestion_prefix(&self) -> Option<&str> {
         (self.focus == RecurringTxnField::Description).then(|| self.description.value())
+    }
+
+    fn suggestion_scope(&self) -> Option<Scope> {
+        self.account.scope()
     }
 
     /// The description always, the amount and the account only if the user

@@ -17,7 +17,7 @@ use super::form::{
 };
 use super::widget::{field_stack, render_fields, render_popup};
 use crate::db::account::{self, Kind};
-use crate::db::txn::{NewTxn, Suggestion, Txn};
+use crate::db::txn::{NewTxn, Scope, Suggestion, Txn};
 use crate::db::{AccountId, TxnId};
 use crate::money::Cents;
 use anyhow::{Context, Result, ensure};
@@ -183,6 +183,10 @@ impl FormFields for TxnForm {
 
     fn suggestion_prefix(&self) -> Option<&str> {
         (self.focus == TxnField::Description).then(|| self.description.value())
+    }
+
+    fn suggestion_scope(&self) -> Option<Scope> {
+        self.account.scope()
     }
 
     /// Take a suggestion: the description always, the account and amount only
