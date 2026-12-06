@@ -440,6 +440,9 @@ pub struct Suggestion {
     pub description: String,
     pub account_id: AccountId,
     pub cents: Cents,
+    /// Uses at the nearest tier of the scope this description reaches -- the
+    /// count it was ranked by, which is why two suggestions in one list may
+    /// be counting different rows.
     pub uses: i64,
 }
 
@@ -454,14 +457,17 @@ pub enum Scope {
 
 /// Descriptions starting with `prefix`.
 ///
-/// With a `scope`, descriptions used inside it come first, ranked by their
-/// uses and latest date *inside* it, and each one's account and amount come
-/// from its most recent in-scope row -- the reason a scope exists, since one
-/// description recurs across accounts (`Interest`) with figures that are only
-/// right for their own. Descriptions used only outside the scope follow
-/// rather than vanishing, filling from their most recent row anywhere. With
-/// no scope every row is outside it, which is the plain ranking: most-used
-/// first, ties broken by most recent.
+/// A `scope` puts each row in a tier: the scoped account, then the scoped
+/// kind -- an account's own kind, under `Scope::Account` -- then anywhere.
+/// A description ranks by the nearest tier it reaches, then by its uses and
+/// latest date *within* that tier, and its account and amount come from its
+/// most recent row there. That is the reason a scope exists: one description
+/// recurs across accounts (`Interest`) with figures only right for their own,
+/// and cash and credit rows are signed opposite ways, so a figure off the
+/// other kind would land in the wrong direction. Descriptions used only in
+/// the furthest tier still follow rather than vanishing. With no scope every
+/// row is in that tier, which is the plain ranking: most-used first, ties
+/// broken by most recent.
 ///
 /// Two rows on one date fill from the one entered last.
 pub fn autocomplete(
@@ -470,32 +476,37 @@ pub fn autocomplete(
     scope: Option<Scope>,
     limit: i64,
 ) -> Result<Vec<Suggestion>> {
-    // `?3` and `?4` are the scope's two spellings, at most one bound; an
-    // unbound one compares as NULL, which `IS 1` reads as out of scope.
+    // `?3` is the scoped account and `?4` the scoped kind, either unbound; an
+    // account scope's kind is its account's. An unbound one compares as NULL,
+    // which matches no `WHEN`.
     let mut stmt = db.conn.prepare(
         "WITH hits AS (
              SELECT t.id, t.description, t.account_id, t.cents, t.date,
-                    (t.account_id = ?3 OR a.kind = ?4) IS 1 AS in_scope
+                    CASE
+                        WHEN t.account_id = ?3 THEN 2
+                        WHEN a.kind = COALESCE(?4, (SELECT kind FROM account WHERE id = ?3))
+                            THEN 1
+                        ELSE 0
+                    END AS tier
                FROM txn t JOIN account a ON a.id = t.account_id
               WHERE t.description LIKE ?1 ESCAPE '\\'
-         ), ranked AS (
-             SELECT description, account_id, cents,
-                    ROW_NUMBER() OVER fill AS rn,
-                    SUM(in_scope) OVER d AS scoped_uses,
-                    MAX(CASE WHEN in_scope THEN date END) OVER d AS scoped_last,
-                    COUNT(*) OVER d AS uses,
-                    MAX(date) OVER d AS last_used
+         ), reached AS (
+             SELECT *, MAX(tier) OVER (PARTITION BY description) AS best
                FROM hits
+         ), ranked AS (
+             SELECT description, account_id, cents, best,
+                    ROW_NUMBER() OVER fill AS rn,
+                    SUM(tier = best) OVER d AS uses,
+                    MAX(CASE WHEN tier = best THEN date END) OVER d AS last_used
+               FROM reached
              WINDOW d AS (PARTITION BY description),
                     fill AS (PARTITION BY description
-                             ORDER BY in_scope DESC, date DESC, id DESC)
+                             ORDER BY tier DESC, date DESC, id DESC)
          )
-         SELECT description, account_id, cents,
-                CASE WHEN scoped_uses > 0 THEN scoped_uses ELSE uses END
+         SELECT description, account_id, cents, uses
            FROM ranked
           WHERE rn = 1
-          ORDER BY scoped_uses > 0 DESC, scoped_uses DESC, scoped_last DESC,
-                   uses DESC, last_used DESC
+          ORDER BY best DESC, uses DESC, last_used DESC
           LIMIT ?2",
     )?;
     let pattern = format!("{}%", like_escape(prefix));
@@ -977,6 +988,32 @@ mod tests {
 
         let hits = autocomplete(&db, "Int", Some(Scope::Account(checking)), 10).unwrap();
         assert_eq!((hits[0].account_id, hits[0].cents), (savings, Cents(300)));
+    }
+
+    /// Cash and credit rows are signed opposite ways, so a figure lifted off
+    /// the other kind would be the wrong direction in this ledger.
+    #[test]
+    fn an_account_scope_falls_back_to_its_own_kind_before_any_other() {
+        let (db, checking, savings, card_one) = fixture();
+        add(&db, savings, day(2026, 7, 1), 300, "Interest");
+        add(&db, card_one, day(2026, 8, 1), 900, "Interest");
+
+        let hits = autocomplete(&db, "Int", Some(Scope::Account(checking)), 10).unwrap();
+        assert_eq!((hits[0].account_id, hits[0].cents), (savings, Cents(300)));
+    }
+
+    #[test]
+    fn an_account_scope_ranks_its_kind_ahead_of_the_other_kind() {
+        let (db, checking, savings, card_one) = fixture();
+        for i in 1..=5 {
+            add(&db, card_one, day(2026, 1, i), 240, "MBTA");
+        }
+        add(&db, savings, day(2026, 2, 1), 1_000, "Movies");
+        add(&db, checking, day(2026, 2, 2), 50, "Mail");
+
+        let hits = autocomplete(&db, "M", Some(Scope::Account(checking)), 10).unwrap();
+        let names: Vec<&str> = hits.iter().map(|h| h.description.as_str()).collect();
+        assert_eq!(names, ["Mail", "Movies", "MBTA"]);
     }
 
     #[test]
