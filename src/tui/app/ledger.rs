@@ -257,7 +257,7 @@ impl App {
             self.popup.clear();
             return Ok(());
         }
-        let hits = txn::autocomplete(&self.db, &prefix, Autocomplete::LIMIT)?;
+        let hits = txn::autocomplete(&self.db, &prefix, None, Autocomplete::LIMIT)?;
         self.popup.set(hits);
         Ok(())
     }
