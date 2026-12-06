@@ -970,6 +970,16 @@ mod tests {
     }
 
     #[test]
+    fn a_description_never_used_in_scope_prefills_from_its_latest_row_anywhere() {
+        let (db, checking, savings, card_one) = fixture();
+        add(&db, card_one, day(2026, 7, 1), 900, "Interest");
+        add(&db, savings, day(2026, 8, 1), 300, "Interest");
+
+        let hits = autocomplete(&db, "Int", Some(Scope::Account(checking)), 10).unwrap();
+        assert_eq!((hits[0].account_id, hits[0].cents), (savings, Cents(300)));
+    }
+
+    #[test]
     fn in_scope_ranking_counts_uses_inside_the_scope_only() {
         let (db, checking, savings, _) = fixture();
         // "Zoo" is used more overall but only once in SAV; "Zebra" twice there.
