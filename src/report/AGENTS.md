@@ -210,7 +210,12 @@ about a figure, one of them is wrong.
   time, and every line is inked by class (`ln a-<color>`, `ln total`) in `currentColor`, so the
   tokens are the only thing that colors one. They span the whole history, since a page has no key
   to move the screen's window, and share the screen's one scale for the screen's reason. They are
-  stacked rather than side by side, each being half a phone otherwise. **The readout is the chart's
+  side by side wherever two fit and stacked under that, each being half a phone otherwise: the
+  script gathers a run of `Chart` blocks into one `.charts` row, the way Savings sets its
+  containers, and each fills the row's width when the two stack. The row's columns are
+  `auto-fill`, so a chart drawn beside the other's empty note keeps one column rather than
+  spreading across both. An axis label is sized in `viewBox` units, so the script caps it at
+  `AXIS_PX` on screen however wide a chart is drawn. **The readout is the chart's
   figures, not the script's**: `view::Hover` carries, per month, its `x` in the SVG's `viewBox`, its
   label, and each line's height and its figure to the nearest thousand (`$54K`), or tenth of a
   million from a million on (`$1.2M`), by legend index, so the script only snaps the pointer to the
