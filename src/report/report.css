@@ -107,9 +107,10 @@ button.goal:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
 .ra>:nth-child(4){grid-area:2/2;font-size:.82rem;color:var(--mut)}
 .ra.hd>*{font-size:inherit}
 .chart{max-width:32rem}
+.charts .chart{max-width:none}
 svg.chart{display:block;width:100%;height:auto}
 svg.chart line.grid{stroke:var(--rule);stroke-width:1}
-svg.chart text.axis{fill:var(--mut);font-size:10px}
+svg.chart text.axis{fill:var(--mut);font-size:var(--axis,10px)}
 .ln{stroke:currentColor}
 circle.ln{fill:currentColor}
 /* The readout: a guide, a dot on each line and a box of figures beside the
@@ -164,6 +165,7 @@ nav.tabs,footer{padding-left:max(16px,env(safe-area-inset-left),calc(50% - 36rem
 .sv>:nth-child(4){font-weight:inherit}
 .meter{display:none}
 #savings-panel .groups{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,30rem),1fr));gap:0 2rem}
+.charts{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,24rem),1fr));gap:0 2rem}
 .fs{grid-template-columns:minmax(0,1fr) repeat(3,6rem)}
 .fh{grid-template-columns:minmax(0,1fr) 8rem 7rem}
 .fh>:nth-child(2){text-align:right}

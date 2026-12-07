@@ -409,8 +409,8 @@ fn chart_block(
 }
 
 /// The Retirement tab: the title, the standings, a year's withdrawal, the
-/// milestones, the accounts behind them, and both charts -- stacked, since side
-/// by side they would each get half a phone, and over the whole history, since
+/// milestones, the accounts behind them, and both charts -- side by side where
+/// two fit and stacked on a phone, and over the whole history, since
 /// a page has no key to move a window. The milestones stand on their own, as on
 /// the screen; only the withdrawal and the account list need something marked.
 pub(super) fn view(r: &Retirement, history: Option<&Charts>, acc: &mut Accounts) -> TabView {

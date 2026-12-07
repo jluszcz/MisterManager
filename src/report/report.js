@@ -287,12 +287,26 @@
     });
   }
 
+  // An axis label is sized in the viewBox's units, so it grows with the
+  // chart; past AXIS_PX on screen it is held there, or a chart given a whole
+  // tablet's width labels itself at twice the size of the text around it.
+  var AXIS_PX = 14;
+  function axis(svg) {
+    if (!svg || typeof ResizeObserver === "undefined") return;
+    var box = svg.viewBox.baseVal;
+    new ResizeObserver(function () {
+      var w = svg.getBoundingClientRect().width;
+      if (w) svg.style.setProperty("--axis", Math.min(10, AXIS_PX * box.width / w) + "px");
+    }).observe(svg);
+  }
+
   function chart(b) {
     var wrap = el("div", "chart");
     wrap.appendChild(el("h4", null, b.title));
     var plot = el("div", "plot");
     plot.innerHTML = b.svg;
     wrap.appendChild(plot);
+    axis(plot.querySelector("svg"));
     readout(plot, b);
     wrap.appendChild(legend(b.legend.map(keyed)));
     return wrap;
@@ -321,18 +335,26 @@
   }
 
   // A heading opens a group that holds what follows it up to the next one,
-  // so Savings can set its containers side by side.
+  // so Savings can set its containers side by side. A run of charts shares a
+  // row of its own, for the same reason.
   function draw(tab) {
     var panel = document.getElementById(tab.id + "-panel");
     if (!panel) return;
     var into = panel;
+    var charts = null;
     var groups = el("div", "groups");
     tab.blocks.forEach(function (b) {
       if (b.t === "Heading") {
         into = el("div", "group");
         groups.appendChild(into);
       }
-      into.appendChild(block(b));
+      if (b.t !== "Chart") {
+        charts = null;
+      } else if (!charts) {
+        charts = el("div", "charts");
+        into.appendChild(charts);
+      }
+      (charts || into).appendChild(block(b));
     });
     if (groups.childNodes.length) panel.appendChild(groups);
   }
