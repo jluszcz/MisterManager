@@ -23,6 +23,7 @@ use crate::money::Cents;
 use anyhow::{Context, Result, ensure};
 use chrono::NaiveDate;
 use ratatui::Frame;
+use std::collections::HashMap;
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum TxnField {
@@ -309,6 +310,10 @@ pub struct TransferForm {
     /// compares an account against every id but its own, so a second copy of
     /// the account being spelled is inert.
     spelling: Vec<account::Account>,
+    /// `p`'s per-card due dates, and the date the field opened on for a card
+    /// with none. Empty under `t`.
+    next_payments: HashMap<AccountId, NaiveDate>,
+    opened_on: Option<NaiveDate>,
 }
 
 impl TransferForm {
@@ -364,6 +369,8 @@ impl TransferForm {
             from,
             to_accounts: accounts,
             to,
+            next_payments: HashMap::new(),
+            opened_on: None,
         })
     }
 
@@ -379,11 +386,16 @@ impl TransferForm {
     /// The `To` selector takes no adjustment as `transfer`'s does: the two
     /// lists here are disjoint by kind, so no card the destination opens on
     /// can be the cash account paying it.
+    ///
+    /// `next_payments` is [`crate::transfer::next_payments`]: the date opens
+    /// on the selected card's next due day and follows the card as `To`
+    /// cycles, until the owner sets it. A card never paid opens on `date`.
     pub(super) fn payment(
         accounts: Vec<account::Account>,
         date: DateField,
         default_from: Option<AccountId>,
         default_to: Option<AccountId>,
+        next_payments: HashMap<AccountId, NaiveDate>,
     ) -> Result<TransferForm> {
         let cards: Vec<account::Account> = accounts
             .iter()
@@ -400,7 +412,6 @@ impl TransferForm {
         let mut form = TransferForm {
             focus: TransferField::Date,
             kind: TransferKind::Payment,
-            date,
             amount: Field::default(),
             description: Field::default(),
             from: opening_index(&cash, default_from),
@@ -408,8 +419,12 @@ impl TransferForm {
             to: opening_index(&cards, default_to),
             from_accounts: cash,
             to_accounts: cards,
+            opened_on: date.parse().ok(),
+            date,
+            next_payments,
         };
         form.refresh_payment_description();
+        form.refresh_payment_date();
         Ok(form)
     }
 
@@ -425,6 +440,22 @@ impl TransferForm {
                 "Transfer — Tab field · ←/→ account · Enter save · Esc cancel"
             }
             TransferKind::Payment => "Payment — Tab field · ←/→ account · Enter save · Esc cancel",
+        }
+    }
+
+    /// Keep the date on the selected card's next due day, until the user
+    /// sets it -- the same rule the description follows.
+    fn refresh_payment_date(&mut self) {
+        if self.kind != TransferKind::Payment || self.date.is_touched() {
+            return;
+        }
+        let due = self
+            .to_accounts
+            .get(self.to)
+            .and_then(|card| self.next_payments.get(&card.id).copied())
+            .or(self.opened_on);
+        if let Some(due) = due {
+            self.date.fill(due);
         }
     }
 
@@ -530,6 +561,7 @@ impl FormFields for TransferForm {
             TransferField::To => {
                 self.to = step_index(self.to, self.to_accounts.len(), step.direction());
                 self.refresh_payment_description();
+                self.refresh_payment_date();
             }
             TransferField::Date | TransferField::Amount | TransferField::Description => {}
         }
@@ -824,7 +856,9 @@ mod tests {
     #[test]
     fn a_payment_between_a_code_both_kinds_hold_spells_the_two_apart() {
         let all = vec![imported(cash(1, "CHK")), imported(credit(2, "CHK"))];
-        let form = TransferForm::payment(all, DateField::today(today()), None, None).unwrap();
+        let form =
+            TransferForm::payment(all, DateField::today(today()), None, None, HashMap::new())
+                .unwrap();
         assert_eq!(form.display(TransferField::From).plain_text(), "CHK — Cash");
         assert_eq!(form.display(TransferField::To).plain_text(), "CHK — Credit");
     }
@@ -1152,6 +1186,7 @@ mod tests {
             DateField::today(day(2026, 9, 8)),
             Some(default),
             None,
+            HashMap::new(),
         )
         .unwrap();
         let paid = commit_with(form, "100");
@@ -1190,6 +1225,38 @@ mod tests {
     /// `insert_transfer` already handles the sign — a credit destination
     /// sheds debt, so both legs come out negative — but the form must not
     /// offer a destination that would make that wrong.
+    /// The date is the selected card's next due day and follows `To` until
+    /// the owner sets it; a card never paid opens on the date handed in.
+    #[test]
+    fn a_payments_date_follows_the_cards_next_due_day_until_set() {
+        let due = HashMap::from([(AccountId(3), day(2027, 1, 8))]);
+        let mut form = TransferForm::payment(
+            all_accounts(),
+            DateField::today(day(2026, 12, 12)),
+            None,
+            None,
+            due,
+        )
+        .unwrap();
+        assert_eq!(form.display(TransferField::Date).plain_text(), "2027-01-08");
+
+        walk_until!(form.focus == TransferField::To, form.next_field());
+        form.choice(Step::NEXT);
+        assert_eq!(form.display(TransferField::Date).plain_text(), "2026-12-12");
+        form.choice(Step::NEXT);
+        assert_eq!(form.display(TransferField::Date).plain_text(), "2027-01-08");
+
+        walk_until!(form.focus == TransferField::Date, form.next_field());
+        form.choice(Step::NEXT);
+        walk_until!(form.focus == TransferField::To, form.next_field());
+        form.choice(Step::NEXT);
+        assert_eq!(
+            form.display(TransferField::Date).plain_text(),
+            "2027-01-09",
+            "a date the owner stepped is theirs"
+        );
+    }
+
     #[test]
     fn a_payment_offers_only_credit_destinations() {
         let form = TransferForm::payment(
@@ -1197,6 +1264,7 @@ mod tests {
             DateField::today(day(2026, 9, 8)),
             None,
             None,
+            HashMap::new(),
         )
         .unwrap();
         assert_eq!(
@@ -1308,6 +1376,7 @@ mod tests {
             DateField::today(day(2026, 9, 8)),
             None,
             None,
+            HashMap::new(),
         )
         .unwrap();
         assert_eq!(
@@ -1334,6 +1403,7 @@ mod tests {
             DateField::today(day(2026, 9, 8)),
             None,
             None,
+            HashMap::new(),
         )
         .unwrap();
         assert_eq!(
@@ -1370,6 +1440,7 @@ mod tests {
             DateField::today(day(2026, 9, 8)),
             None,
             None,
+            HashMap::new(),
         )
         .unwrap();
         walk_until!(form.focus == TransferField::From, form.next_field());
@@ -1386,8 +1457,14 @@ mod tests {
 
     #[test]
     fn a_payment_with_no_card_to_pay_is_refused() {
-        let err = TransferForm::payment(accounts(), DateField::today(day(2026, 9, 8)), None, None)
-            .unwrap_err();
+        let err = TransferForm::payment(
+            accounts(),
+            DateField::today(day(2026, 9, 8)),
+            None,
+            None,
+            HashMap::new(),
+        )
+        .unwrap_err();
         assert!(err.to_string().contains("credit"), "{err}");
     }
 
@@ -1447,6 +1524,7 @@ mod tests {
             DateField::today(day(2026, 9, 8)),
             None,
             None,
+            HashMap::new(),
         )
         .unwrap();
         let drawn = form.display(TransferField::Description).plain_text();
@@ -1708,6 +1786,7 @@ mod tests {
             DateField::today(day(2026, 9, 8)),
             None,
             None,
+            HashMap::new(),
         )
         .unwrap();
         form.choice(Step::NEXT);

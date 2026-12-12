@@ -745,6 +745,11 @@ deferred to nothing.
   statement about the day being worked on, and a fix to something months back that dragged the next
   new row there with it would be worse than no memory at all. `App::entry_field` is the one place
   the fallback to today is written, so two forms cannot open on different answers.
+  - **`p` defers to the card's own cycle first.** A card paid before opens on a month after its
+    last payment, rolled off a weekend (`transfer::next_payments`), and follows `To` until the
+    date is touched, the way the `<CODE> Payment` prefill does; only a card never paid falls back
+    to `App::entry_field`. A card is paid once a cycle, so its last payment is a better guess than
+    the day the statement sitting happens to be on.
   - **The confirmation names the date, whatever it is.** The form opens on `Description` rather
     than on the date, so a row can be written without a keystroke ever visiting the date field,
     and the status line is the only place the day it landed on appears — which matters most

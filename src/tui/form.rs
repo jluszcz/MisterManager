@@ -206,6 +206,18 @@ impl DateField {
         self.field.value()
     }
 
+    /// Whether the owner has typed or stepped this date, which a prefill
+    /// must then leave alone.
+    pub(super) fn is_touched(&self) -> bool {
+        self.field.is_touched()
+    }
+
+    /// Replace the date without marking it touched -- how a form moves a
+    /// prefill it still owns.
+    pub(super) fn fill(&mut self, date: NaiveDate) {
+        self.field.fill(iso(date));
+    }
+
     /// What the field shows: the text as typed while the caret is in it, and
     /// the date that text means once the caret leaves.
     ///

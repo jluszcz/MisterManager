@@ -6,6 +6,7 @@
 //! does that -- and nothing in `calc` decides destinations.
 
 use crate::calc::Paydays;
+use crate::calc::business_day;
 use crate::calc::planning::Lines;
 use crate::db::account::{self, AccountColor};
 use crate::db::goal::Goal;
@@ -18,7 +19,8 @@ use crate::money::Cents;
 use crate::plan_line::{Destination, Line};
 use crate::reading::Reading;
 use anyhow::{Context, Result, anyhow, bail, ensure};
-use chrono::NaiveDate;
+use chrono::{Months, NaiveDate};
+use std::collections::HashMap;
 
 /// What both legs of a transfer between tracked accounts are described as,
 /// whether a payday writes it or `t` prefills it.
@@ -973,6 +975,25 @@ pub fn pay_card(
         }
         Ok(bills)
     })
+}
+
+/// The day each card's next payment falls due, for the cards that have been
+/// paid before: a month on from the last payment, rolled off a weekend.
+///
+/// Counted from the payment rather than from today, because a card is paid
+/// once a cycle and the cycle is the card's, not the day the form happens to
+/// be opened on. A month on from the 31st is the end of a shorter month,
+/// which is what `checked_add_months` clamps to.
+pub fn next_payments(db: &Db, today: NaiveDate) -> Result<HashMap<AccountId, NaiveDate>> {
+    txn::last_payments(db, today)?
+        .into_iter()
+        .map(|(card, last)| {
+            let due = last
+                .checked_add_months(Months::new(1))
+                .with_context(|| format!("no month follows {last}"))?;
+            Ok((card, business_day::on_or_after(due)?))
+        })
+        .collect()
 }
 
 /// Which of `dates` the source ledger already carries this payday's rows on,
@@ -2311,6 +2332,24 @@ mod tests {
         let card = account::insert(&db, "CC1", "Card One", Kind::Credit, 0, None).unwrap();
         let bills = setting::get(&db, key_of(Line::Bills)).unwrap().unwrap();
         (db, savings, card, bills)
+    }
+
+    /// A month on from the last payment, and the Monday after when that is
+    /// a weekend: 2026-12-08 is followed by Friday 2027-01-08, and
+    /// 2026-10-07 by Saturday 2026-11-07, which rolls to the 9th.
+    #[test]
+    fn a_cards_next_payment_is_a_month_after_its_last_rolled_off_a_weekend() {
+        let (db, savings, card, _) = paying();
+        let other = account::insert(&db, "CC2", "Card Two", Kind::Credit, 1, None).unwrap();
+        let paid = Cents::from_dollars(250);
+        pay_card(&db, savings, card, day(2026, 11, 8), paid, "CC1 Payment").unwrap();
+        pay_card(&db, savings, card, day(2026, 12, 8), paid, "CC1 Payment").unwrap();
+        pay_card(&db, savings, other, day(2026, 10, 7), paid, "CC2 Payment").unwrap();
+
+        let next = next_payments(&db, day(2026, 12, 12)).unwrap();
+
+        assert_eq!(next.get(&card), Some(&day(2027, 1, 8)));
+        assert_eq!(next.get(&other), Some(&day(2026, 11, 9)));
     }
 
     #[test]
