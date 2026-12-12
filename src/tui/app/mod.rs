@@ -866,6 +866,7 @@ impl App {
                 ("e", self.funds.selected().is_some()),
                 ("d", self.funds.selected().is_some()),
                 ("g", self.funds.selected().is_some()),
+                ("i", self.funds.investment_account().is_some()),
             ],
             Screen::Accounts => vec![
                 ("e", self.accounts.selected().is_some()),
@@ -1023,6 +1024,7 @@ impl App {
                     ValueTarget::Planning(_) => App::commit_value,
                     ValueTarget::NewSplitProfile => App::commit_new_split_profile,
                     ValueTarget::Reconcile(_) => App::commit_reconcile,
+                    ValueTarget::InvestmentAmount => App::commit_investment_amount,
                 },
             ),
             Some(Modal::Bill(_)) => self.form_key(key, App::commit_bill),
@@ -3152,7 +3154,7 @@ mod tests {
             ),
             (
                 Topic::Funds,
-                &["Tab", "BackTab", "Esc", "/", "a", "e", "d", "g", "G"],
+                &["Tab", "BackTab", "Esc", "/", "a", "e", "d", "g", "G", "i"],
             ),
             (Topic::RecurringTxns, &["a", "e", "d", "g", "G", "x", "P"]),
             (

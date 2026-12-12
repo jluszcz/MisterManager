@@ -105,10 +105,17 @@ pub struct Funds {
     /// composition over one account's holdings.
     allocation: Allocation,
     /// The account the Planning `Investment` line buys into and what it
-    /// carries this payday, or `None` when there is nothing to recommend --
-    /// `crate::fund::investment`'s answer, handed in because `Funds` holds no
-    /// `Db`.
-    investment: Option<(AccountId, Cents)>,
+    /// carries this payday -- `crate::fund::investment`'s answer, handed in
+    /// because `Funds` holds no `Db`. The line is `None` when the waterfall
+    /// is moving nothing on it.
+    investment: Option<(AccountId, Option<Cents>)>,
+    /// An amount typed with `i` in place of the line, until `Esc` clears it.
+    ///
+    /// View state, like the Overview's scrub: it survives a reload, since the
+    /// line moving under it is exactly what it exists to stand apart from,
+    /// and it is written nowhere, since a figure to try a recommendation
+    /// against is not a decision about the plan.
+    amount_override: Option<Cents>,
     /// Where that money is best spent, over every row whatever the filters
     /// leave: the purchase lands in the whole portfolio, so it is judged
     /// against the whole of it.
@@ -135,6 +142,7 @@ impl Funds {
             targets: crate::calc::fund::targets(None, crate::fund::DEFAULT_INTL_EQUITY_SHARE),
             allocation: Allocation::default(),
             investment: None,
+            amount_override: None,
             recommendation: None,
             account: None,
             rows: Vec::new(),
@@ -164,8 +172,33 @@ impl Funds {
 
     /// Take the account the `Investment` line buys into and its amount, as
     /// `crate::fund::investment` read them.
-    pub fn set_investment(&mut self, investment: Option<(AccountId, Cents)>) {
+    pub fn set_investment(&mut self, investment: Option<(AccountId, Option<Cents>)>) {
         self.investment = investment;
+        self.recompute_recommendation();
+    }
+
+    /// The account the recommendation buys into, or `None` when none is
+    /// chosen -- in which case there is nothing for `i` to override.
+    pub fn investment_account(&self) -> Option<AccountId> {
+        self.investment.map(|(account, _)| account)
+    }
+
+    /// The amount the recommendation divides: the typed override when there
+    /// is one, the Planning `Investment` line otherwise.
+    pub fn investment_amount(&self) -> Option<Cents> {
+        let (_, line) = self.investment?;
+        self.amount_override.or(line)
+    }
+
+    /// The amount `i` typed, or `None` while the line is what is divided.
+    pub fn amount_override(&self) -> Option<Cents> {
+        self.amount_override
+    }
+
+    /// `i`: divide this amount instead of the line, or the line again on
+    /// `None`.
+    pub fn set_amount_override(&mut self, amount: Option<Cents>) {
+        self.amount_override = amount;
         self.recompute_recommendation();
     }
 
@@ -224,26 +257,30 @@ impl Funds {
     /// Where the `Investment` line's money leaves the portfolio nearest its
     /// targets, over every row rather than the visible ones.
     fn recompute_recommendation(&mut self) {
-        self.recommendation = self.investment.and_then(|(account, amount)| {
-            let held: Vec<Held<'_>> = self
-                .rows
-                .iter()
-                .map(|row| Held {
-                    balance: row.balance,
-                    treatment: row.tax_treatment,
-                    tax_free: row.tax_free,
-                    mix: self.mixes.get(&row.ticker).map(Vec::as_slice),
-                })
-                .collect();
-            let candidates: Vec<usize> = self
-                .rows
-                .iter()
-                .enumerate()
-                .filter(|(_, row)| row.account_id == account)
-                .map(|(i, _)| i)
-                .collect();
-            allocation::recommend(&held, &candidates, amount, self.targets)
-        });
+        let amount = self.investment_amount();
+        self.recommendation = self
+            .investment
+            .zip(amount)
+            .and_then(|((account, _), amount)| {
+                let held: Vec<Held<'_>> = self
+                    .rows
+                    .iter()
+                    .map(|row| Held {
+                        balance: row.balance,
+                        treatment: row.tax_treatment,
+                        tax_free: row.tax_free,
+                        mix: self.mixes.get(&row.ticker).map(Vec::as_slice),
+                    })
+                    .collect();
+                let candidates: Vec<usize> = self
+                    .rows
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, row)| row.account_id == account)
+                    .map(|(i, _)| i)
+                    .collect();
+                allocation::recommend(&held, &candidates, amount, self.targets)
+            });
     }
 
     fn recompute_allocation(&mut self) {
@@ -394,10 +431,20 @@ impl Funds {
 
     /// `Esc`: back out of the account filter to All -- a kept search is
     /// cleared first, through `search::escape_kept_filter`, the same order
-    /// Ledger and Savings answer `Esc` in.
+    /// Ledger and Savings answer `Esc` in -- and, once there is no filter
+    /// left, out of the amount `i` typed.
+    ///
+    /// The override goes last because it is invisible under a filter: the
+    /// recommendation it moves is drawn only over the whole portfolio, so
+    /// the first `Esc` clears what narrows the screen and the next clears
+    /// what was hidden behind it.
     pub fn clear_filters(&mut self) {
-        self.account = None;
-        self.refilter();
+        if self.account.is_some() {
+            self.account = None;
+            self.refilter();
+        } else {
+            self.set_amount_override(None);
+        }
     }
 }
 
@@ -871,27 +918,35 @@ fn render_summary(frame: &mut Frame, area: Rect, funds: &Funds) {
         None => "Allocation".to_string(),
         Some(coverage) => format!("Allocation · {coverage}"),
     };
-    // A recommendation is only ever computed off the `Investment` line, so
-    // the line is there whenever one is.
-    if let (Some((purchases, _)), Some((_, line))) = (&recommendation, funds.investment) {
-        // The total, and a single purchase, *are* the Planning `Investment`
-        // line with its cents dropped, so they are masked off the line's own
-        // value: keyed on the truncation, `mm --demo` would draw them with
-        // digits unrelated to the ones the Planning row shows for the same
-        // amount.
+    // A recommendation is only ever computed off an amount, so the amount is
+    // there whenever one is.
+    if let (Some((purchases, _)), Some(line)) = (&recommendation, funds.investment_amount()) {
+        // An amount `i` typed is marked where the amount is drawn, the way the
+        // Overview marks a scrubbed column: a figure that is not the Planning
+        // line must not read as it.
+        let mark = if funds.amount_override().is_some() {
+            OVERRIDDEN
+        } else {
+            ""
+        };
+        // The total, and a single purchase, *are* the amount with its cents
+        // dropped, so they are masked off the amount's own value: keyed on
+        // the truncation, `mm --demo` would draw them with digits unrelated
+        // to the ones the Planning row shows for the same amount.
         let whole = match purchases.as_slice() {
             // A lone purchase is the total, so the total is not drawn beside it.
             [_] => Some(line),
             _ => {
-                title.push_str(&format!(" · ${}", crate::demo::whole_figure(line)));
+                title.push_str(&format!(" · ${}{mark}", crate::demo::whole_figure(line)));
                 None
             }
         };
         for (row, amount) in purchases {
             title.push_str(&format!(
-                " · {}: ${}",
+                " · {}: ${}{}",
                 crate::demo::text(&row.ticker),
                 crate::demo::whole_figure(whole.unwrap_or(*amount)),
+                if whole.is_some() { mark } else { "" },
             ));
         }
     }
@@ -923,6 +978,11 @@ fn render_summary(frame: &mut Frame, area: Rect, funds: &Funds) {
         bar_area,
     );
 }
+
+/// What follows the amount in the summary's title when `i` typed it rather
+/// than the Planning line supplying it -- the mark the Overview puts on a
+/// scrubbed column.
+const OVERRIDDEN: &str = "*";
 
 /// What the summary heads the Δ each class would carry once this payday's
 /// `Investment` money is in the recommended fund.
@@ -1488,7 +1548,7 @@ mod tests {
             fixture_row(2, AccountId(1), &all, "ISM", 3_000),
             fixture_row(3, AccountId(1), &all, "USB", 1_000),
         ]);
-        funds.set_investment(Some((AccountId(1), Cents(500_050))));
+        funds.set_investment(Some((AccountId(1), Some(Cents(500_050)))));
 
         let lines = drawn(&funds, 24);
         assert!(

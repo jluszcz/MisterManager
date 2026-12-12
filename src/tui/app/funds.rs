@@ -1,6 +1,7 @@
 //! Screen 7's key handling: adding, editing and deleting a holding, the
-//! account filter and the search over the list, and `g`/`G`, which refresh a
-//! fund's composition from SEC.
+//! account filter and the search over the list, `g`/`G`, which refresh a
+//! fund's composition from SEC, and `i`, which types the amount the
+//! recommendation divides in place of the Planning `Investment` line.
 //!
 //! No `Enter` here -- nothing yet draws a holding's long form, and a key
 //! that does nothing is worse than a key that is absent.
@@ -15,8 +16,9 @@ use crate::mix::{self, Refreshed};
 use crate::money::Cents;
 use crate::rate::BasisPoints;
 use crate::tui::cursor;
+use crate::tui::form::{self, ValueForm};
 use crate::tui::fund::{HoldingForm, Row};
-use crate::tui::modal::{Confirm, Modal};
+use crate::tui::modal::{Confirm, Modal, ValueTarget};
 use crate::tui::search::{self, Search};
 use anyhow::{Context, Result};
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
@@ -41,8 +43,67 @@ impl App {
             KeyCode::Char('d') => self.open_delete_holding(),
             KeyCode::Char('g') => self.refresh_selected_mix()?,
             KeyCode::Char('G') => self.refresh_every_mix()?,
+            KeyCode::Char('i') => self.open_investment_amount(),
             _ => {}
         }
+        Ok(())
+    }
+
+    /// Opens on the amount being divided now -- the override when there is
+    /// one, the line otherwise -- so a figure is adjusted rather than retyped.
+    ///
+    /// Refused with no investment account chosen: there is nowhere for the
+    /// recommendation to buy into, so an amount would change nothing on
+    /// screen.
+    fn open_investment_amount(&mut self) {
+        if self.funds.investment_account().is_none() {
+            self.status = NO_INVESTMENT_ACCOUNT.to_string();
+            return;
+        }
+        let prefill = self
+            .funds
+            .investment_amount()
+            .map(|amount| amount.trunc_to_dollar().to_string())
+            .unwrap_or_default();
+        self.modal = Some(Modal::Value(
+            ValueTarget::InvestmentAmount,
+            ValueForm::money("Investment amount", &prefill),
+        ));
+    }
+
+    /// An empty field clears the override, the way it clears a reconcile
+    /// target: `Esc` on a form means "leave the figure alone" everywhere in
+    /// the app, so it cannot also mean "go back to the line" in here.
+    ///
+    /// Parsed before the modal closes, so a rejected figure keeps the form.
+    /// Nothing is written and nothing is reloaded -- the override lives on
+    /// `Funds` until `Esc` on the screen or the app quitting.
+    pub(super) fn commit_investment_amount(&mut self) -> Result<()> {
+        let Some(Modal::Value(ValueTarget::InvestmentAmount, form)) = &self.modal else {
+            return Ok(());
+        };
+        let raw = form.value().trim().to_string();
+        let amount = if raw.is_empty() {
+            None
+        } else {
+            let amount = form::parse_amount(&raw)?;
+            anyhow::ensure!(
+                amount > Cents::ZERO,
+                "an investment amount must be positive"
+            );
+            anyhow::ensure!(
+                amount <= Cents::from_dollars(MAX_INVESTMENT_DOLLARS),
+                "an investment amount must be at most ${}",
+                Cents::from_dollars(MAX_INVESTMENT_DOLLARS).to_whole_dollars()
+            );
+            Some(amount)
+        };
+        self.funds.set_amount_override(amount);
+        self.status = match amount {
+            Some(cents) => format!("investing {} this payday", crate::demo::figure(cents)),
+            None => "investing the Planning line".to_string(),
+        };
+        self.close_modal();
         Ok(())
     }
 
@@ -246,6 +307,15 @@ impl App {
         Ok(())
     }
 }
+
+/// The most `i` accepts. `allocation::recommend` spends a dollar at a time,
+/// and the override is recomputed on every reload, so a mistyped figure
+/// many digits long would stall the screen on each one.
+const MAX_INVESTMENT_DOLLARS: i64 = 1_000_000;
+
+/// Why `i` did nothing: the setting it needs is on another screen.
+const NO_INVESTMENT_ACCOUNT: &str =
+    "no investment account chosen -- set one as Default on the Accounts screen";
 
 /// The stock share of a fund's composition -- U.S. plus international --
 /// out of its published slices.
@@ -1022,5 +1092,127 @@ mod tests {
 
         test_support::press(&mut app, KeyCode::Esc);
         assert!(app.funds.recommendation().is_some());
+    }
+
+    /// Types `amount` over whatever `i` prefilled, and commits it.
+    fn override_amount(app: &mut super::App, amount: &str) {
+        test_support::press(app, KeyCode::Char('i'));
+        test_support::ctrl_press(app, 'u');
+        test_support::type_str(app, amount);
+        test_support::press(app, KeyCode::Enter);
+    }
+
+    /// A typed amount is what the recommendation divides, it is marked as not
+    /// being the Planning line, and `Esc` puts the line back.
+    #[test]
+    fn a_typed_amount_replaces_the_investment_line_until_esc() {
+        let mut app = app_recommending();
+        test_support::press(&mut app, KeyCode::Char('7'));
+        let line = app.funds.investment_amount().expect("the fixture invests");
+
+        override_amount(&mut app, "1234");
+        assert!(app.modal.is_none(), "the form stayed open: {}", app.status);
+        let (_, recommendation) = app.funds.recommendation().expect("a recommendation");
+        assert_eq!(recommendation.total(), Cents::from_dollars(1_234));
+        let screen = test_support::drawn(&mut app);
+        assert!(screen.contains("USB: $1,234*"), "{screen}");
+
+        test_support::press(&mut app, KeyCode::Esc);
+        assert_eq!(app.funds.amount_override(), None);
+        let (_, recommendation) = app.funds.recommendation().expect("a recommendation");
+        assert_eq!(recommendation.total(), line.trunc_to_dollar());
+        let screen = test_support::drawn(&mut app);
+        assert!(!screen.contains('*'), "{screen}");
+    }
+
+    /// The override is view state, so a reload -- every write on any screen
+    /// ends in one -- must not take it back to the line.
+    #[test]
+    fn a_typed_amount_survives_a_reload() {
+        let mut app = app_recommending();
+        test_support::press(&mut app, KeyCode::Char('7'));
+        override_amount(&mut app, "1234");
+        app.reload().unwrap();
+        assert_eq!(
+            app.funds.investment_amount(),
+            Some(Cents::from_dollars(1_234))
+        );
+    }
+
+    /// The override is invisible under a filter, so the first `Esc` clears
+    /// the filter and the override waits for the next.
+    #[test]
+    fn esc_clears_the_account_filter_before_the_typed_amount() {
+        let mut app = app_recommending();
+        test_support::press(&mut app, KeyCode::Char('7'));
+        override_amount(&mut app, "1234");
+        test_support::press(&mut app, KeyCode::Tab);
+
+        test_support::press(&mut app, KeyCode::Esc);
+        assert_eq!(app.funds.filter_account(), None);
+        assert_eq!(
+            app.funds.amount_override(),
+            Some(Cents::from_dollars(1_234))
+        );
+
+        test_support::press(&mut app, KeyCode::Esc);
+        assert_eq!(app.funds.amount_override(), None);
+    }
+
+    /// An empty field is the form's own way back to the line, and a figure
+    /// that buys nothing is refused with the form left open.
+    #[test]
+    fn an_empty_amount_clears_the_override_and_a_non_positive_one_is_refused() {
+        let mut app = app_recommending();
+        test_support::press(&mut app, KeyCode::Char('7'));
+        override_amount(&mut app, "1234");
+
+        override_amount(&mut app, "");
+        assert!(app.modal.is_none(), "the form stayed open: {}", app.status);
+        assert_eq!(app.funds.amount_override(), None);
+
+        override_amount(&mut app, "0");
+        assert!(app.modal.is_some(), "a zero amount was accepted");
+        assert_eq!(app.funds.amount_override(), None);
+    }
+
+    /// The recommendation spends a dollar at a time, so a figure past the
+    /// cap is refused rather than left to stall every reload.
+    #[test]
+    fn an_amount_past_the_cap_is_refused() {
+        let mut app = app_recommending();
+        test_support::press(&mut app, KeyCode::Char('7'));
+        override_amount(&mut app, &(super::MAX_INVESTMENT_DOLLARS + 1).to_string());
+        assert!(app.modal.is_some(), "an amount past the cap was accepted");
+        assert_eq!(app.funds.amount_override(), None);
+    }
+
+    /// With nowhere to buy into, an amount would change nothing on screen.
+    #[test]
+    fn i_with_no_investment_account_chosen_says_where_to_choose_one() {
+        let mut app = app_recommending();
+        setting::clear(&app.db, key::INVESTMENT_ACCOUNT).unwrap();
+        app.reload().unwrap();
+        test_support::press(&mut app, KeyCode::Char('7'));
+
+        test_support::press(&mut app, KeyCode::Char('i'));
+        assert!(app.modal.is_none());
+        assert_eq!(app.status, super::NO_INVESTMENT_ACCOUNT);
+        assert!(!test_support::footer(&app).contains("i invest"));
+    }
+
+    /// A plan putting nothing on the line still leaves an account to buy
+    /// into, so a typed amount is recommended where the line alone is not.
+    #[test]
+    fn a_typed_amount_is_recommended_when_the_line_carries_nothing() {
+        let mut app = app_recommending();
+        let account = app.funds.investment_account().expect("an account");
+        app.funds.set_investment(Some((account, None)));
+        assert!(app.funds.recommendation().is_none());
+
+        app.funds
+            .set_amount_override(Some(Cents::from_dollars(500)));
+        let (_, recommendation) = app.funds.recommendation().expect("a recommendation");
+        assert_eq!(recommendation.total(), Cents::from_dollars(500));
     }
 }

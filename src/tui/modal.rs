@@ -208,6 +208,10 @@ pub(super) enum ValueTarget {
     /// that account holds. Session state on the `Ledger`, so committing it
     /// writes nothing and reloads nothing.
     Reconcile(AccountId),
+    /// `i` on Funds: the amount the recommendation divides in place of the
+    /// Planning `Investment` line. View state on `Funds`, so committing it
+    /// writes nothing and reloads nothing.
+    InvestmentAmount,
 }
 
 /// What a [`Modal::Confirm`] is asking about: the row `y` writes to, and

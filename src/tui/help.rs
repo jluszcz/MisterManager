@@ -400,7 +400,7 @@ const PLANNING: [Entry; 10] = [
     },
 ];
 
-const FUNDS: [Entry; 9] = [
+const FUNDS: [Entry; 10] = [
     filter_entry(
         ACCOUNT_FILTER,
         "Cycle the account filter: All, then one entry per investment account.",
@@ -412,7 +412,7 @@ const FUNDS: [Entry; 9] = [
     },
     filter_entry(
         CLEAR_FILTER,
-        "Clear a kept search if one is narrowing the list; otherwise return the account filter to All.",
+        "Clear a kept search if one is narrowing the list; otherwise return the account filter to All; otherwise put back the Planning Investment line in place of an amount 'i' typed.",
     ),
     filter_entry(
         SEARCH_FILTER,
@@ -442,6 +442,11 @@ const FUNDS: [Entry; 9] = [
         key: "G",
         label: Label::Own("all"),
         detail: "Refresh every ticker any holding names.",
+    },
+    Entry {
+        key: "i",
+        label: Label::Own("invest"),
+        detail: "Type the amount the recommendation divides, in place of the Planning Investment line -- marked * while it stands. Nothing is written: Esc, or an empty field, puts the line back.",
     },
 ];
 
@@ -1618,7 +1623,7 @@ mod tests {
         );
         assert_eq!(
             Topic::Funds.footer(),
-            "Tab acct · Esc clear · / search · a/e/d holding · g refresh · G all"
+            "Tab acct · Esc clear · / search · a/e/d holding · g refresh · G all · i invest"
         );
         assert_eq!(
             Topic::RecurringTxns.footer(),
