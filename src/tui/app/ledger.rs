@@ -200,10 +200,11 @@ impl App {
         Ok(())
     }
 
-    /// Opens on [`App::entry_date`], for the reason [`App::open_transfer`]
-    /// gives, and on the Credit ledger pays the card it is filtered to, for
-    /// the reason [`App::open_add`] opens on it. The Cash ledger's filter
-    /// names a cash account, which is no card to pay.
+    /// Opens on the card's next due day, a month after its last payment, and
+    /// on [`App::entry_date`] for a card never paid, for the reason
+    /// [`App::open_transfer`] gives. On the Credit ledger it pays the card it
+    /// is filtered to, for the reason [`App::open_add`] opens on it. The Cash
+    /// ledger's filter names a cash account, which is no card to pay.
     fn open_payment(&mut self) -> Result<()> {
         let accounts = account::list_ledger(&self.db)?;
         let card = match self.screen {
@@ -215,6 +216,7 @@ impl App {
             self.entry_field(),
             setting::get(&self.db, Source::Payment.key())?,
             card,
+            transfer::next_payments(&self.db, self.today)?,
         )?));
         Ok(())
     }

@@ -306,6 +306,36 @@ pub fn balance_all_time(db: &Db, account_id: AccountId) -> Result<Cents> {
     Ok(Cents(sum))
 }
 
+/// The date of each card's latest payment, for the cards that have one.
+///
+/// A payment is recognised by its shape rather than its description, which
+/// the owner may have typed anything into: a row shedding debt on a credit
+/// account beside a cash row leaving on the same day, for the same amount,
+/// under the same description -- the two legs [`write_transfer`] signs a cash
+/// → credit move with. A refund sheds debt too, but has no cash leg.
+///
+/// Every date the owner wrote counts, a pre-entered future payment included:
+/// the next one is due after it, not after today. A recurring transfer's rows
+/// count only up to `today`, since past it they are the schedule's whole
+/// horizon written in advance, and its last would put the due day months out.
+pub fn last_payments(db: &Db, today: NaiveDate) -> Result<Vec<(AccountId, NaiveDate)>> {
+    let mut stmt = db.conn.prepare(
+        "SELECT c.account_id, MAX(c.date)
+           FROM txn c JOIN account ca ON ca.id = c.account_id
+          WHERE ca.kind = 'credit' AND c.cents < 0
+            AND (c.recurring_txn_id IS NULL OR c.date <= ?1)
+            AND EXISTS (
+                SELECT 1 FROM txn s JOIN account sa ON sa.id = s.account_id
+                 WHERE sa.kind = 'cash' AND s.date = c.date
+                   AND s.cents = c.cents AND s.description = c.description)
+          GROUP BY c.account_id",
+    )?;
+    let rows = stmt.query_map(params![iso(today)], |r| {
+        Ok((r.get(0)?, date::parse(&r.get::<_, String>(1)?, 1)?))
+    })?;
+    super::collect_rows(rows)
+}
+
 /// Move `cents` (a positive magnitude) from one account to the other, writing
 /// both legs inside a single SQL transaction.
 ///
@@ -555,6 +585,80 @@ mod tests {
             },
         )
         .unwrap();
+    }
+
+    /// Both legs make a payment: the card row alone could be a refund, and a
+    /// card-to-card move has no cash leg to find.
+    #[test]
+    fn a_cards_last_payment_is_its_latest_transfer_from_cash() {
+        let (db, checking, _, card_one) = fixture();
+        let card_two = account::insert(&db, "CC2", "Card Two", Kind::Credit, 1, None).unwrap();
+        write_transfer(
+            &db,
+            checking,
+            card_one,
+            day(2026, 10, 8),
+            Cents(50_000),
+            "a",
+            "a",
+        )
+        .unwrap();
+        write_transfer(
+            &db,
+            checking,
+            card_one,
+            day(2026, 11, 9),
+            Cents(40_000),
+            "b",
+            "b",
+        )
+        .unwrap();
+        // A refund sheds debt with no cash leg beside it.
+        add(&db, card_one, day(2026, 12, 1), -2_000, "Refund");
+        // A balance transfer onto a card is no payment of it.
+        write_transfer(
+            &db,
+            card_one,
+            card_two,
+            day(2026, 12, 2),
+            Cents(1_000),
+            "c",
+            "c",
+        )
+        .unwrap();
+
+        assert_eq!(
+            last_payments(&db, day(2026, 12, 12)).unwrap(),
+            vec![(card_one, day(2026, 11, 9))]
+        );
+    }
+
+    /// A schedule's rows reach its whole horizon in advance, so only the
+    /// ones already due say when the card was last paid.
+    #[test]
+    fn a_recurring_payments_rows_past_today_are_not_its_last_payment() {
+        let (db, checking, _, card_one) = fixture();
+        let recurring_txn = paycheck_recurring_txn(&db, checking);
+        for date in [day(2026, 12, 3), day(2027, 1, 3), day(2027, 2, 3)] {
+            for (account_id, cents) in [(checking, -30_000), (card_one, -30_000)] {
+                insert(
+                    &db,
+                    &NewTxn {
+                        date,
+                        cents: Cents(cents),
+                        account_id,
+                        description: "Autopay".to_string(),
+                        recurring_txn_id: Some(recurring_txn),
+                    },
+                )
+                .unwrap();
+            }
+        }
+
+        assert_eq!(
+            last_payments(&db, day(2026, 12, 12)).unwrap(),
+            vec![(card_one, day(2026, 12, 3))]
+        );
     }
 
     #[test]

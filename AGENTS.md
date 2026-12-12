@@ -881,6 +881,9 @@ the code. The same rule governs each module `AGENTS.md` against the code beneath
   in the same transaction when the `From` account holds it, noted `<card name> Payment`. `t` never
   does, even to a card. The deduction is no batch, so `U` cannot strip it from a payment that
   stands; why, and why a dangling key refuses the payment, are on `pay_card`.
+  The form opens dated a month after that card's last payment, rolled off a weekend
+  (`transfer::next_payments`), rather than on today; a payment is found by its two legs, not its
+  description, which `txn::last_payments` says why.
 - **One worksheet commit is one `batch`.** `goal::insert_allocations` opens the batch itself, so a
   fumbled payday is one `delete_batch` rather than dozens of deletions. `U` undoes the most recent
   batch by insert order and **never an `Import` batch** — that one holds every opening balance in the
