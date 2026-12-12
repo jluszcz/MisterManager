@@ -4,5 +4,6 @@
 *.tfstate*
 .envrc
 .superpowers/
+.terraform-validate/
 .terraform/
 target/
