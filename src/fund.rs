@@ -33,21 +33,23 @@ pub fn targets_from_db(db: &Db, today: NaiveDate) -> Result<calc_fund::Targets> 
     Ok(calc_fund::targets(age, intl))
 }
 
-/// The account the Planning waterfall's `Investment` line is bought into, and
-/// what the waterfall puts on that line at `adhoc` -- or `None` when there is
-/// no recommendation to make.
+/// The account the Planning waterfall's `Investment` line is bought into,
+/// beside what the waterfall puts on that line at `adhoc` -- or `None` when
+/// no account is chosen (or one chosen that is gone, or is no longer an
+/// investment account -- see [`key::INVESTMENT_ACCOUNT`]).
 ///
-/// `None` covers four states, none of them an error: no account chosen (or
-/// one chosen that is gone, or is no longer an investment account -- see
-/// [`key::INVESTMENT_ACCOUNT`]), a plan that will not resolve, a gate on a
-/// closed goal, and a line at zero. The first is the Accounts screen's to fix
-/// and the next two the Planning screen's to explain; a recommendation beside either would be
-/// advice about money the waterfall is not moving.
+/// The line is `None` in three further states, none of them an error: a plan
+/// that will not resolve, a gate on a closed goal, and a line at zero. The
+/// first two are the Planning screen's to explain, and a recommendation off
+/// any of the three would be advice about money the waterfall is not moving.
+/// The account is answered anyway, because the Funds screen's typed amount
+/// stands in for the line and needs somewhere to be bought into whatever the
+/// waterfall says.
 ///
 /// `adhoc` for the reason `plan::compute_from_db` takes it: the figure is the
 /// one on the Planning screen's `Investment` row, and that row follows the
 /// scrub.
-pub fn investment(db: &Db, adhoc: NaiveDate) -> Result<Option<(AccountId, Cents)>> {
+pub fn investment(db: &Db, adhoc: NaiveDate) -> Result<Option<(AccountId, Option<Cents>)>> {
     let Some(id) = setting::get(db, key::INVESTMENT_ACCOUNT)? else {
         return Ok(None);
     };
@@ -57,20 +59,24 @@ pub fn investment(db: &Db, adhoc: NaiveDate) -> Result<Option<(AccountId, Cents)
     {
         return Ok(None);
     }
+    Ok(Some((id, investment_line(db, adhoc))))
+}
+
+/// What the waterfall puts on the `Investment` line, when that is money it
+/// is actually moving.
+fn investment_line(db: &Db, adhoc: NaiveDate) -> Option<Cents> {
     // Both reads are the plan's, and the Planning screen reports either
     // failing in place of the plan rather than failing the reload -- so
     // neither may fail it from here.
-    let Ok(plan) =
-        plan::settings_from_db(db).and_then(|settings| plan::compute_from_db(db, &settings, adhoc))
-    else {
-        return Ok(None);
-    };
+    let plan = plan::settings_from_db(db)
+        .and_then(|settings| plan::compute_from_db(db, &settings, adhoc))
+        .ok()?;
     // A gate on a closed goal draws nothing and stops the payday, so the line
     // is holding money that is not going to be invested.
     if plan.gates.contains(&GateState::Closed) {
-        return Ok(None);
+        return None;
     }
-    Ok((plan.lines.investment > Cents::ZERO).then_some((id, plan.lines.investment)))
+    (plan.lines.investment > Cents::ZERO).then_some(plan.lines.investment)
 }
 
 #[cfg(test)]

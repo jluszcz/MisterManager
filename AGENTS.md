@@ -530,7 +530,9 @@ the code. The same rule governs each module `AGENTS.md` against the code beneath
   account the money lands in, or nothing when it leaves as a withdrawal. Like
   `default_source::Source`, nothing is spent on the answer, so a stale id reads as unset, and
   `mm import` carries the key across a `--replace` beside those two. The amount is quoted at the
-  ad-hoc date for the reason `plan::compute_from_db` takes it, so a scrub moves it.
+  ad-hoc date for the reason `plan::compute_from_db` takes it, so a scrub moves it. `i` on Funds
+  overrides the amount for the session without writing it, and that override is divided even
+  where the waterfall puts nothing on the line, so long as the account is chosen.
 - **A fund with no `fund_mix` row has never been fetched, which is not the same as holding
   nothing.** `tui::fund::Row::stock_percent` and `Row::as_of` are `Option` for that reason, and
   both sinks draw their own "nothing here" rather than a zero — a fund genuinely reported to hold

@@ -219,7 +219,12 @@ spent — `$TOTAL · TICKER: $N · TICKER: $M` in its title, the total left off 
 purchase, and a `Δ After` column beside the `Δ` — and draws both only while no filter narrows the
 rows: the purchases are judged against the whole portfolio, so beside one account's `Δ` the figure
 would be on another denominator.
-`Funds::recommendation` is where that gate is. `recurring_goal` is the sixth screen, before Funds
+`Funds::recommendation` is where that gate is. `i` types the amount divided in place of the
+line -- view state like the Overview's scrub, marked `*` in the title the way a scrubbed column is,
+surviving reloads and written nowhere -- and `Esc` takes it back to the line once the search and
+the account filter are clear, last because a filter hides the recommendation it moves. A letter of
+its own, *investment*: `e` is the selected holding's, and `i` on Savings, interest, is an unrelated
+action on another screen. `recurring_goal` is the sixth screen, before Funds
 so that the screens a payday is worked from sit together. `retirement` is the eighth, beside Funds
 because both read the investment accounts: retirement savings against the age rule, read from
 `crate::retirement` and drawn with no cursor, and under it two charts of what the cash and
