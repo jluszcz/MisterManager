@@ -1,96 +1,61 @@
 # import — the workbook's shape
 
-`calamine` is named only in here. This module is the one place that knows where anything lives in
-`Money.xlsx`; everything downstream sees `db` rows and `setting` keys.
-
-That containment is what puts the whole module behind the non-default `import` Cargo feature: one
-module naming the dependency is one `cfg` to put it behind, so `calamine` is `optional` and a
-default build carries neither the parser nor the `mm import` subcommand. Anything added here is
-reachable only under `--features import` — including its `mod tests`, and every binary in
-`tests/`, which carry `#![cfg(feature = "import")]` for the same reason.
+This module is the one place that knows where anything lives in `Money.xlsx`; everything downstream
+sees `db` rows and `setting` keys. Being the only module naming `calamine` is what lets the whole
+module sit behind the non-default `import` feature — so anything added here, its tests included, is
+reachable only under `--features import`.
 
 The whole import runs inside one SQL transaction opened by `import_all`, in dependency order:
-`Constants` (accounts and settings) → `Planning` (settings and the bill table) → the ledgers →
-`Savings`. A failure partway through — an unknown account code, half a bill row — leaves the
-database exactly as it was, not half-populated. Nothing here may call `Db::transaction` again; it
-is not reentrant.
+`Constants` → `Planning` → the ledgers → `Savings`. A failure partway leaves the database exactly as
+it was. Nothing here may call `Db::transaction` again; it is not reentrant.
 
-**`import_all` is self-resolving, and that is why it stops early sometimes.** `Savings` names its
-two blocks by *position* and carries no account code beside either, so which account each block
-belongs to is the owner's to say on the Accounts screen and cannot be read here. `savings::containers`
-is that reading: unset it returns `None`, and `import_all` writes the accounts, returns
-`Report::AccountsOnly`, and stops with a message naming the screen. Set and resolving, the whole
-import runs in one pass. Set and *dangling* is a corrupt database and a loud error naming the key —
-never a silent return to "not configured", which would import a whole sheet into a container the
-owner never chose.
-
-Only the first import against an empty database is ever two steps. The mapping is read **before**
-`clear_imported_data` and written back by `savings::set_containers` after, because `setting` is an
-imported table and `account` is not: the rows the keys name outlive a `--replace`, so the mapping
-is still true and losing it would make every replace a two-step.
-
-Import is **not additive**. `import_all` refuses to run against a database already holding
-transactions or goals, because re-running would double every row with no signal beyond a healthy
-exit code. `--replace` clears the imported tables first — but not `account` and not
-`recurring_txn`, which are the owner's rather than the sheet's. See the root `AGENTS.md`.
-
-A `Constants`-only pass writes neither a transaction nor a goal, so `has_imported_data` stays false
-and the second pass needs no flag.
+**`import_all` stops after the accounts when the `Savings` block mapping is unset** — the blocks
+carry no account code, so which account each belongs to is the owner's to say on the Accounts screen.
+The root `AGENTS.md` sets out the two-step and why a dangling key is a loud error. The mapping is read
+**before** `clear_imported_data` and written back after, because `setting` is cleared by a
+`--replace` and the accounts it names are not. A `Constants`-only pass writes no transaction or goal,
+so `has_imported_data` stays false and the second pass needs no flag.
 
 ## Sheet map
 
+The code reaches cells by zero-based index (`at(row, col)`); this is the A1 view of the same map.
+
 ### `Constants` → accounts and settings
 
-```text
-  A             C               E               G                   H                  J      K
-1 Cash Accounts Credit Accounts Sales Tax Rate  Annual Pay Periods  Pay Period Length  Today  Birth Date
-2 CHK           CC1             0.0625          26                 14                 …      …
-3 SAV           CC2
-4 BKR           CHK
-5               CC3
-```
+| Cell | Becomes |
+|---|---|
+| `A2:A` | cash account codes |
+| `C2:C` | credit account codes |
+| `E2` | sales tax rate |
+| `G2` | `key::PAY_PERIODS_PER_YEAR` |
+| `H2` | nothing — asserted against by `tests/import_constants.rs` only |
+| `J2` / `K2` | today / birth date |
 
-A code can appear in both columns — a checking account and a card at the same bank. That is why
-accounts are keyed by `(code, kind)` and never by code alone; `account::by_code` takes both, and
-folds the code's case — a code the owner typed on the Accounts screen has to meet the one the sheet
-spells, or this pass writes a second row for an account that is already here.
+**A code can appear in both columns** — a checking account and a card at the same bank — which is why
+accounts are keyed by `(code, kind)`. `account::by_code` folds case, so a code the owner typed on the
+Accounts screen meets the one the sheet spells rather than splitting one account across two rows. A
+code already present is skipped. Each new code becomes an account named after itself and nothing else
+(see the root file).
 
-The codes are all the sheet carries, so that is all the import writes: each new code becomes an
-account **named by itself**, in its kind's `default_group`, with a `sort` appending to whatever
-that kind already holds, and no color at all. The longer name, the color, the band and the order are
-set on the Accounts screen and survive a `--replace` — `account` is not an imported table. A code already present is skipped, so
-re-running the pass is a no-op rather than an `account_code_kind` failure.
+**`H2` is read by nothing.** The pay cadence is one fact stated twice — a count and a length — and two
+cells can disagree; `26` beside `15` is a cadence nobody works. Only the count is imported, and
+`calc::period_days` derives the length.
 
-`E2` is a fraction in the sheet and becomes `BasisPoints` (×10,000), and so do the Planning
-percentages `F19` and `F25:F27`, which the owner may set to a fraction of a point. The import reads
-nothing at `Percent` (×100); `as_percent` is what `tests/savings_from_workbook.rs` reads a goal's
-funded percentage on `Savings` with. Two scalings, two types, so a value cannot be read at one scale
-and used at the other.
-
-**`H2` is read by nothing.** The pay cadence is one fact and the sheet states it twice — a count in
-`G2` and a length in `H2` — so only the count is imported, and `calc::period_days` derives the
-length from it. Two cells can disagree, and a database holding `26` beside `15` would count every
-goal's runway in a cadence the owner never worked: `26 / 14` is the pairing, and nothing in the
-sheet enforces it. `tests/import_constants.rs` asserts the derivation against `H2` all the same,
-which is what would catch a workbook where the two have come apart.
+Rates become `BasisPoints` (`E2`, and the Planning percentages, which may carry a fraction of a
+point). Nothing is read at `Percent`; `as_percent` is for `tests/savings_from_workbook.rs`.
 
 ### `Cash` and `Credit` → `txn`
 
-`A=Date, B=Amount, C=Acct, D=Description`, header in row 1. One shape, two sign conventions: cash
-rows are signed naturally, credit rows are signed as debt. Nothing is normalized on the way in — the
-sign convention is per-ledger all the way through the app.
+`A=Date, B=Amount, C=Acct, D=Description`, header in row 1. One shape, two sign conventions, nothing
+normalized on the way in. Opening balances and future-dated rows arrive as ordinary rows.
 
-Opening balances arrive as ordinary rows: `End of Year` entries dated 12/31 of the prior year.
-Future-dated rows (pre-entered bills, paychecks, scheduled card payments) arrive as ordinary rows
-too, which is exactly what makes projection and to-date the same `SUM(cents) WHERE date <= X` query.
-
-A row whose date won't parse is only reported as skipped when it carries an amount, an account code,
-or a description. Trailing blank rows inside the used range are normal and silent; a real row with a
-bad date must never be dropped quietly.
+A row whose date won't parse is reported as skipped only when it carries an amount, a code or a
+description: trailing blank rows inside the used range are normal, but a real row with a bad date
+must never be dropped quietly.
 
 ### `Savings` → goals, buckets, and the recurring goals
 
-Independent blocks in one sheet, scanned from row 6:
+Independent blocks, scanned from row 6:
 
 | Columns | Contents | `savings_block::Block` |
 |---|---|---|
@@ -98,122 +63,87 @@ Independent blocks in one sheet, scanned from row 6:
 | `I:K` | Buckets — `I` name, `J` current, `K` goal | `Buckets` |
 | `O:Q` | The recurring goals — `O` name, `P` date, `Q` amount | — |
 
-**Which account each block belongs to is not in the sheet.** The blocks are told apart by position
-alone, so `Block` carries a `Key<AccountId>` per block and the Accounts screen is where they are
-set. `savings::import` takes the pair as an argument rather than reading it, so the read happens
-once, before a `--replace` can clear it.
+**The two blocks are scanned by different rules, on purpose.** The goal block has a gap in it, so it
+runs the full height and skips incomplete rows. The bucket block is contiguous, so `bucket_rows`
+stops at the first blank name — the goal rule there would import stray text further down column I as
+a phantom bucket carrying a real allocation. The live workbook doesn't exhibit this, so a unit test
+against a hand-built range does.
 
-**The two blocks are scanned by different rules, on purpose.** The goal block has a gap in it, so
-its loop runs the full sheet height and skips rows missing a name, a current, or a goal. The bucket
-block is contiguous, so `bucket_rows` stops at the first blank name in column I. Running the goal
-rule over column I would import any stray text further down that column as a phantom bucket carrying
-a real allocation, silently corrupting the container reconciliation. Stopping at the first blank
-still lets the block grow another bucket. There is a unit test against a hand-built range for this,
-because the live workbook doesn't exhibit it.
-
-That contiguity cuts the other way too: **half a bucket row is a hard error, not a skip.** The
-scan has already ended at the first blank name, so a *named* row with a blank `J` or `K` is a bucket
-with a missing figure rather than a heading or a footer. Dropping it would leave its balance out of
-the container's allocations and make the unallocated remainder wrong by that much — the way half a
-bill is an error. The goal block cannot be strict for the same reason it is scanned
-differently: text in `A` with nothing beside it is a heading or a stray note there, and nothing
-distinguishes that from a goal with a blank cell.
+That contiguity cuts the other way too: **half a bucket row is a hard error, not a skip** — a named
+row inside the block is a bucket missing a figure, and dropping it would skew the unallocated
+remainder. The goal block cannot be strict, because text in `A` alone is indistinguishable from a
+heading.
 
 Each imported balance becomes **one opening allocation** in a single `Import` batch — `Current` is
-derived from the allocation ledger, never stored. That batch is the one `U` will never undo; it
-holds every opening balance in the database.
+derived from the allocation ledger, never stored — which is why `U` never undoes that batch.
 
-Goal-block goals get `interest_eligible = true`. A bucket is ineligible when its name contains
-`"Down Payment"`, reproducing `Planning!J7`'s forced-zero weight. That is the *opening* value, not
-a permanent one: the goal form's `Interest` field edits it, and a `--replace` reruns the rule over
-a rebuilt `goal` table, so a hand-set flag is lost along with every other edit a replace discards. That substring is deliberately a
-separate constant from `Line::FutureHousing`'s, even though the text matches today: one answers
-"does interest allocate here", the other "which bucket does the future housing line watch".
-Collapsing them couples the day either needs to change.
+A bucket is interest-ineligible when its name contains `"Down Payment"`, reproducing `Planning!J7`'s
+forced-zero weight. That is the *opening* value; the goal form edits it, and a `--replace` reruns
+the rule. The substring is deliberately a separate constant from `Line::FutureHousing`'s even though
+the text matches: one answers "does interest allocate here", the other "which bucket does the line
+watch", and collapsing them couples the day either needs to change.
 
-**Nothing here writes `account.interest_policy`.** How a container divides an interest posting is a
-judgment about that account rather than a fact the sheet carries, so it is typed on the Accounts
-screen and left alone by every import after the row's first insert. `NULL` reads as `manual`.
+**Nothing here writes `account.interest_policy`** — it is a judgment about the account, not a sheet
+fact.
 
-The recurring goals' cadence comes from header rows in column O, not from a per-row column. **The
-workbook's "Biannual" means every two years**, so it maps to `Cadence::Biennial` — entries in that
-group carry recurring-goal months two years ahead of their goal dates.
+The recurring goals' cadence comes from header rows in column O. **The workbook's "Biannual" means
+every two years**, so it maps to `Cadence::Biennial`.
 
 ### `Planning` → settings and `bill`
 
 | Cell | Becomes |
 |---|---|
 | `D1` | `key::PLANNING_TARGET` |
-| `D3` | `key::PINNED_EXCESS` — the sheet's hand-typed `Excess (Fixed)`; refused by `plan::check_pinned_excess` if it is negative or carries cents |
+| `D3` | `key::PINNED_EXCESS` — the sheet's hand-typed `Excess (Fixed)`, checked by `plan::check_pinned_excess` |
 | `J11` | `key::PLANNING_BUFFER` |
 | `E19` / `F19` | `key::BILL_PAYMENT_CAP` / `key::BILL_PAYMENT_PCT` |
 | `E20` | `key::MOM_AND_DAD_ANNUAL` |
 | `E24` | `key::GOALS_FLOOR` |
-| `F25:F27` | the split percentages, written into the active split profile — refused by `plan::check_shares` if any is outside `0..=100` or the three total over 100% |
+| `F25:F27` | the split percentages, into the active split profile, checked by `plan::check_shares` |
 | `C7:D12` | the `bill` table — `C7:C8` Housing, `C9:C12` Other |
-| `J3:J4` | `key::INTL_EQUITY_SHARE` — the international target as a share of `J3 + J4`, not either cell on its own; **both cells are required**, and a missing one fails the whole import, as does a pair summing to nothing |
+| `J3:J4` | `key::INTL_EQUITY_SHARE` — `J3 / (J3 + J4)`; both cells required |
 
-`C6` is the housing *subtotal*, not a bill. It is recomputed by `calc::planning`, not read, or the
-housing figure would be counted twice.
+`C6` is the housing *subtotal*, not a bill; reading it would count housing twice.
 
-**Half a bill row is a hard error, not a skip.** A label with no amount or an amount with no label
-means a bill has been dropped, which inflates the excess the waterfall has left to allocate and
-skews every downstream transfer instruction. Blank in both columns is just the end of the block.
-Labels are indented in the sheet (`"  Mortgage"`); `cell::as_text` trims.
+**Half a bill row is a hard error**, because a dropped bill inflates the excess the waterfall has to
+allocate. Blank in both columns is the end of the block.
 
-**`J3` and `J4` are the two equity targets as shares of the whole portfolio, and only their ratio
-is stored.** The bond target moves with a birthday — see `Constants!K2` above — so a value cached
-beside it would go stale the next time it did; storing `J3 / (J3 + J4)` under one key sidesteps
-that rather than tracking two cells that could drift apart, the same reason only `Constants!G2` is
-imported for the pay cadence while `H2` is merely asserted against it.
+**Only the ratio of `J3` and `J4` is stored.** Both are shares of the whole portfolio, and the bond
+target moves with a birthday, so cached shares would go stale; one ratio has nothing to drift.
 
 ## Goal matching happens here, once
 
-Goal names are not unique — several names repeat in the live goal block, one of them three times —
-so nothing downstream may key a goal by name. Name matching therefore happens exactly once,
-at import: `GoalMatch` offers each freshly inserted goal to a `(Key<GoalId>, substring)` pair — a
-gate's, via `GoalMatch::gate`, or a `Line`'s own, via `Line::owned_goal` — and the winner's **id**
-goes into `setting` under that key. Readers resolve by id.
+Goal names repeat, so nothing downstream may key a goal by name. `GoalMatch` offers each freshly
+inserted goal to a `(Key<GoalId>, substring)` pair — a gate's or a `Line`'s — and the winner's **id**
+goes into `setting`.
 
-Each key is offered goals from one block only. From the goal block: Roth (a gate), Bill Payments,
-and Housing (`Line::Bills`, `Line::CurrentHousing`). From the bucket block: Emergency Fund (a gate),
-Down Payment, and Mom & Dad (`Line::FutureHousing`, `Line::MomAndDad`). A future goal-block goal
-named "Emergency Dental" cannot hijack the bucket side, because it is never offered to it.
+**Each key is offered goals from one block only** — the Roth gate, `Line::Bills` and
+`Line::CurrentHousing` from the goal block; the Emergency Fund gate, `Line::FutureHousing` and
+`Line::MomAndDad` from the bucket block — so a goal-block goal named "Emergency Dental" cannot hijack
+the bucket side.
 
-Matching is by substring, not equality, because the sheet's names are "Roth IRA", "Emergency
-Savings", "Home Down Payment", "Bill Payments", "Housing", "Mom & Dad". A **second** match is a hard
-error rather than resolved by a rule like "first wins": choosing wrongly sends a whole Planning
-line's money to the wrong destination, silently, which is the exact failure this indirection exists
-to remove. **No** match writes nothing, which reads downstream as "not configured" — a gate off, or
-a `Line` paying out as a plain withdrawal.
+Matching is by substring. **A second match is a hard error**, not "first wins": choosing wrongly
+sends a whole line's money to the wrong place silently, the failure this indirection exists to
+remove. **No match writes nothing**, which reads downstream as "not configured".
 
 ## Cell coercion
 
-`cell.rs` is the only place Excel's types are interpreted, and `cell::at` is the one way a cell is
-reached: it reads everything past the sheet's used range as `Data::Empty`, so a block scan can run
-to `range.height()` without asking whether each column reaches that far.
+`cell.rs` is the only place Excel's types are interpreted, and `cell::at` reads everything past the
+used range as `Data::Empty`, so a block scan can run to `range.height()` without bounds checks.
 
-Excel stores money as `f64`; every real amount in this workbook is exact to the cent, so rounding
-at 2dp is lossless — that rounding is the last float in the pipeline and everything after it is
-`Cents`.
+Excel stores money as `f64`; every real amount is exact to the cent, so rounding at 2dp is lossless,
+and that is the last float in the pipeline.
 
-`as_rate_bp`, `as_percent` and `as_i64` accept `Int` as well as `Float`, because a cell hand-edited to a whole
-number round-trips as an integer. Reading only `Float` would return `None`, which every caller with
-a default reads as "not configured" — a silent revert to a default is worse than a loud parse
-error.
+The numeric readers accept `Int` as well as `Float`, because a cell hand-edited to a whole number
+round-trips as an integer; reading only `Float` would return `None`, which a caller with a default
+reads as "not configured" — a silent revert to a default is worse than a loud error.
 
-`as_date` uses `to_ymd_hms_milli` rather than `as_datetime`, which would require calamine's
-`chrono` feature that this crate does not enable.
+`as_date` uses `to_ymd_hms_milli` rather than `as_datetime`, which needs calamine's `chrono` feature.
 
 ## Parity is checked by tests, not a command
 
-There is no `reconcile` command — the owner checks figures by eye. The integration tests in
-`tests/` are what verify the import: they assert every imported balance, the goal rows, both
-container reconciliations, and the whole waterfall against the workbook's **own cached cell
-values**, never hardcoded literals. They need `MM_ACCOUNTS` as well as the workbook — the three
-accounts no cell names, by code — and `tests/common/mod.rs` is what reads it, configures a database
-the way the Accounts screen would, and runs the two-pass first import. Run them with
-`MM_REQUIRE_WORKBOOK=1 ... --features import` when changing anything in here: a missing fixture
-turns the whole check into a silent skip, and so does a missing feature, since every binary in
-`tests/` is `#![cfg(feature = "import")]` and compiles to nothing without it -- leaving
-`MM_REQUIRE_WORKBOOK=1` no test left to fail.
+There is no `reconcile` command. The integration tests in `tests/` assert every imported balance,
+the goal rows, both container reconciliations and the whole waterfall against the workbook's **own
+cached values**. `tests/common/mod.rs` reads `MM_ACCOUNTS`, configures the database the way the
+Accounts screen would, and runs the two-pass first import. Run them with
+`MM_REQUIRE_WORKBOOK=1 ... --features import` when changing anything here — see the root file.
