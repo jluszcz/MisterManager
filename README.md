@@ -634,7 +634,7 @@ dependencies that would otherwise reach everywhere are confined by name — `rat
 `rusqlite` to `src/db/`, `calamine` to `src/import/`, which is what lets that last one be optional
 and a default build carry no spreadsheet parser at all — everything outside `src/db/` reaches the
 database through the query modules rather than a connection, ids are one type per table, and
-`Cents` is the only money type in it. `AGENTS.md` carries the path-by-path map and states each of those rules in
+`Cents` is the only money type in it. `AGENTS.md` states each of those rules in
 full; the module `AGENTS.md` files under `src/import/`, `src/calc/`, `src/tui/`, `src/report/`
 and `src/mix/` go a level below it.
 

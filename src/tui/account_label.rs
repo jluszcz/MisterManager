@@ -219,7 +219,7 @@ mod tests {
             ("tui/app/planning.rs", "map_or(\"?\", |a| a.name.as_str())"),
             // The `accounts::Row` `Code` column, deliberately uncolored: the
             // next cell along that row already names the account in color, so
-            // tinting the code too would say it twice. The last entry in the
+            // tinting the code too would say it twice. An entry in the
             // residual list in `src/tui/AGENTS.md`'s account-color section.
             ("tui/app/accounts.rs", "code: account.code.as_str()"),
             // The two status lines reporting a write, transient prose like
