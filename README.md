@@ -590,7 +590,7 @@ derived one is legible only to whoever already holds the profile. Nothing about 
 public access is blocked four ways, and the only identity pointed at it may `PutObject` and nothing
 else, and only as a conditional write that refuses to replace an existing object.
 
-Its lifecycle rules move an object to Standard-Infrequent Access at 30 days and delete it at 365.
+Its lifecycle rules move an object to Standard-Infrequent Access at 30 days and delete it at 548 (18 months).
 Thirty is IA's own minimum billable duration, so nothing is charged for storage it did not use, and
 IA's retrieval charge is only ever paid on a restore, since nothing reads a backup on a schedule.
 IA also bills a 128 KB floor per object and S3 declines to transition anything under it, so the rule
@@ -615,7 +615,7 @@ zstd -d -f money-20260820T140305Z.db.zst -o ~/.local/share/mistermanager/money.d
 
 Backups written before the prefix was dropped are still under `mistermanager/`, where `aws s3 ls`
 shows them as a single `PRE mistermanager/` line rather than as objects — so until the last of them
-expires at 365 days, the newest backup may be in there rather than at the root, and
+expires at 548 days, the newest backup may be in there rather than at the root, and
 `aws s3 ls s3://<bucket>/mistermanager/` is what lists it. `mm backup --status` names the object it
 last wrote, prefix and all. A backup named `.db` rather than `.db.zst` is an uncompressed copy and
 is restored with a plain `aws s3 cp`.
