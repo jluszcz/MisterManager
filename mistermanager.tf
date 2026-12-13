@@ -98,7 +98,7 @@ resource "aws_s3_bucket_lifecycle_configuration" "backup" {
     filter {}
 
     expiration {
-      days = 365
+      days = 548
     }
   }
 
@@ -108,7 +108,7 @@ resource "aws_s3_bucket_lifecycle_configuration" "backup" {
   # charge is only ever paid on a restore the owner asked for.
   #
   # 30 days is also IA's own minimum billable duration, so an object moved at
-  # 30 and expired at 365 is never charged for storage it did not use.
+  # 30 and expired at 548 is never charged for storage it did not use.
   #
   # IA's other minimum is a size rather than a duration: it bills a 128 KB floor
   # per object, and S3 Lifecycle declines to transition anything below it. So
