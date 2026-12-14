@@ -553,7 +553,7 @@ Backups are off until a config file switches them on:
 # ~/.config/mistermanager/config.toml
 [backup]
 bucket        = "..."             # required
-profile       = "mistermanager"   # default; a profile in ~/.aws/credentials
+profile       = "mistermanager"   # default; a profile in ~/.aws/config
 interval_days = 7                 # default
 ```
 
@@ -569,17 +569,19 @@ else — a prefix would name the only thing in there, while being a string the k
 `AccessDenied` as the way they announce having come apart. A `prefix` line in the config file is one
 of those unread keys, and does nothing.
 
-One-time setup: `terraform apply` creates the bucket, the IAM user and its access key, and its
-outputs feed the `mistermanager` profile and the config file directly:
+One-time setup: `terraform apply` creates the bucket, the `mistermanager.backup` role, and a Roles Anywhere profile for it. The
+`mistermanager` AWS profile (dotfiles' `~/.aws/config`) exchanges the `CN=finance-backup` certificate in the login
+keychain (dotfiles' `roles-anywhere-cert`) for one-hour credentials for that role, so no static key exists:
 
-```bash
-aws configure set aws_access_key_id "$(terraform output -raw mistermanager_access_key_id)" --profile mistermanager
-aws configure set aws_secret_access_key "$(terraform output -raw mistermanager_access_key_secret)" --profile mistermanager
-aws configure set region us-east-2 --profile mistermanager
-terraform output -raw backup_bucket   # goes in config.toml's `bucket`
+```ini
+[profile mistermanager]
+region = us-east-2
+credential_process = aws_signing_helper credential-process --cert-selector Key=x509Subject,Value=CN=finance-backup --trust-anchor-arn <from /roles-anywhere/trust-anchor-arn> --profile-arn <terraform output -raw backup_profile_arn> --role-arn <terraform output -raw backup_role_arn>
 ```
 
-The third line is not optional. The region is read from the profile rather than from the config
+`terraform output -raw backup_bucket` goes in config.toml's `bucket`.
+
+The profile's `region` line is not optional. The region is read from the profile rather than from the config
 file above — a second copy could only ever disagree with the first — so without it every upload
 fails, and `AWS_REGION` is the only other place the SDK will look.
 
@@ -595,9 +597,6 @@ Thirty is IA's own minimum billable duration, so nothing is charged for storage 
 IA's retrieval charge is only ever paid on a restore, since nothing reads a backup on a schedule.
 IA also bills a 128 KB floor per object and S3 declines to transition anything under it, so the rule
 is a saving on a database with a ledger in it and a no-op on one without.
-
-The profile must carry static access keys: an SSO profile or one using `credential_process` will
-not authenticate.
 
 `mm backup --status` prints the last upload and the next due date; `mm backup --force` uploads
 regardless of the schedule. `mm backup` uploads whatever database it is given, `--db` included, but
