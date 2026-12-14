@@ -210,6 +210,11 @@ mod tests {
                 "transfer.rs",
                 "\"{} Payment\", account::get(db, card)?.name.as_str()",
             ),
+            // `adjust_payment`'s note on the top-up, for the same reason.
+            (
+                "transfer.rs",
+                "\"{} Payment adjustment\", card.name.as_str()",
+            ),
             // Seeds the Accounts form's editable Name field -- the owner then
             // owns the text.
             ("tui/accounts.rs", "Field::given(account.name.as_str()"),

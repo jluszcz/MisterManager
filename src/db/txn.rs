@@ -3,9 +3,9 @@ use super::{AccountId, Db, RecurringTxnId, TxnId};
 use crate::calc::Month;
 use crate::db::account::Kind;
 use crate::money::Cents;
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use chrono::NaiveDate;
-use rusqlite::{Row, params};
+use rusqlite::{OptionalExtension, Row, params};
 
 #[derive(Clone, Debug)]
 pub struct NewTxn {
@@ -334,6 +334,54 @@ pub fn last_payments(db: &Db, today: NaiveDate) -> Result<Vec<(AccountId, NaiveD
         Ok((r.get(0)?, date::parse(&r.get::<_, String>(1)?, 1)?))
     })?;
     super::collect_rows(rows)
+}
+
+pub fn get(db: &Db, id: TxnId) -> Result<Txn> {
+    db.conn
+        .query_row(select_txn!("WHERE t.id = ?1"), params![id], from_row)
+        .optional()?
+        .with_context(|| format!("no transaction with id {id}"))
+}
+
+/// The other leg of the card payment `leg` belongs to, if it is one.
+///
+/// The rule [`last_payments`] reads a payment by -- a cash row and a credit
+/// row on one date with one amount and one description, both negative -- seen
+/// from either leg. Nothing links the legs, so matching is all there is: two
+/// candidates are no answer rather than a guess at which one was meant.
+///
+/// A row a recurring transaction wrote is never a payment's leg: a standing
+/// autopay is the owner's schedule, not a `p`, and nothing deducted from the
+/// Bill Payments goal for it.
+pub fn payment_counterpart(db: &Db, leg: &Txn) -> Result<Option<Txn>> {
+    if leg.cents >= Cents::ZERO || leg.recurring_txn_id.is_some() {
+        return Ok(None);
+    }
+    let mut stmt = db.conn.prepare(select_txn!(
+        "JOIN account a ON a.id = t.account_id
+          WHERE t.date = ?1 AND t.cents = ?2 AND t.description = ?3 AND t.id <> ?4
+            AND t.recurring_txn_id IS NULL
+            AND a.kind = CASE (SELECT kind FROM account WHERE id = ?5)
+                           WHEN 'cash' THEN 'credit'
+                           WHEN 'credit' THEN 'cash'
+                         END
+          LIMIT 2"
+    ))?;
+    let rows = stmt.query_map(
+        params![
+            iso(leg.date),
+            leg.cents.0,
+            leg.description,
+            leg.id,
+            leg.account_id
+        ],
+        from_row,
+    )?;
+    let mut found: Vec<Txn> = super::collect_rows(rows)?;
+    Ok(match found.len() {
+        1 => found.pop(),
+        _ => None,
+    })
 }
 
 /// Move `cents` (a positive magnitude) from one account to the other, writing
@@ -1458,5 +1506,119 @@ mod tests {
         };
         assert_eq!(at(day(2026, 1, 1)), Cents(100_000));
         assert_eq!(at(day(2026, 9, 1)), Cents(-20_000));
+    }
+
+    /// A `CC1` payment of $250 from `CHK`, returning (cash leg, card leg).
+    fn paid(db: &Db, checking: AccountId, card: AccountId) -> (Txn, Txn) {
+        let date = day(2026, 8, 20);
+        insert_transfer(
+            db,
+            checking,
+            card,
+            date,
+            Cents(25_000),
+            "CC1 Payment",
+            "CC1 Payment",
+        )
+        .unwrap();
+        (
+            on_date(db, checking, date).unwrap().remove(0),
+            on_date(db, card, date).unwrap().remove(0),
+        )
+    }
+
+    #[test]
+    fn a_payment_legs_counterpart_is_found_from_either_side() {
+        let (db, checking, _, card) = fixture();
+        let (cash, credit) = paid(&db, checking, card);
+
+        assert_eq!(
+            payment_counterpart(&db, &cash).unwrap().map(|t| t.id),
+            Some(credit.id)
+        );
+        assert_eq!(
+            payment_counterpart(&db, &credit).unwrap().map(|t| t.id),
+            Some(cash.id)
+        );
+    }
+
+    #[test]
+    fn a_cash_to_cash_transfer_has_no_payment_counterpart() {
+        let (db, checking, savings, _) = fixture();
+        let date = day(2026, 8, 20);
+        insert_transfer(
+            &db,
+            checking,
+            savings,
+            date,
+            Cents(25_000),
+            "Transfer",
+            "Transfer",
+        )
+        .unwrap();
+
+        for leg in [checking, savings] {
+            let row = on_date(&db, leg, date).unwrap().remove(0);
+            assert_eq!(payment_counterpart(&db, &row).unwrap(), None);
+        }
+    }
+
+    /// Matching is all there is to go on, so two rows it cannot tell apart
+    /// are no answer rather than a guess.
+    #[test]
+    fn two_identical_candidate_legs_make_no_payment_counterpart() {
+        let (db, checking, _, card) = fixture();
+        let (cash, _) = paid(&db, checking, card);
+        add(&db, card, day(2026, 8, 20), -25_000, "CC1 Payment");
+
+        assert_eq!(payment_counterpart(&db, &cash).unwrap(), None);
+    }
+
+    #[test]
+    fn getting_a_missing_transaction_is_an_error() {
+        let (db, ..) = fixture();
+
+        assert!(get(&db, TxnId(9_999)).is_err());
+    }
+
+    /// A recurring autopay is the owner's standing order, not a `p` payment,
+    /// so nothing it wrote may be read as one -- `last_payments` likewise
+    /// stops at today for recurring rows.
+    #[test]
+    fn a_recurring_cash_to_card_transfers_legs_are_no_payment() {
+        let (db, checking, _, card) = fixture();
+        let autopay = crate::db::recurring_txn::insert(
+            &db,
+            &crate::db::recurring_txn::NewRecurringTxn {
+                description: "Autopay".to_string(),
+                cents: Cents(25_000),
+                account_id: checking,
+                to_account_id: Some(card),
+                cadence: crate::db::recurring_txn::Cadence::Monthly,
+                anchor_date: day(2026, 1, 20),
+                horizon: None,
+            },
+        )
+        .unwrap();
+        for account_id in [checking, card] {
+            insert(
+                &db,
+                &NewTxn {
+                    date: day(2026, 8, 20),
+                    cents: Cents(-25_000),
+                    account_id,
+                    description: "Autopay".to_string(),
+                    recurring_txn_id: Some(autopay),
+                },
+            )
+            .unwrap();
+        }
+
+        for account_id in [checking, card] {
+            let leg = on_date(&db, account_id, day(2026, 8, 20))
+                .unwrap()
+                .remove(0);
+            assert_eq!(payment_counterpart(&db, &leg).unwrap(), None);
+        }
     }
 }

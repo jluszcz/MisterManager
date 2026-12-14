@@ -134,7 +134,7 @@ pub(super) fn savings_favorites(app: &App) -> Vec<bool> {
 /// every press. Say which, and on which field, rather than blaming a
 /// form that is sitting right there.
 pub(super) fn focus(app: &mut App, field: TxnField) {
-    for _ in 0..TxnField::ORDER.len() {
+    for _ in 0..TxnField::ORDER_LINKED.len() {
         match &app.modal {
             Some(Modal::Txn(form)) if form.focus == field => return,
             _ => press(app, KeyCode::Tab),
