@@ -249,7 +249,7 @@ const LEDGER: [Entry; 11] = [
     Entry {
         key: "e",
         label: Label::Own("edit"),
-        detail: "Edit the selected row.",
+        detail: "Edit the selected row. On either side of a card payment, edits the payment's amount instead: both sides move together, and the difference is returned to (or further taken from) the Bill Payments goal as a row of its own.",
     },
     Entry {
         key: "d",

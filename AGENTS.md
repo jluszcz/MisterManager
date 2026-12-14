@@ -439,6 +439,11 @@ the code. The same rule governs each module `AGENTS.md` against the code beneath
   is allowed whatever wrote the row, re-pointing is not.
 - **A card payment out of the Bill Payments goal's container spends from that goal**, in the same
   transaction (`transfer::pay_card`, which says why it is no batch). `t` never does.
+- **`e` on a card payment's leg corrects the pair and writes the difference to that goal as a new
+  row** (`transfer::adjust_payment`), under `pay_card`'s condition. A payment is recognised by
+  matching alone (`txn::payment_counterpart`), and nothing marks which key wrote a pair, so a `t` to a
+  card from the goal's container is indistinguishable from a `p` and its edit adjusts the goal too —
+  a known gap the owner accepted. Recurring rows are never recognised.
 - **The interest prefill is a property of the account** (`account.interest_policy`), set on the
   Accounts screen and never imported. **The policy decides how the total is divided, never who it
   is divided among**: `goal.interest_eligible` is the membership, and `interest_prefill` filters a

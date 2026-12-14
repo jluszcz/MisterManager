@@ -20,6 +20,7 @@ use crate::db::account::{self, Kind};
 use crate::db::txn::{NewTxn, Scope, Suggestion, Txn};
 use crate::db::{AccountId, TxnId};
 use crate::money::Cents;
+use crate::transfer::CardPayment;
 use anyhow::{Context, Result, ensure};
 use chrono::NaiveDate;
 use ratatui::Frame;
@@ -314,6 +315,10 @@ pub struct TransferForm {
     /// with none. Empty under `t`.
     next_payments: HashMap<AccountId, NaiveDate>,
     opened_on: Option<NaiveDate>,
+    /// The payment `e` opened the form on, whose amount alone is editable.
+    /// A field rather than a [`TransferKind`]: it is still a payment, and
+    /// every rule `is_payment` gates reads it as one.
+    editing: Option<CardPayment>,
 }
 
 impl TransferForm {
@@ -371,6 +376,7 @@ impl TransferForm {
             to,
             next_payments: HashMap::new(),
             opened_on: None,
+            editing: None,
         })
     }
 
@@ -422,10 +428,47 @@ impl TransferForm {
             opened_on: date.parse().ok(),
             date,
             next_payments,
+            editing: None,
         };
         form.refresh_payment_description();
         form.refresh_payment_date();
         Ok(form)
+    }
+
+    /// `e` on either leg of a card payment: the amount the card's notice
+    /// settled on, and nothing else.
+    ///
+    /// The date, accounts and description are shown but held: they are what
+    /// made the two rows one payment, and a payment moved or re-pointed is
+    /// deleted and entered again with `p`. The amount is `given` rather than
+    /// prefilled, as a plain edit's is: a real figure the owner can see.
+    pub(super) fn edit_payment(
+        accounts: Vec<account::Account>,
+        today: NaiveDate,
+        payment: CardPayment,
+    ) -> Result<TransferForm> {
+        let mut form = TransferForm::payment(
+            accounts,
+            DateField::given(today, Some(payment.cash.date)),
+            Some(payment.cash.account_id),
+            Some(payment.card.account_id),
+            HashMap::new(),
+        )?;
+        ensure!(
+            form.from_accounts[form.from].id == payment.cash.account_id
+                && form.to_accounts[form.to].id == payment.card.account_id,
+            "the payment's accounts are not on the ledger"
+        );
+        form.focus = TransferField::Amount;
+        form.amount = Field::given(payment.cents().to_string());
+        form.description = Field::given(payment.card.description.clone());
+        form.editing = Some(payment);
+        Ok(form)
+    }
+
+    /// The payment `e` opened the form on, if it did.
+    pub fn editing_payment(&self) -> Option<&CardPayment> {
+        self.editing.as_ref()
     }
 
     /// What the form's title bar calls it, which is the key that opened it.
@@ -435,6 +478,9 @@ impl TransferForm {
     /// `<CODE> Payment` description tells the owner they pressed the wrong
     /// key.
     pub fn title(&self) -> &'static str {
+        if self.editing.is_some() {
+            return "Edit payment — Enter save · Esc cancel";
+        }
         match self.kind {
             TransferKind::Transfer => {
                 "Transfer — Tab field · ←/→ account · Enter save · Esc cancel"
@@ -541,7 +587,9 @@ impl TransferForm {
 
 impl FormFields for TransferForm {
     fn move_focus(&mut self, step: isize) {
-        self.focus = next_in(&TransferField::ORDER, self.focus, step);
+        if self.editing.is_none() {
+            self.focus = next_in(&TransferField::ORDER, self.focus, step);
+        }
     }
 
     fn focused(&mut self) -> Focused<'_> {
@@ -554,6 +602,9 @@ impl FormFields for TransferForm {
     }
 
     fn cycle(&mut self, step: Step) {
+        if self.editing.is_some() {
+            return;
+        }
         match self.focus {
             TransferField::From => {
                 self.from = step_index(self.from, self.from_accounts.len(), step.direction())

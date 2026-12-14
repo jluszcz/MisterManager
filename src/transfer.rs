@@ -977,6 +977,116 @@ pub fn pay_card(
     })
 }
 
+/// The two legs of a card payment, as [`card_payment`] recognised them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CardPayment {
+    pub cash: txn::Txn,
+    pub card: txn::Txn,
+}
+
+impl CardPayment {
+    /// What was paid, as the positive magnitude a transfer is written from.
+    pub fn cents(&self) -> Cents {
+        -self.cash.cents
+    }
+}
+
+/// The card payment `leg` is either half of, if it is one -- see
+/// [`txn::payment_counterpart`] for what counts.
+///
+/// The match has to hold from both legs: a pair seen as one from only one
+/// side is a pair [`adjust_payment`]'s re-check, made from the cash leg,
+/// would refuse.
+pub fn card_payment(db: &Db, leg: &txn::Txn) -> Result<Option<CardPayment>> {
+    let Some(other) = txn::payment_counterpart(db, leg)? else {
+        return Ok(None);
+    };
+    if txn::payment_counterpart(db, &other)?.map(|t| t.id) != Some(leg.id) {
+        return Ok(None);
+    }
+    let leg_is_cash = account::get(db, leg.account_id)?.kind == account::Kind::Cash;
+    let (cash, card) = if leg_is_cash {
+        (leg.clone(), other)
+    } else {
+        (other, leg.clone())
+    };
+    Ok(Some(CardPayment { cash, card }))
+}
+
+/// Restate a card payment at `cents`, the figure the card's "Payment
+/// Scheduled" notice settled on, and record the difference against the goal
+/// [`pay_card`] deducted from.
+///
+/// The original deduction is left as written and the difference is a row of
+/// its own, so the goal's history shows what was set aside at the statement
+/// and what came back (or went further) at the notice. It is dated on the
+/// payment, not today, so the goal and its container reconcile on every day
+/// rather than disagreeing between the payment and the correction. Whether
+/// a goal is topped up is `pay_card`'s own condition, read now; the original
+/// deduction is never looked up, so a second correction simply adds a second
+/// row and the rows net to the final figure.
+///
+/// Refuses, writing nothing, when the legs are no longer each other's pair:
+/// the form was opened on a payment, and one edited apart since is not the
+/// payment the owner was correcting. No batch, for the reason `pay_card`'s
+/// allocation is none.
+///
+/// Returns the goal and the amount written to it -- positive when the goal
+/// was topped up, negative when more was taken -- if a row was written.
+///
+/// **Must be called at top level, not inside another [`Db::transaction`].**
+pub fn adjust_payment(
+    db: &Db,
+    payment: &CardPayment,
+    cents: Cents,
+) -> Result<Option<(Goal, Cents)>> {
+    let Destination::Goal(key) = Line::Bills.destination() else {
+        unreachable!("the Bills line lands in a goal");
+    };
+    ensure!(
+        cents > Cents::ZERO,
+        "a payment must be positive, got {}",
+        crate::demo::figure(cents)
+    );
+    // Unmasked for the reason `pay_card`'s note is.
+    let card = account::get(db, payment.card.account_id)?;
+    let note = format!("{} Payment adjustment", card.name.as_str());
+    db.transaction(|db| {
+        let cash = txn::get(db, payment.cash.id)?;
+        let card = txn::get(db, payment.card.id)?;
+        ensure!(
+            txn::payment_counterpart(db, &cash)?.map(|t| t.id) == Some(card.id),
+            "the payment changed since the form opened; reopen it"
+        );
+        let was = -cash.cents;
+        let (cash_cents, card_cents) =
+            txn::transfer_legs(db, cash.account_id, card.account_id, cents)?;
+        for (leg, cents) in [(&cash, cash_cents), (&card, card_cents)] {
+            txn::update(
+                db,
+                leg.id,
+                &NewTxn {
+                    date: leg.date,
+                    cents,
+                    account_id: leg.account_id,
+                    description: leg.description.clone(),
+                    recurring_txn_id: leg.recurring_txn_id,
+                },
+            )?;
+        }
+        let returned = was - cents;
+        if returned == Cents::ZERO {
+            return Ok(None);
+        }
+        let bills = resolve_goal(db, key, Reading::Strict)?
+            .filter(|goal| !goal.closed && goal.container_account_id == cash.account_id);
+        if let Some(goal) = &bills {
+            goal::insert_allocation(db, goal.id, cash.date, returned, Some(&note), None)?;
+        }
+        Ok(bills.map(|goal| (goal, returned)))
+    })
+}
+
 /// The day each card's next payment falls due, for the cards that have been
 /// paid before: a month on from the last payment, rolled off a weekend.
 ///
@@ -2428,5 +2538,226 @@ mod tests {
 
         assert!(refusal.contains(key_of(Line::Bills).name()), "{refusal}");
         assert_eq!(txn::count(&db).unwrap(), 0);
+    }
+
+    /// [`paying`] with $250 paid to `CC1` out of the Bill Payments container.
+    fn paid() -> (db::Db, AccountId, AccountId, GoalId, CardPayment) {
+        let (db, savings, card, bills) = paying();
+        pay_card(
+            &db,
+            savings,
+            card,
+            day(2026, 8, 20),
+            Cents::from_dollars(250),
+            "CC1 Payment",
+        )
+        .unwrap();
+        let payment = payment_of(&db, card);
+        (db, savings, card, bills, payment)
+    }
+
+    fn payment_of(db: &db::Db, card: AccountId) -> CardPayment {
+        let leg = txn::on_date(db, card, day(2026, 8, 20)).unwrap().remove(0);
+        card_payment(db, &leg)
+            .unwrap()
+            .expect("the card leg is a payment's")
+    }
+
+    fn history(db: &db::Db, bills: GoalId) -> Vec<(Cents, Option<String>, NaiveDate)> {
+        goal::allocations(db, bills)
+            .unwrap()
+            .into_iter()
+            .map(|a| (a.cents, a.note, a.date))
+            .collect()
+    }
+
+    #[test]
+    fn lowering_a_payment_moves_both_legs_and_tops_the_goal_up() {
+        let (db, savings, card, bills, payment) = paid();
+
+        let topped = adjust_payment(&db, &payment, Cents::from_dollars(200)).unwrap();
+
+        assert_eq!(
+            topped.map(|(g, c)| (g.id, c)),
+            Some((bills, Cents::from_dollars(50)))
+        );
+        assert_eq!(
+            txn::balance_all_time(&db, savings).unwrap(),
+            Cents::from_dollars(-200)
+        );
+        assert_eq!(
+            txn::balance_all_time(&db, card).unwrap(),
+            Cents::from_dollars(-200)
+        );
+        assert_eq!(
+            history(&db, bills),
+            vec![
+                (
+                    Cents::from_dollars(-250),
+                    Some("Card One Payment".to_string()),
+                    day(2026, 8, 20)
+                ),
+                (
+                    Cents::from_dollars(50),
+                    Some("Card One Payment adjustment".to_string()),
+                    day(2026, 8, 20)
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn raising_a_payment_deducts_the_difference_from_the_goal() {
+        let (db, _, _, bills, payment) = paid();
+
+        adjust_payment(&db, &payment, Cents::from_dollars(300)).unwrap();
+
+        assert_eq!(history(&db, bills)[1].0, Cents::from_dollars(-50));
+    }
+
+    #[test]
+    fn an_unchanged_amount_writes_no_allocation() {
+        let (db, _, _, bills, payment) = paid();
+
+        let topped = adjust_payment(&db, &payment, Cents::from_dollars(250)).unwrap();
+
+        assert!(topped.is_none());
+        assert_eq!(history(&db, bills).len(), 1);
+    }
+
+    #[test]
+    fn adjusting_twice_leaves_two_top_ups_netting_to_the_final_amount() {
+        let (db, _, card, bills, payment) = paid();
+
+        adjust_payment(&db, &payment, Cents::from_dollars(200)).unwrap();
+        adjust_payment(&db, &payment_of(&db, card), Cents::from_dollars(180)).unwrap();
+
+        let total: Cents = history(&db, bills).iter().map(|(c, ..)| *c).sum();
+        assert_eq!(history(&db, bills).len(), 3);
+        assert_eq!(total, Cents::from_dollars(-180));
+    }
+
+    #[test]
+    fn adjusting_a_payment_from_another_account_moves_only_the_legs() {
+        let (db, _, card, bills) = paying();
+        let checking = account::checking(&db).unwrap().id;
+        pay_card(
+            &db,
+            checking,
+            card,
+            day(2026, 8, 20),
+            Cents::from_dollars(250),
+            "CC1 Payment",
+        )
+        .unwrap();
+
+        let topped = adjust_payment(&db, &payment_of(&db, card), Cents::from_dollars(200)).unwrap();
+
+        assert!(topped.is_none());
+        assert!(history(&db, bills).is_empty());
+        assert_eq!(
+            txn::balance_all_time(&db, checking).unwrap(),
+            Cents::from_dollars(-200)
+        );
+        assert_eq!(
+            txn::balance_all_time(&db, card).unwrap(),
+            Cents::from_dollars(-200)
+        );
+    }
+
+    #[test]
+    fn a_closed_bill_payments_goal_is_not_topped_up() {
+        let (db, _, _, bills, payment) = paid();
+        goal::close(&db, bills).unwrap();
+
+        let topped = adjust_payment(&db, &payment, Cents::from_dollars(200)).unwrap();
+
+        assert!(topped.is_none());
+        assert_eq!(history(&db, bills).len(), 1);
+    }
+
+    #[test]
+    fn card_payment_recognises_either_leg() {
+        let (db, savings, card, _, payment) = paid();
+        let cash = txn::on_date(&db, savings, day(2026, 8, 20))
+            .unwrap()
+            .remove(0);
+
+        assert_eq!(card_payment(&db, &cash).unwrap(), Some(payment.clone()));
+        assert_eq!(payment.cents(), Cents::from_dollars(250));
+        assert_eq!(payment.card.account_id, card);
+
+        let plain = txn::insert(
+            &db,
+            &NewTxn {
+                date: day(2026, 8, 21),
+                cents: Cents::from_dollars(-10),
+                account_id: savings,
+                description: "Kite".to_string(),
+                recurring_txn_id: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            card_payment(&db, &txn::get(&db, plain).unwrap()).unwrap(),
+            None
+        );
+    }
+
+    /// The form was opened on a pair; a pair that has since stopped being one
+    /// is no longer the payment the owner was correcting.
+    #[test]
+    fn a_payment_whose_legs_were_edited_apart_refuses_the_adjustment() {
+        let (db, savings, card, bills, payment) = paid();
+        let mut moved = payment.card.clone();
+        moved.cents = Cents::from_dollars(-240);
+        txn::update(
+            &db,
+            moved.id,
+            &NewTxn {
+                date: moved.date,
+                cents: moved.cents,
+                account_id: moved.account_id,
+                description: moved.description.clone(),
+                recurring_txn_id: None,
+            },
+        )
+        .unwrap();
+
+        assert!(adjust_payment(&db, &payment, Cents::from_dollars(200)).is_err());
+        assert_eq!(
+            txn::balance_all_time(&db, savings).unwrap(),
+            Cents::from_dollars(-250)
+        );
+        assert_eq!(
+            txn::balance_all_time(&db, card).unwrap(),
+            Cents::from_dollars(-240)
+        );
+        assert_eq!(history(&db, bills).len(), 1);
+    }
+
+    /// Recognised from one side only, the pair would open a form whose
+    /// commit could never pass `adjust_payment`'s own re-check.
+    #[test]
+    fn a_card_leg_whose_cash_leg_has_two_card_candidates_is_no_payment() {
+        let (db, _, card, _, payment) = paid();
+        txn::insert(
+            &db,
+            &NewTxn {
+                date: day(2026, 8, 20),
+                cents: Cents::from_dollars(-250),
+                account_id: card,
+                description: "CC1 Payment".to_string(),
+                recurring_txn_id: None,
+            },
+        )
+        .unwrap();
+
+        let legs = txn::on_date(&db, card, day(2026, 8, 20)).unwrap();
+        assert_eq!(legs.len(), 2);
+        for leg in &legs {
+            assert_eq!(card_payment(&db, leg).unwrap(), None, "{leg:?}");
+        }
+        assert_eq!(card_payment(&db, &payment.cash).unwrap(), None);
     }
 }

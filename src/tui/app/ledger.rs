@@ -182,6 +182,16 @@ impl App {
         let Some(row) = self.ledger().selected().cloned() else {
             return self.nothing_selected();
         };
+        // A payment's legs are edited together, through the form `p` wrote
+        // them with, so they cannot disagree with each other or with the
+        // goal the payment was deducted from.
+        if let Some(payment) = transfer::card_payment(&self.db, &row)? {
+            let accounts = account::list_ledger(&self.db)?;
+            self.modal = Some(Modal::Transfer(TransferForm::edit_payment(
+                accounts, self.today, payment,
+            )?));
+            return Ok(());
+        }
         let accounts = account::list_by_kind(&self.db, self.kind())?;
         self.modal = Some(Modal::Txn(TxnForm::edit(accounts, self.today, &row)?));
         Ok(())
@@ -305,6 +315,26 @@ impl App {
             return Ok(());
         };
         let moved = form.commit()?;
+        if let Some(payment) = form.editing_payment() {
+            let topped = transfer::adjust_payment(&self.db, payment, moved.cents)?;
+            // No `entry_date`: an edit is a correction, for the reason
+            // `commit_txn_form` gives. The top-up is named for the reason the
+            // deduction is below.
+            let to_goal = topped
+                .map(|(goal, returned)| {
+                    let way = if returned > Cents::ZERO { "to" } else { "from" };
+                    format!(", {way} {}", crate::demo::text(&goal.name))
+                })
+                .unwrap_or_default();
+            self.status = format!(
+                "updated {} {} on {}{to_goal}",
+                description::render(&moved.description),
+                crate::demo::figure(moved.cents),
+                moved.date
+            );
+            self.close_modal();
+            return self.reload();
+        }
         // One description, used for both legs.
         let deducted = if form.is_payment() {
             transfer::pay_card(
@@ -1473,5 +1503,156 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    /// Pay `CC1` $10 with `p` from the Bill Payments container, on the day
+    /// the form opens on.
+    fn pay_ten(app: &mut App) {
+        press(app, KeyCode::Char('3'));
+        press(app, KeyCode::Char('p'));
+        commit_amount(app, "10");
+    }
+
+    /// Put the cursor on the row described `description`, from the top of
+    /// the list down: the payment lands after the row the cursor anchors on.
+    fn select(app: &mut App, description: &str) {
+        for _ in 0..descriptions(app.ledger()).len() {
+            press(app, KeyCode::Up);
+        }
+        walk_until!(
+            app.ledger()
+                .selected()
+                .is_some_and(|t| t.description == description),
+            press(app, KeyCode::Down),
+        );
+    }
+
+    fn payment_form(app: &App) -> &TransferForm {
+        match &app.modal {
+            Some(Modal::Transfer(form)) if form.editing_payment().is_some() => form,
+            _ => panic!("no payment-edit form is open"),
+        }
+    }
+
+    #[test]
+    fn e_on_a_card_payment_opens_the_payment_form_on_its_amount() {
+        let mut app = app();
+        with_bill_payments(&app);
+        pay_ten(&mut app);
+
+        select(&mut app, "CC1 Payment");
+        press(&mut app, KeyCode::Char('e'));
+        assert_eq!(payment_form(&app).focus, TransferField::Amount);
+        assert_eq!(
+            payment_form(&app)
+                .display(TransferField::Amount)
+                .plain_text(),
+            "10.00"
+        );
+        press(&mut app, KeyCode::Esc);
+
+        press(&mut app, KeyCode::Char('2'));
+        select(&mut app, "CC1 Payment");
+        press(&mut app, KeyCode::Char('e'));
+        assert_eq!(payment_form(&app).focus, TransferField::Amount);
+    }
+
+    #[test]
+    fn editing_a_payments_amount_moves_both_legs_and_tops_up_bill_payments() {
+        let mut app = app();
+        let (savings, bills) = with_bill_payments(&app);
+        let card = account::list_by_kind(&app.db, Kind::Credit).unwrap()[0].id;
+        pay_ten(&mut app);
+        let before = |id| crate::db::txn::balance_all_time(&app.db, id).unwrap();
+        let (savings_before, card_before) = (before(savings), before(card));
+
+        select(&mut app, "CC1 Payment");
+        press(&mut app, KeyCode::Char('e'));
+        ctrl_press(&mut app, 'u');
+        type_str(&mut app, "8");
+        press(&mut app, KeyCode::Enter);
+        assert!(app.modal.is_none(), "the form stayed open: {}", app.status);
+
+        let after = |id| crate::db::txn::balance_all_time(&app.db, id).unwrap();
+        assert_eq!(after(savings), savings_before + Cents(200));
+        assert_eq!(after(card), card_before + Cents(200));
+        let history = crate::db::goal::allocations(&app.db, bills).unwrap();
+        assert_eq!(history.len(), 2);
+        assert_eq!(history[1].cents, Cents(200));
+        assert_eq!(
+            history[1].note.as_deref(),
+            Some("Card One Payment adjustment")
+        );
+        assert!(app.status.contains("Bill Payments"), "{}", app.status);
+    }
+
+    /// The date, the accounts and the description are what made the rows a
+    /// payment; only the amount is the notice's to restate.
+    #[test]
+    fn tab_and_arrows_leave_a_payment_edits_other_fields_alone() {
+        let mut app = app();
+        with_bill_payments(&app);
+        pay_ten(&mut app);
+        select(&mut app, "CC1 Payment");
+        press(&mut app, KeyCode::Char('e'));
+        let date = payment_form(&app).display(TransferField::Date).plain_text();
+
+        press(&mut app, KeyCode::Tab);
+        press(&mut app, KeyCode::BackTab);
+        press(&mut app, KeyCode::Right);
+
+        assert_eq!(payment_form(&app).focus, TransferField::Amount);
+        assert_eq!(
+            payment_form(&app).display(TransferField::Date).plain_text(),
+            date
+        );
+    }
+
+    #[test]
+    fn e_on_an_ordinary_row_still_opens_the_plain_form() {
+        let mut app = app();
+        with_bill_payments(&app);
+        pay_ten(&mut app);
+
+        select(&mut app, "Movies");
+        press(&mut app, KeyCode::Char('e'));
+
+        assert!(matches!(app.modal, Some(Modal::Txn(_))));
+    }
+
+    /// An edit is a correction, as `editing_a_row_leaves_the_date_the_next_add_opens_on_alone`
+    /// argues for a plain row.
+    #[test]
+    fn editing_a_payment_does_not_move_the_date_the_next_add_opens_on() {
+        let mut app = app();
+        with_bill_payments(&app);
+        pay_ten(&mut app);
+        add_row(&mut app, 3, "Kite");
+
+        select(&mut app, "CC1 Payment");
+        press(&mut app, KeyCode::Char('e'));
+        ctrl_press(&mut app, 'u');
+        type_str(&mut app, "8");
+        press(&mut app, KeyCode::Enter);
+
+        press(&mut app, KeyCode::Char('a'));
+        assert_eq!(form_date(&app), "2026-08-18");
+    }
+
+    /// A notice that came in higher takes more from the goal, and the status
+    /// line says which way the money went.
+    #[test]
+    fn raising_a_payment_says_the_difference_came_from_bill_payments() {
+        let mut app = app();
+        with_bill_payments(&app);
+        pay_ten(&mut app);
+
+        select(&mut app, "CC1 Payment");
+        press(&mut app, KeyCode::Char('e'));
+        ctrl_press(&mut app, 'u');
+        type_str(&mut app, "12");
+        press(&mut app, KeyCode::Enter);
+
+        assert!(app.status.contains("from Bill Payments"), "{}", app.status);
     }
 }
