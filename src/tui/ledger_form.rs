@@ -32,6 +32,9 @@ pub enum TxnField {
     Account,
     Amount,
     Description,
+    /// A card payment's other leg, and whether the edit moves it in step.
+    /// Present only on a payment leg -- see [`TxnForm::fields`].
+    Linked,
 }
 
 impl TxnField {
@@ -53,12 +56,23 @@ impl TxnField {
         TxnField::Amount,
     ];
 
+    /// [`TxnField::ORDER`] with the link last: it qualifies what the four
+    /// above it will write rather than being a fifth thing to fill.
+    pub const ORDER_LINKED: [TxnField; 5] = [
+        TxnField::Account,
+        TxnField::Date,
+        TxnField::Description,
+        TxnField::Amount,
+        TxnField::Linked,
+    ];
+
     pub fn label(self) -> &'static str {
         match self {
             TxnField::Date => "Date",
             TxnField::Account => "Account",
             TxnField::Amount => "Amount",
             TxnField::Description => "Description",
+            TxnField::Linked => "Linked",
         }
     }
 }
@@ -77,6 +91,20 @@ pub struct TxnForm {
     amount: Field,
     description: Field,
     account: AccountChoice,
+    link: Option<Link>,
+}
+
+/// The card payment an edited row is one leg of.
+#[derive(Debug)]
+struct Link {
+    payment: CardPayment,
+    /// Whether the commit moves both legs. Starts on: the pair is what the
+    /// row is, and a coincidental match is drawn on the form to be switched
+    /// off before anything is written.
+    in_step: bool,
+    /// Every ledger account, which the other leg is spelled against: it is
+    /// of the other kind, so the form's own list cannot spell it.
+    spelling: Vec<account::Account>,
 }
 
 impl TxnForm {
@@ -108,6 +136,7 @@ impl TxnForm {
             amount: Field::default(),
             description: Field::default(),
             account: AccountChoice::preselected(accounts, preselected),
+            link: None,
         })
     }
 
@@ -127,7 +156,43 @@ impl TxnForm {
             amount: Field::given(txn.cents.to_string()),
             description: Field::given(txn.description.clone()),
             account: AccountChoice::given(accounts, txn.account_id),
+            link: None,
         })
+    }
+
+    /// Draw the card payment the edited row is a leg of, in step.
+    pub(super) fn with_link(
+        mut self,
+        payment: CardPayment,
+        spelling: Vec<account::Account>,
+    ) -> Self {
+        self.link = Some(Link {
+            payment,
+            in_step: true,
+            spelling,
+        });
+        self
+    }
+
+    /// The fields the form has, in tab and render order.
+    pub fn fields(&self) -> &'static [TxnField] {
+        match self.link {
+            Some(_) => &TxnField::ORDER_LINKED,
+            None => &TxnField::ORDER,
+        }
+    }
+
+    /// The payment a commit restates on both legs: `Some` only while the
+    /// link is in step.
+    pub fn linked_payment(&self) -> Option<&CardPayment> {
+        self.link
+            .as_ref()
+            .filter(|link| link.in_step)
+            .map(|link| &link.payment)
+    }
+
+    fn in_step(&self) -> bool {
+        self.linked_payment().is_some()
     }
 
     pub fn description(&self) -> &str {
@@ -136,6 +201,28 @@ impl TxnForm {
 
     pub fn display(&self, field: TxnField) -> Label {
         match field {
+            TxnField::Linked => {
+                let Some(link) = &self.link else {
+                    return Label::default();
+                };
+                let other = if Some(link.payment.cash.id) == self.editing {
+                    &link.payment.card
+                } else {
+                    &link.payment.cash
+                };
+                let mode = if link.in_step {
+                    "in step"
+                } else {
+                    "this row only"
+                };
+                Label::default()
+                    .account(Account::labelled(&link.spelling, other.account_id))
+                    .text(format!(
+                        "  {} on {} · {mode}",
+                        crate::demo::figure(other.cents),
+                        other.date
+                    ))
+            }
             TxnField::Date => Label::from(self.date.display(self.focus == TxnField::Date)),
             TxnField::Amount => Label::from(crate::demo::typed(self.amount.value())),
             TxnField::Description => {
@@ -167,7 +254,7 @@ impl TxnForm {
 
 impl FormFields for TxnForm {
     fn move_focus(&mut self, step: isize) {
-        self.focus = next_in(&TxnField::ORDER, self.focus, step);
+        self.focus = next_in(self.fields(), self.focus, step);
     }
 
     fn focused(&mut self) -> Focused<'_> {
@@ -175,12 +262,22 @@ impl FormFields for TxnForm {
             TxnField::Date => Focused::Date(&mut self.date),
             TxnField::Amount => Focused::Text(&mut self.amount),
             TxnField::Description => Focused::Text(&mut self.description),
-            TxnField::Account => Focused::Selector,
+            TxnField::Account | TxnField::Linked => Focused::Selector,
         }
     }
 
+    /// In step, the account holds: one leg moved to another account is no
+    /// longer the payment's, and the commit would write it as if it were.
     fn cycle(&mut self, step: Step) {
-        self.account.step(step);
+        match self.focus {
+            TxnField::Linked => {
+                if let Some(link) = &mut self.link {
+                    link.in_step = !link.in_step;
+                }
+            }
+            _ if self.in_step() => {}
+            _ => self.account.step(step),
+        }
     }
 
     fn suggestion_prefix(&self) -> Option<&str> {
@@ -203,7 +300,10 @@ impl FormFields for TxnForm {
         if !self.amount.is_touched() {
             self.amount.fill(hit.cents.to_string());
         }
-        self.account.take(hit);
+        // The account holds in step, for the reason `cycle` gives.
+        if !self.in_step() {
+            self.account.take(hit);
+        }
     }
 }
 
@@ -315,10 +415,6 @@ pub struct TransferForm {
     /// with none. Empty under `t`.
     next_payments: HashMap<AccountId, NaiveDate>,
     opened_on: Option<NaiveDate>,
-    /// The payment `e` opened the form on, whose amount alone is editable.
-    /// A field rather than a [`TransferKind`]: it is still a payment, and
-    /// every rule `is_payment` gates reads it as one.
-    editing: Option<CardPayment>,
 }
 
 impl TransferForm {
@@ -376,7 +472,6 @@ impl TransferForm {
             to,
             next_payments: HashMap::new(),
             opened_on: None,
-            editing: None,
         })
     }
 
@@ -428,47 +523,10 @@ impl TransferForm {
             opened_on: date.parse().ok(),
             date,
             next_payments,
-            editing: None,
         };
         form.refresh_payment_description();
         form.refresh_payment_date();
         Ok(form)
-    }
-
-    /// `e` on either leg of a card payment: the amount the card's notice
-    /// settled on, and nothing else.
-    ///
-    /// The date, accounts and description are shown but held: they are what
-    /// made the two rows one payment, and a payment moved or re-pointed is
-    /// deleted and entered again with `p`. The amount is `given` rather than
-    /// prefilled, as a plain edit's is: a real figure the owner can see.
-    pub(super) fn edit_payment(
-        accounts: Vec<account::Account>,
-        today: NaiveDate,
-        payment: CardPayment,
-    ) -> Result<TransferForm> {
-        let mut form = TransferForm::payment(
-            accounts,
-            DateField::given(today, Some(payment.cash.date)),
-            Some(payment.cash.account_id),
-            Some(payment.card.account_id),
-            HashMap::new(),
-        )?;
-        ensure!(
-            form.from_accounts[form.from].id == payment.cash.account_id
-                && form.to_accounts[form.to].id == payment.card.account_id,
-            "the payment's accounts are not on the ledger"
-        );
-        form.focus = TransferField::Amount;
-        form.amount = Field::given(payment.cents().to_string());
-        form.description = Field::given(payment.card.description.clone());
-        form.editing = Some(payment);
-        Ok(form)
-    }
-
-    /// The payment `e` opened the form on, if it did.
-    pub fn editing_payment(&self) -> Option<&CardPayment> {
-        self.editing.as_ref()
     }
 
     /// What the form's title bar calls it, which is the key that opened it.
@@ -478,9 +536,6 @@ impl TransferForm {
     /// `<CODE> Payment` description tells the owner they pressed the wrong
     /// key.
     pub fn title(&self) -> &'static str {
-        if self.editing.is_some() {
-            return "Edit payment — Enter save · Esc cancel";
-        }
         match self.kind {
             TransferKind::Transfer => {
                 "Transfer — Tab field · ←/→ account · Enter save · Esc cancel"
@@ -587,9 +642,7 @@ impl TransferForm {
 
 impl FormFields for TransferForm {
     fn move_focus(&mut self, step: isize) {
-        if self.editing.is_none() {
-            self.focus = next_in(&TransferField::ORDER, self.focus, step);
-        }
+        self.focus = next_in(&TransferField::ORDER, self.focus, step);
     }
 
     fn focused(&mut self) -> Focused<'_> {
@@ -602,9 +655,6 @@ impl FormFields for TransferForm {
     }
 
     fn cycle(&mut self, step: Step) {
-        if self.editing.is_some() {
-            return;
-        }
         match self.focus {
             TransferField::From => {
                 self.from = step_index(self.from, self.from_accounts.len(), step.direction())
@@ -643,7 +693,7 @@ pub fn render_txn(frame: &mut Frame, form: &mut TxnForm, popup: &Autocomplete) -
     };
     let caret = form.caret();
     let lines = field_stack(
-        &TxnField::ORDER,
+        form.fields(),
         form.focus,
         caret,
         TxnField::label,

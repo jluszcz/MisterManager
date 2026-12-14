@@ -10,7 +10,7 @@ use crate::db::{account, setting, txn};
 use crate::default_source::Source;
 use crate::description;
 use crate::money::Cents;
-use crate::transfer;
+use crate::transfer::{self, PaymentEdit};
 use crate::tui::autocomplete::Autocomplete;
 use crate::tui::cursor;
 use crate::tui::form::{self, DateField, ValueForm};
@@ -18,7 +18,7 @@ use crate::tui::ledger::Ledger;
 use crate::tui::ledger_form::{TransferForm, TxnForm};
 use crate::tui::modal::{Confirm, Modal, ValueTarget};
 use crate::tui::search::{self, Search};
-use anyhow::Result;
+use anyhow::{Result, ensure};
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
 
 impl App {
@@ -182,18 +182,16 @@ impl App {
         let Some(row) = self.ledger().selected().cloned() else {
             return self.nothing_selected();
         };
-        // A payment's legs are edited together, through the form `p` wrote
-        // them with, so they cannot disagree with each other or with the
-        // goal the payment was deducted from.
-        if let Some(payment) = transfer::card_payment(&self.db, &row)? {
-            let accounts = account::list_ledger(&self.db)?;
-            self.modal = Some(Modal::Transfer(TransferForm::edit_payment(
-                accounts, self.today, payment,
-            )?));
-            return Ok(());
-        }
         let accounts = account::list_by_kind(&self.db, self.kind())?;
-        self.modal = Some(Modal::Txn(TxnForm::edit(accounts, self.today, &row)?));
+        let mut form = TxnForm::edit(accounts, self.today, &row)?;
+        // A payment's legs are edited together by default, so they cannot
+        // disagree with each other or with the goal the payment was deducted
+        // from; the form draws the link so a coincidental match can be
+        // switched off.
+        if let Some(payment) = transfer::card_payment(&self.db, &row)? {
+            form = form.with_link(payment, account::list_ledger(&self.db)?);
+        }
+        self.modal = Some(Modal::Txn(form));
         Ok(())
     }
 
@@ -279,6 +277,49 @@ impl App {
             return Ok(());
         };
         let new = form.commit()?;
+        if let Some(payment) = form.linked_payment() {
+            ensure!(
+                new.cents < Cents::ZERO,
+                "a linked payment stays negative; switch Linked off to change its sign"
+            );
+            // The selector holds only while in step, so an account chosen with
+            // the link off survives switching it back on; `adjust_payment`
+            // writes each leg to the account it already has.
+            let leg = if form.editing == Some(payment.cash.id) {
+                &payment.cash
+            } else {
+                &payment.card
+            };
+            ensure!(
+                new.account_id == leg.account_id,
+                "a linked payment keeps its account; switch Linked off to move it"
+            );
+            let topped = transfer::adjust_payment(
+                &self.db,
+                payment,
+                &PaymentEdit {
+                    date: new.date,
+                    description: new.description.clone(),
+                    cents: -new.cents,
+                },
+            )?;
+            // The goal row is named for the reason `commit_transfer_form`
+            // names a deduction: nothing on the ledger shows it.
+            let goal = topped
+                .map(|(goal, returned)| {
+                    let way = if returned > Cents::ZERO { "to" } else { "from" };
+                    format!(", {way} {}", crate::demo::text(&goal.name))
+                })
+                .unwrap_or_default();
+            self.status = format!(
+                "updated {} and its other leg {} on {}{goal}",
+                description::render(&new.description),
+                crate::demo::figure(new.cents),
+                new.date
+            );
+            self.close_modal();
+            return self.reload();
+        }
         let verb = match form.editing {
             Some(id) => {
                 txn::update(&self.db, id, &new)?;
@@ -315,26 +356,6 @@ impl App {
             return Ok(());
         };
         let moved = form.commit()?;
-        if let Some(payment) = form.editing_payment() {
-            let topped = transfer::adjust_payment(&self.db, payment, moved.cents)?;
-            // No `entry_date`: an edit is a correction, for the reason
-            // `commit_txn_form` gives. The top-up is named for the reason the
-            // deduction is below.
-            let to_goal = topped
-                .map(|(goal, returned)| {
-                    let way = if returned > Cents::ZERO { "to" } else { "from" };
-                    format!(", {way} {}", crate::demo::text(&goal.name))
-                })
-                .unwrap_or_default();
-            self.status = format!(
-                "updated {} {} on {}{to_goal}",
-                description::render(&moved.description),
-                crate::demo::figure(moved.cents),
-                moved.date
-            );
-            self.close_modal();
-            return self.reload();
-        }
         // One description, used for both legs.
         let deducted = if form.is_payment() {
             transfer::pay_card(
@@ -1527,55 +1548,60 @@ mod tests {
         );
     }
 
-    fn payment_form(app: &App) -> &TransferForm {
-        match &app.modal {
-            Some(Modal::Transfer(form)) if form.editing_payment().is_some() => form,
-            _ => panic!("no payment-edit form is open"),
-        }
+    fn linked(app: &App) -> String {
+        form(app).display(TxnField::Linked).plain_text()
+    }
+
+    /// Open `e` on the payment, clear the amount and type `amount`.
+    fn edit_amount(app: &mut App, amount: &str) {
+        select(app, "CC1 Payment");
+        press(app, KeyCode::Char('e'));
+        focus(app, TxnField::Amount);
+        ctrl_press(app, 'u');
+        type_str(app, amount);
+    }
+
+    fn save(app: &mut App) {
+        press(app, KeyCode::Enter);
+        assert!(app.modal.is_none(), "the form stayed open: {}", app.status);
+    }
+
+    fn balance(app: &App, id: AccountId) -> Cents {
+        crate::db::txn::balance_all_time(&app.db, id).unwrap()
     }
 
     #[test]
-    fn e_on_a_card_payment_opens_the_payment_form_on_its_amount() {
+    fn e_on_a_card_payment_opens_the_edit_form_linked_in_step() {
         let mut app = app();
         with_bill_payments(&app);
         pay_ten(&mut app);
 
         select(&mut app, "CC1 Payment");
         press(&mut app, KeyCode::Char('e'));
-        assert_eq!(payment_form(&app).focus, TransferField::Amount);
-        assert_eq!(
-            payment_form(&app)
-                .display(TransferField::Amount)
-                .plain_text(),
-            "10.00"
-        );
+        assert!(form(&app).fields().contains(&TxnField::Linked));
+        assert!(linked(&app).contains("in step"), "{}", linked(&app));
+        assert!(linked(&app).contains("SAV"), "{}", linked(&app));
         press(&mut app, KeyCode::Esc);
 
         press(&mut app, KeyCode::Char('2'));
         select(&mut app, "CC1 Payment");
         press(&mut app, KeyCode::Char('e'));
-        assert_eq!(payment_form(&app).focus, TransferField::Amount);
+        assert!(linked(&app).contains("CC1"), "{}", linked(&app));
     }
 
     #[test]
-    fn editing_a_payments_amount_moves_both_legs_and_tops_up_bill_payments() {
+    fn editing_a_linked_payments_amount_moves_both_legs_and_tops_up_bill_payments() {
         let mut app = app();
         let (savings, bills) = with_bill_payments(&app);
         let card = account::list_by_kind(&app.db, Kind::Credit).unwrap()[0].id;
         pay_ten(&mut app);
-        let before = |id| crate::db::txn::balance_all_time(&app.db, id).unwrap();
-        let (savings_before, card_before) = (before(savings), before(card));
+        let (savings_before, card_before) = (balance(&app, savings), balance(&app, card));
 
-        select(&mut app, "CC1 Payment");
-        press(&mut app, KeyCode::Char('e'));
-        ctrl_press(&mut app, 'u');
-        type_str(&mut app, "8");
-        press(&mut app, KeyCode::Enter);
-        assert!(app.modal.is_none(), "the form stayed open: {}", app.status);
+        edit_amount(&mut app, "-8");
+        save(&mut app);
 
-        let after = |id| crate::db::txn::balance_all_time(&app.db, id).unwrap();
-        assert_eq!(after(savings), savings_before + Cents(200));
-        assert_eq!(after(card), card_before + Cents(200));
+        assert_eq!(balance(&app, savings), savings_before + Cents(200));
+        assert_eq!(balance(&app, card), card_before + Cents(200));
         let history = crate::db::goal::allocations(&app.db, bills).unwrap();
         assert_eq!(history.len(), 2);
         assert_eq!(history[1].cents, Cents(200));
@@ -1583,33 +1609,135 @@ mod tests {
             history[1].note.as_deref(),
             Some("Card One Payment adjustment")
         );
-        assert!(app.status.contains("Bill Payments"), "{}", app.status);
+        assert!(app.status.contains("to Bill Payments"), "{}", app.status);
     }
 
-    /// The date, the accounts and the description are what made the rows a
-    /// payment; only the amount is the notice's to restate.
     #[test]
-    fn tab_and_arrows_leave_a_payment_edits_other_fields_alone() {
+    fn raising_a_payment_says_the_difference_came_from_bill_payments() {
+        let mut app = app();
+        with_bill_payments(&app);
+        pay_ten(&mut app);
+
+        edit_amount(&mut app, "-12");
+        save(&mut app);
+
+        assert!(app.status.contains("from Bill Payments"), "{}", app.status);
+    }
+
+    #[test]
+    fn editing_a_linked_payments_date_moves_both_legs() {
+        let mut app = app();
+        let (savings, bills) = with_bill_payments(&app);
+        let card = account::list_by_kind(&app.db, Kind::Credit).unwrap()[0].id;
+        pay_ten(&mut app);
+        select(&mut app, "CC1 Payment");
+        let paid_on = app.ledger().selected().unwrap().date;
+
+        press(&mut app, KeyCode::Char('e'));
+        focus(&mut app, TxnField::Date);
+        press(&mut app, KeyCode::Right);
+        save(&mut app);
+
+        let moved = paid_on.succ_opt().unwrap();
+        for account in [savings, card] {
+            let rows = crate::db::txn::on_date(&app.db, account, moved).unwrap();
+            assert!(
+                rows.iter().any(|t| t.description == "CC1 Payment"),
+                "{account:?}"
+            );
+        }
+        assert_eq!(
+            crate::db::goal::allocations(&app.db, bills).unwrap().len(),
+            1
+        );
+    }
+
+    /// A coincidental match is switched off before anything is written, and
+    /// the form is then the plain edit it always was.
+    #[test]
+    fn switching_the_link_off_edits_the_row_alone() {
+        let mut app = app();
+        let (savings, bills) = with_bill_payments(&app);
+        let card = account::list_by_kind(&app.db, Kind::Credit).unwrap()[0].id;
+        pay_ten(&mut app);
+        let savings_before = balance(&app, savings);
+
+        select(&mut app, "CC1 Payment");
+        press(&mut app, KeyCode::Char('e'));
+        focus(&mut app, TxnField::Linked);
+        press(&mut app, KeyCode::Right);
+        assert!(linked(&app).contains("this row only"), "{}", linked(&app));
+        focus(&mut app, TxnField::Amount);
+        ctrl_press(&mut app, 'u');
+        type_str(&mut app, "-8");
+        save(&mut app);
+
+        assert_eq!(balance(&app, savings), savings_before);
+        assert!(
+            crate::db::txn::list(
+                &app.db,
+                &crate::db::txn::Filter {
+                    kind: Kind::Credit,
+                    account_id: Some(card),
+                    from: day(2026, 8, 1),
+                    to: day(2026, 8, 31),
+                }
+            )
+            .unwrap()
+            .iter()
+            .any(|t| t.cents == Cents(-800))
+        );
+        assert_eq!(
+            crate::db::goal::allocations(&app.db, bills).unwrap().len(),
+            1
+        );
+    }
+
+    /// Moving one leg to another account would break the pair, so the
+    /// selector holds while the link is in step.
+    #[test]
+    fn the_account_is_held_while_the_link_is_in_step() {
         let mut app = app();
         with_bill_payments(&app);
         pay_ten(&mut app);
         select(&mut app, "CC1 Payment");
         press(&mut app, KeyCode::Char('e'));
-        let date = payment_form(&app).display(TransferField::Date).plain_text();
+        let account = form(&app).display(TxnField::Account).plain_text();
 
-        press(&mut app, KeyCode::Tab);
-        press(&mut app, KeyCode::BackTab);
+        focus(&mut app, TxnField::Account);
         press(&mut app, KeyCode::Right);
 
-        assert_eq!(payment_form(&app).focus, TransferField::Amount);
-        assert_eq!(
-            payment_form(&app).display(TransferField::Date).plain_text(),
-            date
-        );
+        assert_eq!(form(&app).display(TxnField::Account).plain_text(), account);
+    }
+
+    /// An account chosen with the link off would otherwise be dropped without
+    /// a word once the link is back in step.
+    #[test]
+    fn an_account_changed_with_the_link_off_refuses_a_linked_save() {
+        let mut app = app();
+        let (savings, _) = with_bill_payments(&app);
+        pay_ten(&mut app);
+        let savings_before = balance(&app, savings);
+        select(&mut app, "CC1 Payment");
+        press(&mut app, KeyCode::Char('e'));
+        let account = form(&app).display(TxnField::Account).plain_text();
+
+        focus(&mut app, TxnField::Linked);
+        press(&mut app, KeyCode::Right);
+        focus(&mut app, TxnField::Account);
+        press(&mut app, KeyCode::Right);
+        assert_ne!(form(&app).display(TxnField::Account).plain_text(), account);
+        focus(&mut app, TxnField::Linked);
+        press(&mut app, KeyCode::Right);
+        press(&mut app, KeyCode::Enter);
+
+        assert!(app.modal.is_some());
+        assert!(app.status.contains("keeps its account"), "{}", app.status);
+        assert_eq!(balance(&app, savings), savings_before);
     }
 
     #[test]
-    fn e_on_an_ordinary_row_still_opens_the_plain_form() {
+    fn e_on_an_ordinary_row_has_no_linked_field() {
         let mut app = app();
         with_bill_payments(&app);
         pay_ten(&mut app);
@@ -1617,7 +1745,7 @@ mod tests {
         select(&mut app, "Movies");
         press(&mut app, KeyCode::Char('e'));
 
-        assert!(matches!(app.modal, Some(Modal::Txn(_))));
+        assert!(!form(&app).fields().contains(&TxnField::Linked));
     }
 
     /// An edit is a correction, as `editing_a_row_leaves_the_date_the_next_add_opens_on_alone`
@@ -1629,30 +1757,10 @@ mod tests {
         pay_ten(&mut app);
         add_row(&mut app, 3, "Kite");
 
-        select(&mut app, "CC1 Payment");
-        press(&mut app, KeyCode::Char('e'));
-        ctrl_press(&mut app, 'u');
-        type_str(&mut app, "8");
-        press(&mut app, KeyCode::Enter);
+        edit_amount(&mut app, "-8");
+        save(&mut app);
 
         press(&mut app, KeyCode::Char('a'));
         assert_eq!(form_date(&app), "2026-08-18");
-    }
-
-    /// A notice that came in higher takes more from the goal, and the status
-    /// line says which way the money went.
-    #[test]
-    fn raising_a_payment_says_the_difference_came_from_bill_payments() {
-        let mut app = app();
-        with_bill_payments(&app);
-        pay_ten(&mut app);
-
-        select(&mut app, "CC1 Payment");
-        press(&mut app, KeyCode::Char('e'));
-        ctrl_press(&mut app, 'u');
-        type_str(&mut app, "12");
-        press(&mut app, KeyCode::Enter);
-
-        assert!(app.status.contains("from Bill Payments"), "{}", app.status);
     }
 }

@@ -1013,18 +1013,29 @@ pub fn card_payment(db: &Db, leg: &txn::Txn) -> Result<Option<CardPayment>> {
     Ok(Some(CardPayment { cash, card }))
 }
 
-/// Restate a card payment at `cents`, the figure the card's "Payment
-/// Scheduled" notice settled on, and record the difference against the goal
-/// [`pay_card`] deducted from.
+/// What a linked edit restates a card payment as: the date, description
+/// and amount both legs take. `cents` is the positive magnitude, as
+/// [`pay_card`] takes it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PaymentEdit {
+    pub date: NaiveDate,
+    pub description: String,
+    pub cents: Cents,
+}
+
+/// Restate a card payment on both legs -- typically at the figure the
+/// card's "Payment Scheduled" notice settled on -- and record any change in
+/// amount against the goal [`pay_card`] deducted from.
 ///
 /// The original deduction is left as written and the difference is a row of
 /// its own, so the goal's history shows what was set aside at the statement
 /// and what came back (or went further) at the notice. It is dated on the
-/// payment, not today, so the goal and its container reconcile on every day
-/// rather than disagreeing between the payment and the correction. Whether
-/// a goal is topped up is `pay_card`'s own condition, read now; the original
-/// deduction is never looked up, so a second correction simply adds a second
-/// row and the rows net to the final figure.
+/// payment's date as edited, not today, so the goal and its container
+/// reconcile from the payment on rather than disagreeing until the
+/// correction. Whether a goal is touched is `pay_card`'s own condition, read
+/// now; the original deduction is never looked up, so a second correction
+/// simply adds a second row and the rows net to the final figure. A date or
+/// description alone moves no money and writes nothing to the goal.
 ///
 /// Refuses, writing nothing, when the legs are no longer each other's pair:
 /// the form was opened on a payment, and one edited apart since is not the
@@ -1038,15 +1049,15 @@ pub fn card_payment(db: &Db, leg: &txn::Txn) -> Result<Option<CardPayment>> {
 pub fn adjust_payment(
     db: &Db,
     payment: &CardPayment,
-    cents: Cents,
+    edit: &PaymentEdit,
 ) -> Result<Option<(Goal, Cents)>> {
     let Destination::Goal(key) = Line::Bills.destination() else {
         unreachable!("the Bills line lands in a goal");
     };
     ensure!(
-        cents > Cents::ZERO,
+        edit.cents > Cents::ZERO,
         "a payment must be positive, got {}",
-        crate::demo::figure(cents)
+        crate::demo::figure(edit.cents)
     );
     // Unmasked for the reason `pay_card`'s note is.
     let card = account::get(db, payment.card.account_id)?;
@@ -1060,28 +1071,28 @@ pub fn adjust_payment(
         );
         let was = -cash.cents;
         let (cash_cents, card_cents) =
-            txn::transfer_legs(db, cash.account_id, card.account_id, cents)?;
+            txn::transfer_legs(db, cash.account_id, card.account_id, edit.cents)?;
         for (leg, cents) in [(&cash, cash_cents), (&card, card_cents)] {
             txn::update(
                 db,
                 leg.id,
                 &NewTxn {
-                    date: leg.date,
+                    date: edit.date,
                     cents,
                     account_id: leg.account_id,
-                    description: leg.description.clone(),
+                    description: edit.description.clone(),
                     recurring_txn_id: leg.recurring_txn_id,
                 },
             )?;
         }
-        let returned = was - cents;
+        let returned = was - edit.cents;
         if returned == Cents::ZERO {
             return Ok(None);
         }
         let bills = resolve_goal(db, key, Reading::Strict)?
             .filter(|goal| !goal.closed && goal.container_account_id == cash.account_id);
         if let Some(goal) = &bills {
-            goal::insert_allocation(db, goal.id, cash.date, returned, Some(&note), None)?;
+            goal::insert_allocation(db, goal.id, edit.date, returned, Some(&note), None)?;
         }
         Ok(bills.map(|goal| (goal, returned)))
     })
@@ -2563,6 +2574,15 @@ mod tests {
             .expect("the card leg is a payment's")
     }
 
+    /// `payment` restated at `cents`, its date and description unchanged.
+    fn amount(payment: &CardPayment, cents: Cents) -> PaymentEdit {
+        PaymentEdit {
+            date: payment.cash.date,
+            description: payment.cash.description.clone(),
+            cents,
+        }
+    }
+
     fn history(db: &db::Db, bills: GoalId) -> Vec<(Cents, Option<String>, NaiveDate)> {
         goal::allocations(db, bills)
             .unwrap()
@@ -2575,7 +2595,8 @@ mod tests {
     fn lowering_a_payment_moves_both_legs_and_tops_the_goal_up() {
         let (db, savings, card, bills, payment) = paid();
 
-        let topped = adjust_payment(&db, &payment, Cents::from_dollars(200)).unwrap();
+        let topped =
+            adjust_payment(&db, &payment, &amount(&payment, Cents::from_dollars(200))).unwrap();
 
         assert_eq!(
             topped.map(|(g, c)| (g.id, c)),
@@ -2610,7 +2631,7 @@ mod tests {
     fn raising_a_payment_deducts_the_difference_from_the_goal() {
         let (db, _, _, bills, payment) = paid();
 
-        adjust_payment(&db, &payment, Cents::from_dollars(300)).unwrap();
+        adjust_payment(&db, &payment, &amount(&payment, Cents::from_dollars(300))).unwrap();
 
         assert_eq!(history(&db, bills)[1].0, Cents::from_dollars(-50));
     }
@@ -2619,7 +2640,8 @@ mod tests {
     fn an_unchanged_amount_writes_no_allocation() {
         let (db, _, _, bills, payment) = paid();
 
-        let topped = adjust_payment(&db, &payment, Cents::from_dollars(250)).unwrap();
+        let topped =
+            adjust_payment(&db, &payment, &amount(&payment, Cents::from_dollars(250))).unwrap();
 
         assert!(topped.is_none());
         assert_eq!(history(&db, bills).len(), 1);
@@ -2629,8 +2651,13 @@ mod tests {
     fn adjusting_twice_leaves_two_top_ups_netting_to_the_final_amount() {
         let (db, _, card, bills, payment) = paid();
 
-        adjust_payment(&db, &payment, Cents::from_dollars(200)).unwrap();
-        adjust_payment(&db, &payment_of(&db, card), Cents::from_dollars(180)).unwrap();
+        adjust_payment(&db, &payment, &amount(&payment, Cents::from_dollars(200))).unwrap();
+        adjust_payment(
+            &db,
+            &payment_of(&db, card),
+            &amount(&payment_of(&db, card), Cents::from_dollars(180)),
+        )
+        .unwrap();
 
         let total: Cents = history(&db, bills).iter().map(|(c, ..)| *c).sum();
         assert_eq!(history(&db, bills).len(), 3);
@@ -2651,7 +2678,12 @@ mod tests {
         )
         .unwrap();
 
-        let topped = adjust_payment(&db, &payment_of(&db, card), Cents::from_dollars(200)).unwrap();
+        let topped = adjust_payment(
+            &db,
+            &payment_of(&db, card),
+            &amount(&payment_of(&db, card), Cents::from_dollars(200)),
+        )
+        .unwrap();
 
         assert!(topped.is_none());
         assert!(history(&db, bills).is_empty());
@@ -2670,7 +2702,8 @@ mod tests {
         let (db, _, _, bills, payment) = paid();
         goal::close(&db, bills).unwrap();
 
-        let topped = adjust_payment(&db, &payment, Cents::from_dollars(200)).unwrap();
+        let topped =
+            adjust_payment(&db, &payment, &amount(&payment, Cents::from_dollars(200))).unwrap();
 
         assert!(topped.is_none());
         assert_eq!(history(&db, bills).len(), 1);
@@ -2724,7 +2757,9 @@ mod tests {
         )
         .unwrap();
 
-        assert!(adjust_payment(&db, &payment, Cents::from_dollars(200)).is_err());
+        assert!(
+            adjust_payment(&db, &payment, &amount(&payment, Cents::from_dollars(200))).is_err()
+        );
         assert_eq!(
             txn::balance_all_time(&db, savings).unwrap(),
             Cents::from_dollars(-250)
@@ -2759,5 +2794,51 @@ mod tests {
             assert_eq!(card_payment(&db, leg).unwrap(), None, "{leg:?}");
         }
         assert_eq!(card_payment(&db, &payment.cash).unwrap(), None);
+    }
+
+    /// A payment entered on the wrong day or under the wrong description is
+    /// corrected on both legs at once; the amount is unchanged, so the goal
+    /// has nothing to record.
+    #[test]
+    fn moving_a_payments_date_and_description_moves_both_legs_and_leaves_the_goal_alone() {
+        let (db, savings, card, bills, payment) = paid();
+
+        let topped = adjust_payment(
+            &db,
+            &payment,
+            &PaymentEdit {
+                date: day(2026, 8, 21),
+                description: "CC1 Autopay".to_string(),
+                cents: Cents::from_dollars(250),
+            },
+        )
+        .unwrap();
+
+        assert!(topped.is_none());
+        for account in [savings, card] {
+            let legs = txn::on_date(&db, account, day(2026, 8, 21)).unwrap();
+            assert_eq!(legs.len(), 1);
+            assert_eq!(legs[0].description, "CC1 Autopay");
+            assert_eq!(legs[0].cents, Cents::from_dollars(-250));
+        }
+        assert_eq!(history(&db, bills).len(), 1);
+    }
+
+    #[test]
+    fn a_top_up_lands_on_the_payments_new_date() {
+        let (db, _, _, bills, payment) = paid();
+
+        adjust_payment(
+            &db,
+            &payment,
+            &PaymentEdit {
+                date: day(2026, 8, 22),
+                description: payment.cash.description.clone(),
+                cents: Cents::from_dollars(200),
+            },
+        )
+        .unwrap();
+
+        assert_eq!(history(&db, bills)[1].2, day(2026, 8, 22));
     }
 }

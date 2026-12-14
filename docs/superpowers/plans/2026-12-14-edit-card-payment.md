@@ -160,3 +160,28 @@ top-up was written.
   `cargo clippy --all-targets --all-features -- -D warnings` — all clean.
 - [ ] **Step 6: Commit** spec, plan and code together with the `jluszcz:commit` skill (it creates the
   feature branch off `main`).
+
+### Task 4: Replace the payment form with a `Linked` toggle on the ordinary edit form
+
+Implements the spec's Screen section and approach A over A2.
+
+**Files:** `src/transfer.rs`, `src/tui/ledger_form.rs`, `src/tui/app/ledger.rs`, `src/tui/help.rs`,
+`AGENTS.md`.
+
+**Interfaces:**
+- `pub struct PaymentEdit { pub date: NaiveDate, pub description: String, pub cents: Cents }`
+- `pub fn adjust_payment(db: &Db, payment: &CardPayment, edit: &PaymentEdit) -> Result<Option<(Goal, Cents)>>`
+  — rewrites both legs' date, description and amount; the top-up is dated `edit.date`.
+- `TxnField::Linked`; `TxnForm::with_link(self, payment: CardPayment, spelling: Vec<account::Account>) -> TxnForm`;
+  `TxnForm::fields(&self) -> &'static [TxnField]`; `TxnForm::linked_payment(&self) -> Option<&CardPayment>`
+  (`Some` only while in step).
+- `TransferForm`'s edit mode is removed.
+
+- [ ] Tests (transfer): `moving_a_payments_date_and_description_moves_both_legs_and_leaves_the_goal_alone`;
+  `a_top_up_lands_on_the_payments_new_date`.
+- [ ] Tests (TUI): `e_on_a_card_payment_opens_the_edit_form_linked_in_step` (both ledgers);
+  `editing_a_linked_payments_amount_moves_both_legs_and_tops_up_bill_payments`;
+  `editing_a_linked_payments_date_moves_both_legs`; `switching_the_link_off_edits_the_row_alone`;
+  `the_account_is_held_while_the_link_is_in_step`; `e_on_an_ordinary_row_has_no_linked_field`;
+  plus the existing status-direction and entry-date tests carried over.
+- [ ] Full check: `cargo test`, `cargo test --all-features`, both clippy runs, `cargo fmt --check`.

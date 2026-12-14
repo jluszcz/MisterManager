@@ -249,7 +249,7 @@ const LEDGER: [Entry; 11] = [
     Entry {
         key: "e",
         label: Label::Own("edit"),
-        detail: "Edit the selected row. On either side of a card payment, edits the payment's amount instead: both sides move together, and the difference is returned to (or further taken from) the Bill Payments goal as a row of its own.",
+        detail: "Edit the selected row. On either side of a card payment the form also shows the other side as Linked, in step: the date, description and amount then move on both sides, and a change in amount is returned to (or further taken from) the Bill Payments goal as a row of its own. ←/→ on Linked switches it to this row only, for a row that merely looks like a payment; the account holds while in step.",
     },
     Entry {
         key: "d",

@@ -10,14 +10,17 @@ three as one act (`transfer::pay_card`); correcting the amount should be one act
 
 ## Goals
 
-- `e` on either leg of a card payment opens a payment form whose only editable field is the amount.
-- Committing it rewrites both legs to the new amount and records the difference against the Bill
-  Payments goal as a new allocation, in one transaction.
+- `e` on either leg of a card payment opens the ordinary edit form, which also shows the payment's
+  other leg as a `Linked` field, in step by default.
+- In step, committing applies the date, description and amount to both legs, and records any change
+  in amount against the Bill Payments goal as a new allocation, in one transaction.
+- Out of step, the form edits the selected row alone and never touches the goal: the way out of a
+  coincidental match.
 - Works on payments already in the database (no migration).
 
 ## Non-goals
 
-- Changing a payment's date, card, or source account. (Delete and re-enter with `p`.)
+- Changing a payment's card or source account in step. (Switch the link off to re-point one row.)
 - Linking the rows in the schema.
 
 ## Anti-goals
@@ -28,8 +31,11 @@ three as one act (`transfer::pay_card`); correcting the amount should be one act
 
 ## Approaches
 
-- **A. Payment-aware `e` (chosen).** Recognise a payment by matching and open a payment form instead
-  of the plain row form. No new key; the plain form still opens for anything that isn't a payment.
+- **A. Payment-aware `e` (chosen).** Recognise a payment by matching and show its other leg on the
+  ordinary edit form, as a toggle. No new key, nothing the plain form could do is lost, and a false
+  match is visible and switched off before anything is written.
+- A2. A separate amount-only payment form. Locks the date and description, and leaves no way past a
+  coincidental match.
 - B. A separate key for "adjust payment". Same engine, one more key to remember for a per-statement
   chore.
 - C. Link the rows at write time (migration). Exact, but existing putative payments would be
@@ -50,7 +56,7 @@ condition: the goal is open and contained in the cash leg's account. If so, inse
 The original deduction is never looked up, so editing the same payment twice just adds a second
 top-up, and a hand-edited deduction does not block anything.
 
-*Builder's calls:* the top-up is dated on the payment date, so the goal and its container reconcile
+*Builder's calls:* the top-up is dated on the payment's (new) date, so the goal and its container reconcile
 on every day rather than diverging between the payment and the edit; its note is
 `"<card name> Payment adjustment"`, beside `pay_card`'s `"<card name> Payment"`. The condition is
 read at edit time, so a payment written before the goal was its container's gets a top-up anyway —
@@ -61,9 +67,11 @@ accepted, since that is the state the screen shows.
 `goal::insert_allocation`. The goal is resolved inside that transaction, as `pay_card` reads it under
 the write's lock. Not a batch, for the reason `pay_card`'s allocation is not.
 
-**Screen.** The form reuses `TransferForm` in a payment-edit mode: from, card and date shown but not
-editable, amount focused. The status line after commit names the new amount and, when one was
-topped up, the goal, like `commit_transfer_form` does.
+**Screen.** `TxnForm` gains a `Linked` field after `Amount`, present only when the row is a payment
+leg: it shows the other leg (account, amount, date) and whether the edit is in step, toggled with
+←/→. In step, the `Account` selector is held (moving one leg breaks the pair) and the amount must
+stay negative. The status line after commit names the amount and, when a row was written to the
+goal, the goal, "to" or "from" by the row's sign.
 
 ## Left to the builder
 
