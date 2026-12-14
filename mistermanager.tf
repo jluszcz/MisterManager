@@ -245,5 +245,3 @@ output "backup_profile_arn" {
 output "backup_bucket" {
   value = aws_s3_bucket.backup.bucket
 }
-
-# The secret is otherwise reachable only by reading raw state.
