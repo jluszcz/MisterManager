@@ -132,7 +132,7 @@ fn parse_ticker_file(body: &str, tickers: &[String]) -> Result<HashMap<String, S
 /// A series' newest NPORT-P filing.
 ///
 /// The series id goes in the `CIK` slot of `browse-edgar`'s query string --
-/// see [`browse_edgar_url`] for why -- and the feed's one `<filing-href>`
+/// see [`browse_edgar_url`] for why -- and the feed's first `<filing-href>`
 /// names an `-index.htm` page whose directory holds `primary_doc.xml`
 /// alongside it.
 pub fn latest_filing(contact: &str, series_id: &str) -> Result<Filing> {
@@ -158,14 +158,19 @@ pub fn latest_filing(contact: &str, series_id: &str) -> Result<Filing> {
 /// slot as whichever entity id it is given, and a trust's CIK there would
 /// return every series that trust ever filed for rather than this one's
 /// alone.
+///
+/// `count=10` because it is the smallest page `browse-edgar` accepts: it
+/// answers any count outside 10, 20, ... 100, 500 with a 400, `count=1`
+/// included. [`extract_filing_href`] reads the first entry and ignores the
+/// rest.
 fn browse_edgar_url(series_id: &str) -> String {
     format!(
-        "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK={series_id}&type=NPORT-P&count=1&output=atom"
+        "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK={series_id}&type=NPORT-P&count=10&output=atom"
     )
 }
 
-/// The feed's one `<filing-href>`. `count=1` in the query string already
-/// narrowed the feed to a single entry, so nothing else in it is read.
+/// The feed's first `<filing-href>`, which is its newest filing: the feed
+/// lists newest first, and nothing after the first entry is read.
 ///
 /// Trimmed before it is handed back: an untrimmed trailing newline would
 /// ride into [`latest_filing`]'s `rsplit_once('/')` and turn a clean
@@ -912,12 +917,12 @@ mod tests {
         assert_eq!(
             url,
             "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=S000000001\
-             &type=NPORT-P&count=1&output=atom"
+             &type=NPORT-P&count=10&output=atom"
         );
     }
 
     #[test]
-    fn extract_filing_href_reads_the_feeds_one_entry() {
+    fn extract_filing_href_reads_a_single_entry_feed() {
         let atom = "<feed><entry><filing-href>\
              https://www.sec.gov/Archives/edgar/data/1/000000000001-index.htm\
              </filing-href></entry></feed>";
@@ -927,6 +932,22 @@ mod tests {
         assert_eq!(
             href,
             "https://www.sec.gov/Archives/edgar/data/1/000000000001-index.htm"
+        );
+    }
+
+    /// The feed lists newest first, so the first entry is the one to fetch.
+    #[test]
+    fn extract_filing_href_takes_the_first_of_several_entries() {
+        let atom = "<feed>\
+             <entry><filing-href>https://www.sec.gov/Archives/edgar/data/1/new-index.htm</filing-href></entry>\
+             <entry><filing-href>https://www.sec.gov/Archives/edgar/data/1/old-index.htm</filing-href></entry>\
+             </feed>";
+
+        let href = extract_filing_href(atom).unwrap();
+
+        assert_eq!(
+            href,
+            "https://www.sec.gov/Archives/edgar/data/1/new-index.htm"
         );
     }
 
