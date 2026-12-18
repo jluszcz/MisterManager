@@ -1072,11 +1072,11 @@ mod tests {
             form.edit(char_key(c));
         }
         walk_until!(form.focus == RecurringTxnField::Horizon, form.next_field());
-        for c in "12/01/2026".chars() {
+        for c in "2026/12/01".chars() {
             form.edit(char_key(c));
         }
         let err = form.commit().unwrap_err();
-        assert!(err.to_string().contains("12/01/2026"), "{err}");
+        assert!(err.to_string().contains("2026/12/01"), "{err}");
     }
 
     /// A recurring transaction's amount is signed exactly as the ledger is, so

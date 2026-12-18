@@ -266,10 +266,10 @@ Every box that takes text edits with the readline keys — `Ctrl`+`A`/`E`/`B`/`F
 a shell binds them. `Ctrl` means editing text and nothing else anywhere in the app; `Alt` is unused,
 since macOS sends `Option` as `Meta` only where the terminal has been told to.
 
-Every date is typed as `YYYY-MM-DD` or as `M/D`, which takes the next year that month comes round —
-typed in August, `9/10` is this September and `3/4` is next March. The year turns on the month
-alone, so `8/1` in August is the first of *this* August, which is what makes backdating a row a
-fortnight a three-keystroke job. `←`/`→` nudge a date a day, `Shift` with them a week, and `[`/`]` a
+Every date is typed as `YYYY-MM-DD`, as `M/D/YY` or `M/D/YYYY`, or as `M/D`, which takes the year
+that puts it nearest today — typed in August, `9/10` is this September and `3/4` is last March;
+typed in December, `11/30` is last month and `1/2` is next month. That is what makes backdating a
+row a fortnight, even across New Year, a three-keystroke job. `←`/`→` nudge a date a day, `Shift` with them a week, and `[`/`]` a
 month, with the day clamped into the month it lands in: the 30th of January steps to the 28th of
 February and stays a 28th on the way back out.
 
