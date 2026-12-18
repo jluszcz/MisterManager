@@ -164,8 +164,8 @@ impl Field {
 #[derive(Clone, Debug)]
 pub(super) struct DateField {
     field: Field,
-    /// The day the `M/D` shorthand resolves against: its year turns on the
-    /// month alone, so it never reads more than weeks from today.
+    /// The day the `M/D` shorthand resolves against: it takes the year
+    /// nearest this day, so it never reads more than half a year from it.
     shorthand_from: NaiveDate,
 }
 
@@ -1061,10 +1061,10 @@ mod tests {
         assert_eq!(caret_at(&field), 5);
     }
 
-    /// The three worked readings of the shorthand, from one August. A month
-    /// still ahead is this year's; a month already behind is next year's.
+    /// The three worked readings of the shorthand, from one August: each
+    /// takes whichever year puts it nearest today.
     #[test]
-    fn a_month_day_shorthand_takes_the_next_year_that_month_occurs_in() {
+    fn a_month_day_shorthand_takes_the_year_nearest_today() {
         let today = day(2026, 8, 21);
         let read = |raw: &str| {
             let mut f = DateField::blank(today);
@@ -1076,21 +1076,28 @@ mod tests {
 
         assert_eq!(read("9/10"), day(2026, 9, 10));
         assert_eq!(read("10/03"), day(2026, 10, 3));
-        assert_eq!(read("3/4"), day(2027, 3, 4));
+        assert_eq!(read("3/4"), day(2026, 3, 4));
+        assert_eq!(read("2/1"), day(2027, 2, 1));
+        assert_eq!(read("3/4/27"), day(2027, 3, 4));
     }
 
-    /// The year turns on the month alone, so a day already past in the
-    /// current month reads as that day rather than rolling a year forward.
     /// Backdating a ledger row a fortnight is the commonest thing the
-    /// shorthand is typed for, and a rule that could not express it would
-    /// send the owner back to typing the year out.
+    /// shorthand is typed for, and it has to survive New Year: a rule that
+    /// read last month as next year's would send the owner back to typing
+    /// the year out.
     #[test]
-    fn a_shorthand_in_the_current_month_stays_in_it_even_once_the_day_has_passed() {
-        let mut f = DateField::blank(day(2026, 8, 21));
-        for c in "8/1".chars() {
-            f.push(c);
+    fn a_shorthand_for_a_day_just_past_is_backdated_even_across_new_year() {
+        for (today, raw, expected) in [
+            (day(2026, 8, 21), "8/1", day(2026, 8, 1)),
+            (day(2026, 12, 18), "11/30", day(2026, 11, 30)),
+            (day(2027, 1, 5), "12/20", day(2026, 12, 20)),
+        ] {
+            let mut f = DateField::blank(today);
+            for c in raw.chars() {
+                f.push(c);
+            }
+            assert_eq!(f.parse().unwrap(), expected, "{raw} on {today}");
         }
-        assert_eq!(f.parse().unwrap(), day(2026, 8, 1));
     }
 
     /// A day the month does not have is a typo, not a date to round.

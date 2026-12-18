@@ -981,7 +981,7 @@ mod tests {
     }
 
     #[test]
-    fn a_date_that_is_not_yyyy_mm_dd_is_refused_with_the_text_that_failed() {
+    fn a_date_that_is_not_a_date_is_refused_with_the_text_that_failed() {
         let mut form = TxnForm::add(accounts(), DateField::today(day(2026, 8, 15)), None).unwrap();
         typed(&mut form, TxnField::Amount, "10");
         typed(&mut form, TxnField::Description, "Coffee");
@@ -989,12 +989,12 @@ mod tests {
         for _ in 0..10 {
             form.edit(backspace_key());
         }
-        for c in "08/15/2026".chars() {
+        for c in "2026/08/15".chars() {
             form.edit(char_key(c));
         }
 
         let err = form.commit().unwrap_err();
-        assert!(err.to_string().contains("08/15/2026"), "{err}");
+        assert!(err.to_string().contains("2026/08/15"), "{err}");
     }
 
     /// A cash withdrawal or a card charge whose merchant is on the receipt
@@ -1758,7 +1758,7 @@ mod tests {
 
     /// The date a form opens on and the day its `M/D` shorthand resolves
     /// against are two different facts, and prefilling from an earlier row
-    /// must not collapse them. `9/10` typed in August is this September
+    /// must not collapse them. `6/1` typed in August is the June just gone
     /// whatever date the field was handed: read from a December prefill it
     /// would land a year out, in silence.
     #[test]
@@ -1774,11 +1774,11 @@ mod tests {
         for _ in 0.."2026-12-20".len() {
             form.edit(backspace_key());
         }
-        typed(&mut form, TxnField::Date, "9/10");
+        typed(&mut form, TxnField::Date, "6/1");
         typed(&mut form, TxnField::Description, "Kite");
         typed(&mut form, TxnField::Amount, "10");
 
-        assert_eq!(form.commit().unwrap().date, day(2026, 9, 10));
+        assert_eq!(form.commit().unwrap().date, day(2026, 6, 1));
     }
 
     /// One opening position for one form: an edit arrives with every field

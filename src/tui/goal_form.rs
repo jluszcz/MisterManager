@@ -1145,18 +1145,18 @@ mod tests {
     }
 
     #[test]
-    fn an_allocations_date_must_be_yyyy_mm_dd() {
+    fn an_allocations_date_that_is_not_a_date_is_refused_with_the_text_that_failed() {
         let mut form = alloc("Dropbox");
         typed(&mut form, AllocField::Amount, "64");
         walk_until!(form.focus == AllocField::Date, form.next_field());
         for _ in 0..10 {
             form.edit(backspace_key());
         }
-        for c in "08/16/2026".chars() {
+        for c in "2026/08/16".chars() {
             form.edit(char_key(c));
         }
         let err = form.commit().unwrap_err();
-        assert!(err.to_string().contains("08/16/2026"), "{err}");
+        assert!(err.to_string().contains("2026/08/16"), "{err}");
     }
 
     /// `/N` divides the container's unallocated remainder, so splitting a

@@ -17,6 +17,7 @@ use crate::retirement::Retirement;
 use anyhow::{Result, ensure};
 use chrono::NaiveDate;
 use jluszcz_finance_utils::money::dollar_sign;
+use jluszcz_finance_utils::tui::date::iso;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Modifier, Style};
@@ -407,6 +408,7 @@ pub struct RetirementForm {
     pub focus: RetirementField,
     salary: Field,
     birth: DateField,
+    today: NaiveDate,
 }
 
 impl RetirementForm {
@@ -421,6 +423,7 @@ impl RetirementForm {
             // through `parse_whole_amount`.
             salary: Field::given(salary.map(|s| s.dollars().to_string()).unwrap_or_default()),
             birth: DateField::given(today, birth),
+            today,
         }
     }
 
@@ -442,7 +445,18 @@ impl RetirementForm {
                 Some(cents)
             }
         };
-        Ok((salary, self.birth.parse_opt()?))
+        let birth = self.birth.parse_opt()?;
+        // A two-digit year reads as this century, so `4/7/85` is 2085: a
+        // birth date still to come would read as a negative age and quietly
+        // target no bonds.
+        if let Some(birth) = birth {
+            ensure!(
+                birth <= self.today,
+                "a birth date cannot be in the future: {} (type the year in full)",
+                iso(birth)
+            );
+        }
+        Ok((salary, birth))
     }
 }
 
@@ -580,6 +594,22 @@ mod tests {
 
     const WIDTH: u16 = 60;
     const HEIGHT: u16 = 20;
+
+    #[test]
+    fn a_birth_date_typed_with_a_two_digit_year_from_last_century_is_refused() {
+        let mut form = RetirementForm::new(day(2026, 8, 21), None, None);
+        for c in "4/7/85".chars() {
+            form.birth.push(c);
+        }
+        let err = form.commit().unwrap_err();
+        assert!(err.to_string().contains("2085-04-07"), "{err}");
+
+        let mut form = RetirementForm::new(day(2026, 8, 21), None, None);
+        for c in "4/7/1985".chars() {
+            form.birth.push(c);
+        }
+        assert_eq!(form.commit().unwrap().1, Some(day(1985, 4, 7)));
+    }
 
     fn series(accounts: &[crate::db::account::Account], index: usize, dollars: [i64; 2]) -> Series {
         Series {

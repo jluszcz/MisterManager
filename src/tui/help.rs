@@ -633,7 +633,7 @@ macro_rules! editing_detail {
 /// from what the parser does.
 macro_rules! date_detail {
     () => {
-        " A date is typed as YYYY-MM-DD, or as M/D for the next year that month comes round -- in August, 9/10 is this September and 3/4 is next March."
+        " A date is typed as YYYY-MM-DD, as M/D/YY, or as M/D for the date nearest today -- in August, 9/10 is this September and 3/4 is last March."
     };
 }
 
