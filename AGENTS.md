@@ -382,7 +382,10 @@ the code. The same rule governs each module `AGENTS.md` against the code beneath
   `Target::counts_as_expense_key`. A key set to `false` reads exactly as an unset one. Both are in
   imported tables, so `--replace` takes the whole reckoning at once. It rounds *up* to a whole
   hundred (a plan, and a pay period budgeted short is the failure to avoid), and the year is the
-  rounded figure annualized so the two on one line agree.
+  rounded figure annualized so the two on one line agree. A marked Goals Floor counts as the greater
+  of itself and `transfer::Asks::level` — a level rate rather than this paycheck's asks, because
+  the figure is annualized and a goal due now asks for its whole remainder at once. Goals a line
+  claims stay out of it: that line's own constant (`Cap`, for Bill Payments) already counts them.
 - **The plug's set and the plug's division are separate questions.** `transfer::spread_goals` is the
   set: goals no line claims that are *still short* — a met goal alone in a second container would
   otherwise make the plug ambiguous over money it could never receive. When nothing is short the set

@@ -187,6 +187,7 @@ pub(super) fn plan_view() -> PlanView {
         // Nothing asked of the plug, so the Goals line covers it -- the
         // tests that are about the gap set this themselves.
         spread_ask_total: Cents::ZERO,
+        goals_level: Some(Cents::ZERO),
     }
 }
 

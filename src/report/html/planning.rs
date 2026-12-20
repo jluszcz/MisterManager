@@ -23,6 +23,7 @@ fn waterfall(view: &PlanView) -> Vec<plan_rows::Row> {
             Err(message) => Err(message.as_str()),
         },
         spread_ask_total: view.spread_ask_total,
+        goals_level: view.goals_level,
         // The report quotes the canonical dates and never `App::adhoc`, so
         // there is no hypothetical balance for a row to name.
         scrubbed_adhoc: None,
@@ -93,6 +94,7 @@ fn view_row(row: &plan_rows::Row, after_blank: bool, acc: &mut Accounts) -> Opti
     let extra = match row.extra {
         Extra::Percent(pct) => Cell::Text(format!("{}%", pct.exact_percent())),
         Extra::Biweekly(cents) => Cell::Text(cents.to_whole_dollars()),
+        Extra::Fault(text) => Cell::Toned(text.to_string(), "neg".to_string()),
         Extra::Gap(cents) => Cell::Toned(
             format!("\u{394} {}", cents.to_whole_dollars()),
             "neg".to_string(),
@@ -191,6 +193,20 @@ mod tests {
             expenses["k"].as_str().unwrap().contains("gap"),
             "{expenses}"
         );
+    }
+
+    #[test]
+    fn a_marked_floor_whose_goals_could_not_be_read_says_so_in_red() {
+        let drawn = rows(&resolved(|v| {
+            v.expense_constants = vec![crate::plan_rows::Target::GoalsFloor];
+            v.goals_level = None;
+        }));
+        let floor = drawn.iter().find(|r| r["c"][0] == "Goals Floor").unwrap();
+        assert!(
+            floor["c"][2].to_string().contains("goals unread"),
+            "{floor}"
+        );
+        assert!(floor["c"][2].to_string().contains("neg"), "{floor}");
     }
 
     #[test]

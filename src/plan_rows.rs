@@ -224,8 +224,13 @@ pub enum Value {
 pub enum Extra {
     /// The percentage that produced the figure beside it.
     Percent(BasisPoints),
-    /// A monthly bill's biweekly figure -- what the waterfall spends.
+    /// A per-paycheck figure behind the one beside it: what the waterfall
+    /// spends on a monthly bill, or what the Expenses line counts in place of
+    /// a Goals Floor the goals have outgrown.
     Biweekly(Cents),
+    /// Why the figure beside it may be short of what was counted on it, in the
+    /// red both sinks keep for a fault.
+    Fault(&'static str),
     /// What the excess cut, drawn as a `\u{394}` in the red both sinks keep
     /// for a gap.
     Gap(Cents),
@@ -385,6 +390,9 @@ pub struct Input<'a> {
     /// `transfer::spread_asks`, read on its own by each sink and never
     /// chained to the transfers above.
     pub spread_ask_total: Cents,
+    /// What the same goals cost a paycheck at a level rate --
+    /// `transfer::Asks::level`, or `None` when the asks could not be read.
+    pub goals_level: Option<Cents>,
     /// The ad-hoc date the plan was computed at, when a scrub has moved it
     /// off the derived one.
     pub scrubbed_adhoc: Option<NaiveDate>,
@@ -587,10 +595,21 @@ pub fn rows(input: &Input) -> Vec<Row> {
             .counted(marked(Target::MomAndDadAnnual)),
     );
     rows.push(Row::total("Remainder", p.remainder, 1));
-    rows.push(
-        Row::money("Goals Floor", s.goals_floor, Target::GoalsFloor, 2)
-            .counted(marked(Target::GoalsFloor)),
-    );
+    // The counted figure beside the stored one, as a bill's is, when the
+    // goals cost more than the floor -- otherwise the dotted rows would not
+    // add up to the Expenses line.
+    // A level nobody could read is said here for the same reason: the total
+    // has counted the bare floor and may be short.
+    let extra = match (marked(Target::GoalsFloor), input.goals_level) {
+        (true, None) => Extra::Fault("goals unread"),
+        (true, Some(level)) if level > s.goals_floor => Extra::Biweekly(level),
+        _ => Extra::None,
+    };
+    rows.push(Row {
+        extra,
+        ..Row::money("Goals Floor", s.goals_floor, Target::GoalsFloor, 2)
+            .counted(marked(Target::GoalsFloor))
+    });
 
     rows.push(Row::blank());
     rows.push(Row {
@@ -632,6 +651,12 @@ pub fn rows(input: &Input) -> Vec<Row> {
 /// Each side reaches its own per-period figure before being added, since a
 /// bill is stored by the month and two of the three constants are already per
 /// paycheck. `periods` is clamped by the caller.
+///
+/// A marked Goals Floor counts as the greater of itself and what the goals
+/// cost a paycheck at a level rate: the floor is the least the goals
+/// are given, and a pay period budgeted at it while they need more is budgeted
+/// short. Asks that could not be read leave the floor standing, and the Goals
+/// Floor row says so.
 fn counted_biweekly(input: &Input, periods: i64) -> Option<Cents> {
     let counted: Vec<Cents> = input
         .housing
@@ -639,12 +664,13 @@ fn counted_biweekly(input: &Input, periods: i64) -> Option<Cents> {
         .chain(input.other_bills)
         .filter(|b| b.counts_as_expense)
         .map(|b| b.biweekly)
-        .chain(
-            input
-                .expense_constants
-                .iter()
-                .filter_map(|t| t.expense_biweekly(input.settings, periods)),
-        )
+        .chain(input.expense_constants.iter().filter_map(|t| {
+            let own = t.expense_biweekly(input.settings, periods)?;
+            Some(match t {
+                Target::GoalsFloor => own.max(input.goals_level.unwrap_or(own)),
+                _ => own,
+            })
+        }))
         .collect();
     // Saturating for the reason `ceil_to_hundred_dollars` above it is: two
     // owner-typed constants near the top of the range overflow this sum
@@ -713,6 +739,7 @@ mod tests {
             other_bills: &other,
             transfers: Ok(&[]),
             spread_ask_total: Cents::ZERO,
+            goals_level: Some(Cents::ZERO),
             scrubbed_adhoc: None,
             expense_constants: constants,
             split_profile: "Default",
@@ -755,6 +782,7 @@ mod tests {
             other_bills: &[],
             transfers: Ok(&[]),
             spread_ask_total: Cents::ZERO,
+            goals_level: Some(Cents::ZERO),
             scrubbed_adhoc: None,
             expense_constants: &[],
             split_profile: "Default",
@@ -785,6 +813,7 @@ mod tests {
             other_bills: &other,
             transfers: Ok(transfers),
             spread_ask_total: Cents::ZERO,
+            goals_level: Some(Cents::ZERO),
             scrubbed_adhoc: None,
             expense_constants: &[],
             split_profile: "Default",
@@ -982,6 +1011,7 @@ mod tests {
             other_bills: &[],
             transfers: Ok(&transfers),
             spread_ask_total: Cents::ZERO,
+            goals_level: Some(Cents::ZERO),
             scrubbed_adhoc: None,
             expense_constants: &[],
             split_profile: "Default",
@@ -1011,6 +1041,7 @@ mod tests {
             other_bills: &[],
             transfers: Err(crate::transfer::NOTHING_TO_TRANSFER),
             spread_ask_total: Cents::from_dollars(220),
+            goals_level: Some(Cents::ZERO),
             scrubbed_adhoc: None,
             expense_constants: &[],
             split_profile: "Default",
@@ -1077,6 +1108,58 @@ mod tests {
         );
 
         assert_eq!(counted, Some(Cents::from_dollars(3_094)));
+    }
+
+    #[test]
+    fn a_marked_goals_floor_counts_the_greater_of_the_floor_and_the_level_rate() {
+        let counted = |constants: &[Target], asks: Option<i64>| {
+            with_marks(&[1], constants, |i| {
+                counted_biweekly(
+                    &Input {
+                        goals_level: asks.map(Cents::from_dollars),
+                        ..*i
+                    },
+                    26,
+                )
+            })
+        };
+        let floor = &[Target::GoalsFloor];
+
+        // A 553 bill beside a floor of 500.
+        assert_eq!(counted(floor, Some(900)), Some(Cents::from_dollars(1_453)));
+        assert_eq!(counted(floor, Some(200)), Some(Cents::from_dollars(1_053)));
+        assert_eq!(counted(floor, None), Some(Cents::from_dollars(1_053)));
+        assert_eq!(
+            counted(&[], Some(900)),
+            Some(Cents::from_dollars(553)),
+            "an unmarked floor keeps the goals out"
+        );
+    }
+
+    #[test]
+    fn an_outgrown_goals_floor_shows_the_figure_the_expenses_line_counted() {
+        let floor = |constants: &[Target], level: Option<i64>| {
+            let rows = with_marks(&[], constants, |i| {
+                rows(&Input {
+                    goals_level: level.map(Cents::from_dollars),
+                    ..*i
+                })
+            });
+            let row = at(&rows, "Goals Floor");
+            assert_eq!(row.value, Value::Money(Cents::from_dollars(500)));
+            assert_eq!(row.edit, "500.00", "the editor still opens on the floor");
+            row.extra
+        };
+        let marked = &[Target::GoalsFloor];
+
+        assert_eq!(
+            floor(marked, Some(900)),
+            Extra::Biweekly(Cents::from_dollars(900))
+        );
+        assert_eq!(floor(marked, Some(200)), Extra::None);
+        assert_eq!(floor(marked, None), Extra::Fault("goals unread"));
+        assert_eq!(floor(&[], None), Extra::None);
+        assert_eq!(floor(&[], Some(900)), Extra::None, "nothing counted it");
     }
 
     /// Mom & Dad is stored as a year's commitment and spent by the waterfall
@@ -1237,6 +1320,7 @@ mod tests {
             other_bills: &[],
             transfers: Ok(&[]),
             spread_ask_total: Cents::ZERO,
+            goals_level: Some(Cents::ZERO),
             scrubbed_adhoc: None,
             expense_constants: &[],
             split_profile: "Default",
@@ -1265,6 +1349,7 @@ mod tests {
                 other_bills: &[],
                 transfers: Ok(&[]),
                 spread_ask_total: Cents::ZERO,
+                goals_level: Some(Cents::ZERO),
                 scrubbed_adhoc: None,
                 expense_constants: &[Target::BillPaymentCap, Target::GoalsFloor],
                 split_profile: "Default",

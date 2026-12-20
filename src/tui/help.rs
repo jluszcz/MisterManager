@@ -386,7 +386,7 @@ const PLANNING: [Entry; 10] = [
     Entry {
         key: "f",
         label: Label::Own("expense"),
-        detail: "Count the selected row towards Biweekly Expenses, or stop counting it -- a bill at its biweekly figure, the Cap and the Goals Floor at their own, Mom & Dad at its share of a paycheck. No other row counts. The Expenses line under the transfers is that total rounded up to a hundred, with the year beside it, and every row it counted is dotted. An import that replaces the bills clears the marks.",
+        detail: "Count the selected row towards Biweekly Expenses, or stop counting it -- a bill at its biweekly figure, the Cap at its own, the Goals Floor or what the goals cost a paycheck if more, Mom & Dad at its share of a paycheck. No other row counts. The Expenses line is their total rounded up to a hundred, with the year beside it; counted rows are dotted. An import that replaces the bills clears the marks.",
     },
     Entry {
         key: "←/→",

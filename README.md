@@ -125,12 +125,17 @@ whatever the excess reads now, and `P` unpins. `Excess (Used)` is an editable co
 other, so a figure typed there pins that instead of the one `p` computed.
 
 `f` counts the selected row towards **biweekly expenses** — a bill at its biweekly figure, the
-bill-payment `Cap` and the `Goals Floor` at their own, `Mom & Dad`'s `Annual` at its share of one
-paycheck. No other row counts, and the screen says so rather than doing nothing if the key is
-pressed on one. The `Expenses` line under the transfers is that total rounded up to a whole hundred,
-with the year it comes to beside it, and every row it counted is dotted. It is the owner's own
-reckoning and nothing reads it back: it moves no money, and no figure above it moves when a mark
-does. An import that replaces the bills clears the marks along with them.
+bill-payment `Cap` at its own, the `Goals Floor` at the greater of itself and what the goals cost a
+paycheck, `Mom & Dad`'s `Annual` at its share of one paycheck. No other row counts, and the screen
+says so rather than doing nothing if the key is pressed on one. The `Expenses` line under the
+transfers is that total rounded up to a whole hundred, with the year it comes to beside it, and
+every row it counted is dotted. What the goals cost is what each goal the `Goals` line funds still
+lacks, spread over the paychecks until its date or until the end of this month next year, whichever
+is later, so a goal due soon does not swell the year; when that beats the floor, it is drawn beside
+it. If the goals cannot be read — a taxed one with no rate set — only the floor is counted and the
+row says `goals unread`. The total is the owner's own reckoning and nothing reads it back: it moves
+no money, and no figure above it moves when a mark does. An import that replaces the bills clears
+the marks along with them.
 
 **The transfers never total more than the excess.** On a payday too small for the fixed bills,
 housing is paid first and the line that gave way carries the gap beside it. The excess is the
