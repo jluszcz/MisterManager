@@ -39,7 +39,8 @@ pub(super) fn field_line(label: &str, value: Label, caret: Option<Caret>) -> Tex
 /// field carries a note is a fact about the form rather than a step in
 /// drawing it.
 ///
-/// Three renders stand outside it, for two reasons. The Accounts screen's has
+/// Four renders stand outside it, for three reasons. The goal form draws its
+/// fields in two columns (`goal_form::render_goal_fields`). The Accounts screen's has
 /// the enum and still cannot map over it: its `Color` field draws through
 /// [`field_line_tinted`], so it runs a `match` per field instead.
 /// [`super::form::ValueForm`] and the Planning screen's transfer confirmation

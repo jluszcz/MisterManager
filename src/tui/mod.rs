@@ -394,6 +394,9 @@ struct Chrome {
     /// The header row, or `None` on Planning, whose rows label themselves, and
     /// on the two choosers.
     header: Option<TableRow<'static>>,
+    /// Whether the list is drawn without its cursor: one that shares its
+    /// frame with something else, while the something else has the focus.
+    resting: bool,
 }
 
 impl Chrome {
@@ -402,6 +405,7 @@ impl Chrome {
         Chrome {
             title: Some(title.into()),
             header: None,
+            resting: false,
         }
     }
 
@@ -413,12 +417,20 @@ impl Chrome {
         Chrome {
             title: None,
             header: None,
+            resting: false,
         }
     }
 
     /// Label the columns, in [`HEADER_LINES`] of them.
     fn header(mut self, header: TableRow<'static>) -> Chrome {
         self.header = Some(header.height(HEADER_LINES).top_margin(0).bottom_margin(0));
+        self
+    }
+
+    /// Draw no cursor while `resting`. The marker's column is kept, so the
+    /// rows do not shift sideways as the focus comes and goes.
+    fn resting(mut self, resting: bool) -> Chrome {
+        self.resting = resting;
         self
     }
 
@@ -476,9 +488,13 @@ fn render_table(
     let rows_area = chrome.rows_area(area);
     let (mut state, viewport) = table_state(list, drawn, usize::from(rows_area.height));
 
+    let (highlight, marker) = match chrome.resting {
+        true => (Style::default(), "  "),
+        false => (Style::default().add_modifier(Modifier::REVERSED), "> "),
+    };
     let mut table = Table::new(rows, widths.iter().copied())
-        .row_highlight_style(Style::default().add_modifier(Modifier::REVERSED))
-        .highlight_symbol("> ");
+        .row_highlight_style(highlight)
+        .highlight_symbol(marker);
     if let Some(header) = chrome.header {
         table = table.header(header);
     }

@@ -16,7 +16,8 @@ use crate::money::Cents;
 use crate::plan_line::{Destination, Line};
 use crate::test_support::{day, walk_until};
 use crate::tui::MIN_WIDTH;
-use crate::tui::history::History;
+use crate::tui::goal_form::GoalForm;
+use crate::tui::history::{History, Mode};
 use crate::tui::ledger_form::{TxnField, TxnForm};
 use crate::tui::picker::Picker;
 use crate::tui::planning::{Target, TransferConfirm};
@@ -194,6 +195,19 @@ open_modal!(
     destination::Chooser,
     "destination chooser"
 );
+
+/// The goal form that is open, whether `n` put it up alone or `e` opened the
+/// panel on it.
+pub(super) fn open_goal_form(app: &App) -> &GoalForm {
+    match &app.modal {
+        Some(Modal::Goal(form)) => form,
+        Some(Modal::History(history)) => match history.mode() {
+            Mode::EditingGoal { form, .. } => form,
+            _ => panic!("the goal panel is not editing its goal: {:?}", app.status),
+        },
+        _ => panic!("no goal form is open: {:?}", app.status),
+    }
+}
 
 pub(super) fn descriptions(ledger: &Ledger) -> Vec<&str> {
     ledger

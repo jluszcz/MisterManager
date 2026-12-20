@@ -1,47 +1,64 @@
-//! One goal's allocation history: the modal `Enter` opens on a Savings row,
-//! and the two writes that correct a row in it.
+//! The goal panel: the modal `Enter` and `e` open on a Savings row, and the
+//! writes that correct the goal and the allocations in it.
 //!
-//! Three modes over one `Option<Modal>` -- the list, the editor, the
-//! confirmation -- so `Esc` peels one layer at a time and nothing in the app
-//! becomes the first thing to open a modal over a modal. The dispatch between
-//! them is `modal_key`'s two guards; what each one does is here.
+//! Four modes over one `Option<Modal>` -- the panel being read, its two
+//! editors, the confirmation -- so `Esc` peels one layer at a time and nothing
+//! in the app becomes the first thing to open a modal over a modal. The
+//! dispatch between them is `modal_key`'s guards; what each one does is here.
 
 use super::App;
 use crate::db::goal;
+use crate::db::setting::{self, key};
 use crate::money::Cents;
 use crate::tui::cursor;
 use crate::tui::goal_form::{AllocTarget, AllocationForm};
-use crate::tui::history::{History, Mode};
+use crate::tui::history::{Half, History, Mode, Origin};
 use crate::tui::modal::{Confirm, Modal};
-use anyhow::{Result, bail};
-use ratatui::crossterm::event::{KeyCode, KeyEvent};
+use anyhow::{Context, Result, bail};
+use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 impl App {
-    /// `Enter` on a Savings row: the long form of the balance cell that row
-    /// already carries.
+    /// `Enter` on a Savings row: the goal's panel, to read and to correct an
+    /// allocation in.
     pub(super) fn open_history(&mut self) -> Result<()> {
-        let Some(row) = self.savings.selected() else {
+        let Some(history) = self.selected_goal_panel()? else {
             return self.nothing_selected();
         };
-        let (goal_id, name, container) = (row.goal_id, row.name.clone(), row.container.id());
-        // The goal's own note, off the row the cursor is on rather than out of
-        // the table again: the row already carries it for `e`.
-        let note = row.note.clone();
-        let container_name = self.savings.account_name(container).to_string();
-        let rows = goal::allocations(&self.db, goal_id)?;
-        self.modal = Some(Modal::History(History::new(
-            goal_id,
-            &name,
-            container,
-            &container_name,
-            note.as_deref(),
-            rows,
-        )));
+        self.modal = Some(Modal::History(history));
         Ok(())
     }
 
-    /// The list mode's keys: the shared scroll keys, `e`, `d` and `Esc`, and
-    /// nothing else.
+    /// `e` on a Savings row: the same panel, already editing the goal.
+    pub(super) fn open_goal_edit(&mut self) -> Result<()> {
+        let Some(mut history) = self.selected_goal_panel()? else {
+            return self.nothing_selected();
+        };
+        history.edit_goal(Origin::Savings);
+        self.modal = Some(Modal::History(history));
+        Ok(())
+    }
+
+    fn selected_goal_panel(&self) -> Result<Option<History>> {
+        let Some(row) = self.savings.selected() else {
+            return Ok(None);
+        };
+        Ok(Some(History::new(
+            row.clone(),
+            self.savings.account_name(row.container.id()),
+            setting::get(&self.db, key::TAX_RATE)?,
+            self.today,
+            goal::allocations(&self.db, row.goal_id)?,
+        )))
+    }
+
+    /// The keys of the panel being read: the shared scroll keys, `Shift`+`↑`/`↓`
+    /// between its halves, `e`, `d` and `Esc`, and nothing else. `Tab` is not
+    /// a second way between the halves: inside the goal's editor it is the next
+    /// field, and one key meaning both a step between halves and a step between
+    /// fields left which one it was to the mode the panel happened to be in.
+    ///
+    /// Scrolling moves through the allocations, so it takes the highlight with
+    /// it: `d` must never reach a row whose cursor is not on screen.
     ///
     /// `Enter` is deliberately unbound. It commits in the editing mode a
     /// keystroke away, and one key that opens an editor in one mode and
@@ -54,7 +71,25 @@ impl App {
             let Some(Modal::History(history)) = &mut self.modal else {
                 return Ok(());
             };
+            if let Some(half) = half_step(key) {
+                history.focus(half);
+                return Ok(());
+            }
             if cursor::scroll_key(history, key.code) {
+                history.focus(Half::Allocations);
+                return Ok(());
+            }
+            if history.half() == Half::Goal {
+                match key.code {
+                    KeyCode::Char('e') => history.edit_goal(Origin::Panel),
+                    KeyCode::Char('d') => {
+                        self.status = "c on Savings ends a goal · ⇧↓ to the allocations to \
+                                       delete one"
+                            .to_string();
+                    }
+                    KeyCode::Esc => self.close_modal(),
+                    _ => {}
+                }
                 return Ok(());
             }
         }
@@ -161,6 +196,48 @@ impl App {
         self.form_key(key, App::commit_history_edit)
     }
 
+    /// The keys of the goal's own editor, which are `form_key`'s except for
+    /// `Esc` -- see [`App::leave_goal_form`] -- and `Shift`+`↓`, which goes
+    /// down to the allocations wherever the editor was opened from. Anything typed and not saved
+    /// holds it, since neither saving nor discarding was asked for.
+    pub(super) fn history_goal_key(&mut self, key: KeyEvent) -> Result<()> {
+        if half_step(key) == Some(Half::Allocations) {
+            if let Some(Modal::History(history)) = &mut self.modal {
+                if history.has_unsaved_goal() {
+                    self.status = "unsaved changes · Enter saves · Esc discards".to_string();
+                } else {
+                    history.set_mode(Mode::List);
+                    history.focus(Half::Allocations);
+                }
+            }
+            return Ok(());
+        }
+        if key.code == KeyCode::Esc && self.popup.visible() == 0 {
+            self.leave_goal_form();
+            return Ok(());
+        }
+        self.form_key(key, App::commit_goal)
+    }
+
+    /// Out of a goal form, saved or not, to wherever it was opened from: the
+    /// panel when `e` was pressed inside it, and the screen otherwise.
+    pub(super) fn leave_goal_form(&mut self) {
+        match &mut self.modal {
+            Some(Modal::History(history))
+                if matches!(
+                    history.mode(),
+                    Mode::EditingGoal {
+                        from: Origin::Panel,
+                        ..
+                    }
+                ) =>
+            {
+                history.set_mode(Mode::List)
+            }
+            _ => self.close_modal(),
+        }
+    }
+
     /// `Enter` in the editing mode.
     ///
     /// Every write here reloads the whole app, as `commit_allocation` does: a
@@ -189,15 +266,22 @@ impl App {
         self.reload_history()
     }
 
-    /// The history's own rows again, for the modal still open over the screen
+    /// The panel's goal and its rows again, for the modal still open over the screen
     /// [`App::reload`] has just rebuilt. A no-op when the history is closed,
     /// so a write elsewhere can call it unconditionally.
     pub(super) fn reload_history(&mut self) -> Result<()> {
         let Some(Modal::History(history)) = &self.modal else {
             return Ok(());
         };
-        let rows = goal::allocations(&self.db, history.goal_id())?;
+        let id = history.goal_id();
+        let rows = goal::allocations(&self.db, id)?;
+        let goal = self
+            .savings
+            .goal(id)
+            .context("the goal this panel is open on is gone")?
+            .clone();
         if let Some(Modal::History(history)) = &mut self.modal {
+            history.set_goal(goal);
             history.set_rows(rows);
         }
         Ok(())
@@ -207,6 +291,18 @@ impl App {
         if let Some(Modal::History(history)) = &mut self.modal {
             history.set_mode(mode);
         }
+    }
+}
+
+/// The half `Shift`+`↑`/`↓` goes to: the goal is drawn above its allocations.
+fn half_step(key: KeyEvent) -> Option<Half> {
+    if !key.modifiers.contains(KeyModifiers::SHIFT) {
+        return None;
+    }
+    match key.code {
+        KeyCode::Up => Some(Half::Goal),
+        KeyCode::Down => Some(Half::Allocations),
+        _ => None,
     }
 }
 
@@ -231,19 +327,6 @@ mod tests {
             Mode::Editing(form) => form,
             _ => panic!(
                 "the history is not editing, with {:?} on the status line",
-                app.status
-            ),
-        }
-    }
-
-    /// The goal form `e` opened, the way [`editing`] is the allocation form
-    /// `e` opens inside this modal. Local for the reason that one is: it
-    /// reads a modal this module's own tests put up.
-    fn goal_form(app: &App) -> &crate::tui::goal_form::GoalForm {
-        match &app.modal {
-            Some(crate::tui::modal::Modal::Goal(form)) => form,
-            _ => panic!(
-                "the goal form is not open, with {:?} on the status line",
                 app.status
             ),
         }
@@ -281,7 +364,7 @@ mod tests {
         let mut app = on_vacation();
         press(&mut app, KeyCode::Char('e'));
         walk_until!(
-            goal_form(&app).focus == GoalField::Note,
+            open_goal_form(&app).focus == GoalField::Note,
             press(&mut app, KeyCode::Tab)
         );
         type_str(&mut app, "book flights by March");
@@ -289,10 +372,6 @@ mod tests {
 
         press(&mut app, KeyCode::Enter);
 
-        assert_eq!(
-            history(&app).note_line().as_deref(),
-            Some("book flights by March")
-        );
         let screen = drawn(&mut app);
         assert!(screen.contains("book flights by March"), "{screen}");
     }
@@ -307,7 +386,7 @@ mod tests {
         let screen = drawn(&mut app);
         assert!(screen.contains("Vacation 2027"), "{screen}");
         assert!(screen.contains("2026-08-01"), "{screen}");
-        assert!(screen.contains("Total 10,000.00"), "{screen}");
+        assert!(screen.contains("10,000.00 of "), "{screen}");
     }
 
     /// Every other row key on this screen says so rather than doing nothing,
@@ -587,5 +666,187 @@ mod tests {
         press(&mut app, KeyCode::Enter);
 
         assert_eq!(history(&app).total(), Cents(125_000));
+    }
+
+    fn renamed(app: &mut App, name: &str) {
+        ctrl_press(app, 'u');
+        type_str(app, name);
+        press(app, KeyCode::Enter);
+    }
+
+    /// An edit made in passing costs what it did as a form of its own: `e`,
+    /// the change, `Enter`, and the screen is back.
+    #[test]
+    fn e_on_savings_edits_the_goal_above_its_allocations_and_saving_returns_to_the_screen() {
+        let mut app = on_vacation();
+        press(&mut app, KeyCode::Char('e'));
+
+        assert_eq!(open_goal_form(&app).focus, GoalField::Name);
+        assert_eq!(app.topic(), Topic::Form);
+        let screen = drawn(&mut app);
+        assert!(screen.contains("Edit goal"), "{screen}");
+        assert!(screen.contains("2026-08-01"), "{screen}");
+
+        renamed(&mut app, "Road Trip");
+
+        assert!(app.modal.is_none());
+        assert_eq!(app.savings.rows()[1].name, "Road Trip");
+    }
+
+    #[test]
+    fn esc_out_of_an_edit_opened_on_savings_returns_to_the_screen_unsaved() {
+        let mut app = on_vacation();
+        press(&mut app, KeyCode::Char('e'));
+        type_str(&mut app, "!");
+        press(&mut app, KeyCode::Esc);
+
+        assert!(app.modal.is_none());
+        assert_eq!(app.savings.rows()[1].name, "Vacation 2027");
+    }
+
+    /// The panel goes back to being read, on what was just saved.
+    #[test]
+    fn an_edit_opened_in_the_panel_returns_to_it_saved_or_not() {
+        let mut app = on_vacation();
+        press(&mut app, KeyCode::Enter);
+        shift_press(&mut app, KeyCode::Up);
+        press(&mut app, KeyCode::Char('e'));
+        type_str(&mut app, "!");
+        press(&mut app, KeyCode::Esc);
+        assert!(matches!(history(&app).mode(), Mode::List));
+        assert_eq!(history(&app).goal_name(), "Vacation 2027");
+
+        press(&mut app, KeyCode::Char('e'));
+        assert_eq!(
+            open_goal_form(&app).display(GoalField::Name).plain_text(),
+            "Vacation 2027",
+            "what Esc discarded came back"
+        );
+        renamed(&mut app, "Road Trip");
+        assert!(matches!(history(&app).mode(), Mode::List));
+        assert_eq!(history(&app).half(), Half::Goal);
+        assert!(drawn(&mut app).contains("Road Trip — e edit"));
+    }
+
+    /// Opened from Savings, where `Esc` and `Enter` both leave the panel, so
+    /// this is the only way from the fields to the rows drawn under them.
+    #[test]
+    fn shift_down_leaves_an_untouched_goal_edit_for_the_allocations_and_shift_up_returns() {
+        let mut app = on_vacation();
+        press(&mut app, KeyCode::Char('e'));
+        shift_press(&mut app, KeyCode::Down);
+
+        assert!(matches!(history(&app).mode(), Mode::List));
+        assert_eq!(history(&app).half(), Half::Allocations);
+
+        shift_press(&mut app, KeyCode::Up);
+        assert_eq!(history(&app).half(), Half::Goal);
+    }
+
+    #[test]
+    fn shift_down_holds_on_a_goal_edit_with_something_unsaved() {
+        let mut app = on_vacation();
+        press(&mut app, KeyCode::Char('e'));
+        type_str(&mut app, "!");
+        shift_press(&mut app, KeyCode::Down);
+
+        assert_eq!(
+            open_goal_form(&app).display(GoalField::Name).plain_text(),
+            "Vacation 2027!"
+        );
+        assert!(app.status.contains("unsaved"), "{}", app.status);
+
+        press(&mut app, KeyCode::Backspace);
+        shift_press(&mut app, KeyCode::Down);
+        assert_eq!(history(&app).half(), Half::Allocations);
+    }
+
+    #[test]
+    fn a_refused_goal_edit_stays_open_with_the_reason() {
+        let mut app = on_vacation();
+        press(&mut app, KeyCode::Char('e'));
+        renamed(&mut app, "");
+
+        assert_eq!(open_goal_form(&app).focus, GoalField::Name);
+        assert_eq!(app.status, "name must not be empty");
+    }
+
+    /// `d` is an allocation's key, and the highlight is what says which half
+    /// is being acted on.
+    #[test]
+    fn d_on_the_goal_deletes_nothing_and_names_the_key_that_ends_one() {
+        let mut app = on_vacation();
+        press(&mut app, KeyCode::Enter);
+        shift_press(&mut app, KeyCode::Up);
+        press(&mut app, KeyCode::Char('d'));
+
+        assert!(matches!(history(&app).mode(), Mode::List));
+        assert!(app.status.contains("c on Savings"), "{}", app.status);
+
+        shift_press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Char('d'));
+        assert!(matches!(history(&app).mode(), Mode::Confirming { .. }));
+    }
+
+    /// `Tab` is the editor's next field, so in the panel it moves nothing
+    /// rather than meaning something else a mode away.
+    #[test]
+    fn tab_does_not_move_between_the_panels_halves() {
+        let mut app = on_vacation();
+        press(&mut app, KeyCode::Enter);
+        for tab in [KeyCode::Tab, KeyCode::BackTab] {
+            press(&mut app, tab);
+            assert_eq!(history(&app).half(), Half::Allocations);
+        }
+    }
+
+    /// A scroll key moves a cursor only the allocations have, so the highlight
+    /// follows it there rather than leaving it to move unseen.
+    #[test]
+    fn scrolling_takes_the_highlight_to_the_allocations() {
+        let mut app = on_vacation();
+        press(&mut app, KeyCode::Enter);
+        shift_press(&mut app, KeyCode::Up);
+        press(&mut app, KeyCode::Down);
+
+        assert_eq!(history(&app).half(), Half::Allocations);
+    }
+
+    /// The fields the panel edits are the ones the screen filters by, so a
+    /// save can take the goal off the screen behind the panel still open on it.
+    #[test]
+    fn a_rename_out_of_the_kept_search_leaves_the_panel_on_its_goal() {
+        let mut app = on_vacation();
+        press(&mut app, KeyCode::Char('/'));
+        type_str(&mut app, "vacation");
+        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::Enter);
+        shift_press(&mut app, KeyCode::Up);
+        press(&mut app, KeyCode::Char('e'));
+        renamed(&mut app, "Road Trip");
+
+        assert!(app.savings.rows().is_empty());
+        assert_eq!(history(&app).goal_name(), "Road Trip");
+        assert_eq!(history(&app).total(), Cents(1_000_000));
+    }
+
+    /// The progress line is the Savings row's own figures, so a corrected
+    /// allocation moves it with the rows.
+    #[test]
+    fn a_corrected_allocation_moves_the_progress_line() {
+        let mut app = on_vacation();
+        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::Char('e'));
+        ctrl_press(&mut app, 'u');
+        type_str(&mut app, "9000");
+        press(&mut app, KeyCode::Enter);
+
+        let percent = app.savings.rows()[1].percent.unwrap();
+        let progress = history(&app).progress();
+        assert!(progress.starts_with("9,000.00 of "), "{progress}");
+        assert!(
+            progress.contains(&format!("· {}%", percent.0)),
+            "{progress}"
+        );
     }
 }

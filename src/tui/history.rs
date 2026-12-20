@@ -1,5 +1,5 @@
-//! One goal's allocation history: every row its balance is the sum of, with
-//! the two writes that correct one.
+//! One goal's panel: what the goal is, every allocation its balance is the sum
+//! of, and how far along that puts it, with the writes that correct each.
 //!
 //! Nothing else on the screens reads an allocation back individually; the
 //! report's Savings tab draws the same rows, read-only. They are
@@ -18,23 +18,44 @@
 //! [`Modal::Allocation`]: super::modal::Modal::Allocation
 
 use super::cursor::{Cursor, Viewport};
-use super::goal_form::AllocationForm;
+use super::goal_form::{AllocationForm, GoalForm};
 use super::modal::Confirm;
 use crate::db::goal::Allocation;
 use crate::db::{AccountId, GoalId};
 use crate::money::Cents;
+use crate::rate::BasisPoints;
+use crate::savings::Row as Goal;
+use chrono::NaiveDate;
 use jluszcz_finance_utils::impl_scroll;
 
-/// Which of the three things the modal is doing.
+/// The two halves of the panel, one of which has the highlight and so the keys.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(super) enum Half {
+    Goal,
+    Allocations,
+}
+
+/// Where the goal's editor was opened, which is where leaving it goes back to.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(super) enum Origin {
+    /// `e` on the Savings screen, where an edit is one thing done in passing.
+    Savings,
+    /// `e` inside the panel.
+    Panel,
+}
+
+/// Which of the four things the modal is doing.
 ///
 /// The modes live inside the one type rather than as a second `Option<Modal>`
 /// on `App`: nothing in the app opens a modal over a modal, and this does not
 /// become the first thing that does. `Esc` then peels one layer at a time with
 /// no flag anywhere saying what to return to.
 pub(super) enum Mode {
-    /// The rows, and the keys that act on the one under the cursor.
+    /// The panel being read, and the keys that act on the highlighted half.
     List,
-    /// `e`: the row under the cursor, in the same form `a` on Savings writes
+    /// `e` on the goal: its fields, edited where the panel draws them.
+    EditingGoal { form: GoalForm, from: Origin },
+    /// `e` on an allocation: the row under the cursor, in the same form `a` on Savings writes
     /// with. Which row it writes back to is [`AllocationForm::target`]'s to
     /// say, read off the same field the border is.
     Editing(AllocationForm),
@@ -45,76 +66,120 @@ pub(super) enum Mode {
 }
 
 pub struct History {
-    goal_id: GoalId,
-    goal_name: String,
-    /// The container the goal sits in, and its name -- carried so `e` can
-    /// build its form without going back to the Savings rows for either. The
-    /// pot that form divides is *not* carried: it is read fresh when the form
-    /// opens, the way `a`'s is.
-    container: AccountId,
+    /// The goal as the Savings screen holds it, derived columns included, so
+    /// the panel cannot quote a percentage the row behind it does not.
+    goal: Goal,
+    /// The name of the container the goal sits in -- carried so `e` can build
+    /// its form without going back to the Savings screen. The pot that form
+    /// divides is *not* carried: it is read fresh when the form opens, the way
+    /// `a`'s is.
     container_name: String,
-    /// The goal's own note, drawn above the rows. `None` is a goal nobody has
-    /// annotated, and it spends no line: an absent note is nothing to report,
-    /// where an allocation's absent note is an em dash in a column that has to
-    /// hold something.
-    note: Option<String>,
+    /// The sales tax rate and the day, for the goal form.
+    rate: Option<BasisPoints>,
+    today: NaiveDate,
     rows: Vec<Allocation>,
     cursor: Cursor,
+    half: Half,
     mode: Mode,
 }
 
 impl History {
-    /// The cursor opens on the **most recent** row. A correction is nearly
-    /// always to a recent allocation, and a history long enough to scroll is
+    /// The panel opens on the **most recent** allocation. A correction is
+    /// nearly always to a recent one, and a history long enough to scroll is
     /// one whose oldest row is the least likely thing being looked for.
     pub fn new(
-        goal_id: GoalId,
-        goal_name: &str,
-        container: AccountId,
+        goal: Goal,
         container_name: &str,
-        note: Option<&str>,
+        rate: Option<BasisPoints>,
+        today: NaiveDate,
         rows: Vec<Allocation>,
     ) -> History {
         let mut cursor = Cursor::new();
         cursor.last(rows.len());
         History {
-            goal_id,
-            goal_name: goal_name.to_string(),
-            container,
+            goal,
             container_name: container_name.to_string(),
-            note: note.map(str::to_string),
+            rate,
+            today,
             rows,
             cursor,
+            half: Half::Allocations,
             mode: Mode::List,
         }
     }
 
     pub fn goal_id(&self) -> GoalId {
-        self.goal_id
+        self.goal.goal_id
     }
 
     pub fn goal_name(&self) -> &str {
-        &self.goal_name
+        &self.goal.name
     }
 
     pub fn container(&self) -> AccountId {
-        self.container
+        self.goal.container.id()
     }
 
     pub fn container_name(&self) -> &str {
         &self.container_name
     }
 
-    pub fn rows(&self) -> &[Allocation] {
-        &self.rows
+    /// The goal again after a write.
+    pub fn set_goal(&mut self, goal: Goal) {
+        self.goal = goal;
     }
 
-    /// The line above the rows: the owner's own prose about the goal, masked
-    /// the way the goal's name in the border is. `None` draws no line at all.
-    pub fn note_line(&self) -> Option<String> {
-        self.note
-            .as_deref()
-            .map(|note| crate::demo::text(note).into_owned())
+    pub(super) fn half(&self) -> Half {
+        self.half
+    }
+
+    pub(super) fn focus(&mut self, half: Half) {
+        self.half = half;
+    }
+
+    /// Edit the goal, on fields prefilled from what is saved.
+    pub(super) fn edit_goal(&mut self, from: Origin) {
+        self.half = Half::Goal;
+        self.mode = Mode::EditingGoal {
+            form: self.saved(),
+            from,
+        };
+    }
+
+    /// Whether the goal's editor holds anything leaving it would lose.
+    pub(super) fn has_unsaved_goal(&self) -> bool {
+        matches!(&self.mode, Mode::EditingGoal { form, .. } if !form.matches(&self.saved()))
+    }
+
+    /// The goal's fields as they are saved. The same form the editor types
+    /// into, so a goal reads the same before an edit as during one.
+    fn saved(&self) -> GoalForm {
+        GoalForm::of(&self.goal, self.rate, self.today)
+    }
+
+    /// How far along the goal is: what it holds -- the sum of the rows above,
+    /// to the cent -- against the target, the percentage and the `$/Pay` its
+    /// Savings row shows. The last two are left out where that row has none.
+    pub fn progress(&self) -> String {
+        let mut line = format!(
+            "{} of {}",
+            crate::demo::figure(self.total()),
+            crate::demo::truncated_figure(self.goal.goal)
+        );
+        if let Some(percent) = self.goal.percent {
+            line.push_str(&format!(" · {}%", percent.0));
+        }
+        if let Some(per_paycheck) = self.goal.per_paycheck {
+            line.push_str(&format!(
+                " · {} a paycheck",
+                crate::demo::whole_figure(per_paycheck)
+            ));
+        }
+        line
+    }
+
+    pub fn rows(&self) -> &[Allocation] {
+        &self.rows
     }
 
     pub fn selected(&self) -> Option<&Allocation> {
@@ -160,50 +225,86 @@ impl History {
         )
     }
 
-    pub fn title(&self) -> String {
-        format!(
-            "{} — e edit · d delete · Esc close",
-            crate::demo::text(&self.goal_name)
-        )
+    pub fn title(&self) -> Label {
+        if let Mode::EditingGoal { form, .. } = &self.mode {
+            return form.title();
+        }
+        let keys = match self.half {
+            Half::Goal => "e edit · ⇧↓ allocations · Esc close",
+            Half::Allocations => "e edit · d delete · ⇧↑ goal · Esc close",
+        };
+        Label::plain(format!("{} — {keys}", crate::demo::text(&self.goal.name)))
     }
 }
 
 impl_scroll!(History, rows);
 
+use super::form::FormFields;
+use super::goal_form::{GOAL_FIELD_LINES, PANEL_WIDTH, render_goal_fields};
 use super::widget::centered;
-use super::{Chrome, amount, render_table, right_header};
+use super::{Chrome, Label, amount, label_line, render_table, right_header};
 use ratatui::Frame;
-use ratatui::layout::{Constraint, Layout};
+use ratatui::layout::{Constraint, Layout, Margin, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::Line as TextLine;
 use ratatui::widgets::{Block, Cell, Clear, Paragraph, Row};
 
-/// One row per allocation, oldest first, footed by what they come to.
-/// Returns the [`Viewport`] it drew: the height `PageUp`/`PageDown` move by,
-/// and the row the next draw starts from.
-pub(super) fn render(frame: &mut Frame, history: &History) -> Viewport {
+/// The goal's fields, a rule, one row per allocation oldest first, and the
+/// progress they come to. Returns the [`Viewport`] it drew: the height
+/// `PageUp`/`PageDown` move by, and the row the next draw starts from.
+pub(super) fn render(frame: &mut Frame, history: &mut History) -> Viewport {
     let area = centered(
         frame.area(),
-        76,
-        frame.area().height.saturating_sub(4).max(8),
+        PANEL_WIDTH,
+        frame.area().height.saturating_sub(4).max(12),
     );
     frame.render_widget(Clear, area);
-    frame.render_widget(Block::bordered().title(history.title()), area);
-    let inner = area.inner(ratatui::layout::Margin::new(1, 1));
-
-    // The note takes a line only when there is one, and never more than one:
-    // `goal::NOTE_LIMIT` is bounded by the goal form, which is narrower than
-    // this modal, so a note the form accepted fits here with room to spare.
-    let note = history.note_line();
-    let [note_area, rows_area, footer_area] = Layout::vertical([
-        Constraint::Length(u16::from(note.is_some())),
+    frame.render_widget(Block::bordered().title(label_line(&history.title())), area);
+    let [goal_area, rule, rows_area, footer_area] = Layout::vertical([
+        Constraint::Length(GOAL_FIELD_LINES),
+        Constraint::Length(1),
         Constraint::Min(1),
         Constraint::Length(1),
     ])
-    .areas(inner);
-    if let Some(note) = note {
-        frame.render_widget(Paragraph::new(TextLine::from(note)), note_area);
+    .areas(area.inner(Margin::new(1, 1)));
+
+    match history.mode_mut() {
+        Mode::EditingGoal { form, .. } => {
+            let caret = form.caret();
+            render_goal_fields(frame, goal_area, form, Some(caret));
+        }
+        _ => render_goal_fields(frame, goal_area, &history.saved(), None),
     }
+    let history = &*history;
+    let reading_goal = history.half == Half::Goal && matches!(history.mode, Mode::List);
+    if reading_goal {
+        // The cursor every list draws, over the whole half: `e` opens all of
+        // these fields at once.
+        frame.render_widget(
+            Paragraph::new(">"),
+            Rect {
+                width: goal_area.width.min(1),
+                height: goal_area.height.min(1),
+                ..goal_area
+            },
+        );
+        frame
+            .buffer_mut()
+            .set_style(goal_area, Style::default().add_modifier(Modifier::REVERSED));
+    }
+    // Joined to the border on both sides, so it is drawn a column past the
+    // inner area each way.
+    frame.render_widget(
+        Paragraph::new(format!(
+            "├{}┤",
+            "─".repeat(usize::from(area.width.saturating_sub(2)))
+        )),
+        Rect {
+            x: area.x,
+            width: area.width,
+            ..rule
+        },
+    );
 
     // An empty history draws neither a header nor columns: there is nothing
     // under them, and one full-width line says so where a placeholder squeezed
@@ -219,7 +320,7 @@ pub(super) fn render(frame: &mut Frame, history: &History) -> Viewport {
             // is deliberately not bound here.
             &[Constraint::Min(20)],
             vec![Row::new(vec![Cell::from(
-                "no allocations yet · a on Savings adds one",
+                "  no allocations yet · a on Savings adds one",
             )])],
             // Not a row the cursor may travel over, the way the Accounts
             // screen's placeholder is not.
@@ -260,7 +361,9 @@ pub(super) fn render(frame: &mut Frame, history: &History) -> Viewport {
                 frame,
                 rows_area,
                 history,
-                Chrome::bare().header(header),
+                Chrome::bare()
+                    .header(header)
+                    .resting(history.half == Half::Goal),
                 &widths,
                 rows,
                 history.rows().len(),
@@ -268,15 +371,10 @@ pub(super) fn render(frame: &mut Frame, history: &History) -> Viewport {
         }
     };
 
-    if !empty {
-        frame.render_widget(
-            Paragraph::new(TextLine::from(format!(
-                "Total {}",
-                crate::demo::figure(history.total())
-            ))),
-            footer_area,
-        );
-    }
+    frame.render_widget(
+        Paragraph::new(TextLine::from(format!("  {}", history.progress()))),
+        footer_area,
+    );
 
     viewport
 }
@@ -284,8 +382,10 @@ pub(super) fn render(frame: &mut Frame, history: &History) -> Viewport {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::account_label::Account;
     use crate::db::AllocationId;
-    use crate::test_support::day;
+    use crate::rate::Percent;
+    use crate::test_support::{cash, day};
     use crate::tui::MIN_WIDTH;
     use crate::tui::cursor::Scroll;
     use chrono::NaiveDate;
@@ -300,13 +400,39 @@ mod tests {
         }
     }
 
-    fn history() -> History {
+    fn goal(name: &str, note: Option<&str>) -> Goal {
+        Goal {
+            goal_id: GoalId(1),
+            container: Account::named(&[cash(2, "SAV")], AccountId(2)),
+            name: name.to_string(),
+            current: Cents(55_000),
+            goal: Cents(200_000),
+            base: Cents(200_000),
+            taxed: false,
+            floating: false,
+            percent: Some(Percent(28)),
+            goal_date: Some(day(2027, 6, 1)),
+            expired: false,
+            per_paycheck: Some(Cents(7_000)),
+            interest_eligible: true,
+            favorite: false,
+            note: note.map(str::to_string),
+        }
+    }
+
+    fn panel(goal: Goal, rows: Vec<Allocation>) -> History {
         History::new(
-            GoalId(1),
-            "Vacation 2027",
-            AccountId(2),
+            goal,
             "Rainy Day",
-            None,
+            Some(BasisPoints(625)),
+            day(2026, 5, 15),
+            rows,
+        )
+    }
+
+    fn history() -> History {
+        panel(
+            goal("Vacation 2027", None),
             vec![
                 row(1, day(2026, 1, 15), 25_000, Some("opening")),
                 row(2, day(2026, 3, 4), 40_000, None),
@@ -317,13 +443,13 @@ mod tests {
 
     /// Every rendered line of the fixture, at the width the screens are laid
     /// out for.
-    fn drawn(history: &History) -> Vec<String> {
+    fn drawn(history: &mut History) -> Vec<String> {
         use jluszcz_finance_utils::tui::testing::draw_buffer;
 
-        let buffer = draw_buffer(MIN_WIDTH, 14, |frame| {
+        let buffer = draw_buffer(MIN_WIDTH, 20, |frame| {
             render(frame, history);
         });
-        (0..14)
+        (0..20)
             .map(|y| (0..MIN_WIDTH).map(|x| buffer[(x, y)].symbol()).collect())
             .collect()
     }
@@ -341,14 +467,7 @@ mod tests {
 
     #[test]
     fn a_history_with_no_rows_selects_nothing() {
-        let empty = History::new(
-            GoalId(1),
-            "Couch",
-            AccountId(2),
-            "Rainy Day",
-            None,
-            Vec::new(),
-        );
+        let empty = panel(goal("Couch", None), Vec::new());
         assert_eq!(empty.selected(), None);
     }
 
@@ -377,15 +496,11 @@ mod tests {
     /// figure is a wrong number rather than a visible ellipsis.
     #[test]
     fn the_fixed_columns_are_whole_at_the_minimum_width() {
-        let widest = History::new(
-            GoalId(1),
-            "Vacation 2027",
-            AccountId(2),
-            "Rainy Day",
-            None,
+        let mut widest = panel(
+            goal("Vacation 2027", None),
             vec![row(1, day(2026, 12, 31), -123_456_789, Some("a note"))],
         );
-        let text = drawn(&widest).join("\n");
+        let text = drawn(&mut widest).join("\n");
         assert!(text.contains("2026-12-31"), "{text}");
         assert!(text.contains("-1,234,567.89"), "{text}");
         assert!(text.contains("a note"), "{text}");
@@ -395,36 +510,29 @@ mod tests {
     /// the same rule the ledger's Description column reads by.
     #[test]
     fn a_row_with_no_note_draws_an_em_dash() {
-        let text = drawn(&history()).join("\n");
+        let text = drawn(&mut history()).join("\n");
         assert!(text.contains("—"), "{text}");
         assert!(text.contains("opening"), "{text}");
     }
 
-    /// The goal's own note, above the rows it explains. The `Note` column
-    /// below it is each allocation's; this one is the goal's, which is why it
-    /// is a line of its own rather than a cell.
     /// The same fixture with something said about the goal itself.
     fn annotated() -> History {
-        History::new(
-            GoalId(1),
-            "Vacation 2027",
-            AccountId(2),
-            "Rainy Day",
-            Some("book flights by March"),
+        panel(
+            goal("Vacation 2027", Some("book flights by March")),
             vec![row(1, day(2026, 1, 15), 25_000, Some("opening"))],
         )
     }
 
     #[test]
     fn a_goals_note_is_drawn_above_the_rows() {
-        let lines = drawn(&annotated());
+        let lines = drawn(&mut annotated());
         let note = lines
             .iter()
             .position(|l| l.contains("book flights by March"))
             .unwrap_or_else(|| panic!("the note is not drawn: {lines:#?}"));
         let header = lines
             .iter()
-            .position(|l| l.contains("Date"))
+            .position(|l| l.contains("Amount"))
             .unwrap_or_else(|| panic!("the table header is not drawn: {lines:#?}"));
         assert!(note < header, "the note is below the rows: {lines:#?}");
     }
@@ -434,64 +542,138 @@ mod tests {
     #[test]
     fn a_note_at_the_limit_is_drawn_whole_above_the_rows() {
         let long = "x".repeat(crate::goal::NOTE_LIMIT);
-        let history = History::new(
-            GoalId(1),
-            "Vacation 2027",
-            AccountId(2),
-            "Rainy Day",
-            Some(&long),
+        let mut history = panel(
+            goal("Vacation 2027", Some(&long)),
             vec![row(1, day(2026, 1, 15), 25_000, None)],
         );
 
-        let text = drawn(&history).join("\n");
+        let text = drawn(&mut history).join("\n");
         assert!(text.contains(&long), "the note is cut short: {text}");
     }
 
-    /// Having nothing to say takes no line: a goal nobody has annotated draws
-    /// the modal it drew before notes existed, rather than an em dash standing
-    /// in for prose the way an allocation's absent note does.
     #[test]
-    fn a_goal_with_no_note_spends_no_line_on_one() {
-        let lines = drawn(&history());
-        let border = lines
-            .iter()
-            .position(|l| l.contains("Vacation 2027"))
-            .unwrap_or_else(|| panic!("the border is not drawn: {lines:#?}"));
+    fn the_panel_foots_with_the_total_against_the_target() {
+        let text = drawn(&mut history()).join("\n");
         assert!(
-            lines[border + 1].contains("Date"),
-            "a line stands between the border and the rows: {lines:#?}"
+            text.contains("550.00 of 2,000 · 28% · 70 a paycheck"),
+            "{text}"
         );
     }
 
+    /// What the Savings row draws an em dash for, the sentence leaves out.
     #[test]
-    fn the_rows_foot_with_their_total() {
-        let text = drawn(&history()).join("\n");
-        assert!(text.contains("Total 550.00"), "{text}");
+    fn progress_leaves_out_what_the_goal_has_none_of() {
+        let history = panel(
+            Goal {
+                percent: None,
+                per_paycheck: None,
+                ..goal("Couch", None)
+            },
+            Vec::new(),
+        );
+        assert_eq!(history.progress(), "0.00 of 2,000");
     }
 
     /// A goal with no allocations says so rather than drawing an empty box --
     /// and names the key that fills the list, which is deliberately not one
     /// of this modal's own.
     #[test]
-    fn a_goal_with_no_allocations_says_so_instead_of_footing_a_zero() {
-        let empty = History::new(
-            GoalId(1),
-            "Couch",
-            AccountId(2),
-            "Rainy Day",
-            None,
-            Vec::new(),
-        );
-        let text = drawn(&empty).join("\n");
+    fn a_goal_with_no_allocations_says_so() {
+        let text = drawn(&mut panel(goal("Couch", None), Vec::new())).join("\n");
         assert!(text.contains("no allocations yet"), "{text}");
-        assert!(!text.contains("Total"), "{text}");
+    }
+
+    /// Opening the editor moves nothing: the fields are typed into where they
+    /// were read, and the allocations stay under them.
+    #[test]
+    fn editing_the_goal_moves_nothing_below_the_border() {
+        let mut history = annotated();
+        history.focus(Half::Goal);
+        let read = drawn(&mut history);
+        history.edit_goal(Origin::Panel);
+        let edited = drawn(&mut history);
+
+        let border = read.iter().position(|l| l.contains("┌")).unwrap();
+        for (read, edited) in read.iter().zip(&edited).skip(border + 1) {
+            assert_eq!(read.replace("│>", "│ "), *edited);
+        }
+    }
+
+    /// A floating goal has no target and nothing to tax, and each leaves its
+    /// place empty rather than pulling the fields below it up.
+    #[test]
+    fn a_floating_goal_leaves_its_target_and_tax_blank_in_place() {
+        let fixed = drawn(&mut history());
+        let floating = drawn(&mut panel(
+            Goal {
+                floating: true,
+                ..goal("Vacation 2027", None)
+            },
+            Vec::new(),
+        ));
+        let line = |lines: &[String], label: &str| lines.iter().position(|l| l.contains(label));
+
+        assert!(line(&fixed, "Target").is_some() && line(&fixed, "Taxed").is_some());
+        assert_eq!(line(&floating, "Target"), None);
+        assert_eq!(line(&floating, "Taxed"), None);
+        for label in ["Goal Date", "Interest"] {
+            assert_eq!(line(&fixed, label), line(&floating, label), "{label}");
+        }
+    }
+
+    /// The two columns share a line, so the widest figures the left one holds
+    /// have to stop short of the right one.
+    #[test]
+    fn the_widest_target_and_its_tax_note_clear_the_flags() {
+        let text = drawn(&mut panel(
+            Goal {
+                base: Cents(123_456_700),
+                taxed: true,
+                ..goal("Vacation 2027", None)
+            },
+            Vec::new(),
+        ))
+        .join("\n");
+        assert!(text.contains("1,234,567.00"), "{text}");
+        assert!(text.contains("w/ tax)"), "{text}");
+        assert!(text.contains("Taxed  yes"), "{text}");
+    }
+
+    /// A terminal too short for the panel cuts it rather than panicking on a
+    /// rectangle that runs off the buffer.
+    #[test]
+    fn a_terminal_too_short_for_the_panel_still_draws() {
+        use jluszcz_finance_utils::tui::testing::draw_buffer;
+
+        for height in 1..14 {
+            for half in [Half::Goal, Half::Allocations] {
+                let mut history = history();
+                history.focus(half);
+                draw_buffer(MIN_WIDTH, height, |frame| {
+                    render(frame, &mut history);
+                });
+            }
+        }
+    }
+
+    /// Exactly one half is marked, and it is the one `e` acts on.
+    #[test]
+    fn the_marker_is_on_the_highlighted_half_alone() {
+        let mut history = history();
+        for (half, marked) in [(Half::Allocations, "2026-05-01"), (Half::Goal, "Name")] {
+            history.focus(half);
+            let lines = drawn(&mut history);
+            let markers: Vec<&String> = lines.iter().filter(|l| l.contains("│>")).collect();
+            assert_eq!(markers.len(), 1, "{lines:#?}");
+            assert!(markers[0].contains(marked), "{lines:#?}");
+        }
     }
 
     /// The border is the one thing on screen naming the goal these rows
     /// belong to.
     #[test]
     fn the_border_names_the_goal_and_the_keys_that_act_on_a_row() {
-        let text = drawn(&history()).join("\n");
+        let text = drawn(&mut history()).join("\n");
         assert!(text.contains("Vacation 2027"), "{text}");
         assert!(text.contains("e edit"), "{text}");
         assert!(text.contains("d delete"), "{text}");
@@ -503,7 +685,7 @@ mod tests {
     #[test]
     fn a_demo_scrambles_the_goal_name_and_every_figure() {
         crate::demo::install_with_salt(7);
-        let text = drawn(&history()).join("\n");
+        let text = drawn(&mut history()).join("\n");
 
         assert!(
             !text.contains("Vacation 2027"),
@@ -525,7 +707,7 @@ mod tests {
     #[test]
     fn a_demo_scrambles_the_goals_own_note() {
         crate::demo::install_with_salt(7);
-        let text = drawn(&annotated()).join("\n");
+        let text = drawn(&mut annotated()).join("\n");
 
         assert!(
             !text.contains("book flights by March"),
