@@ -173,6 +173,9 @@ pub struct PlanView {
     /// The figure the Goals line is measured against, and the same one the
     /// Planning screen measures it against.
     pub spread_ask_total: Cents,
+    /// What the same goals cost a paycheck at a level rate --
+    /// `transfer::Asks::level`, or `None` when the asks could not be read.
+    pub goals_level: Option<Cents>,
     /// The waterfall constants the owner has marked as biweekly expenses.
     pub expense_constants: Vec<plan_rows::Target>,
     /// The active split profile's name, which heads the Split block.
@@ -411,6 +414,9 @@ fn plan_view(db: &Db, today: NaiveDate, adhoc: NaiveDate) -> Result<PlanView> {
         .as_ref()
         .map(transfer::Asks::total)
         .unwrap_or(Cents::ZERO);
+    // Kept apart from zero, unlike the total above: this feeds a sum that is
+    // drawn either way, so a failed read has to be said on it.
+    let goals_level = asks.as_ref().ok().map(transfer::Asks::level);
     let transfers = match transfer::plan(db, &plan.lines, asks.as_ref().ok()) {
         Ok(rows) => Ok(plan_rows::transfers(&rows)),
         Err(e) => Err(format!("{e:#}")),
@@ -422,6 +428,7 @@ fn plan_view(db: &Db, today: NaiveDate, adhoc: NaiveDate) -> Result<PlanView> {
         plan,
         transfers,
         spread_ask_total,
+        goals_level,
         expense_constants: plan::expense_constants(db)?,
         split_profile: crate::db::split_profile::active(db)?.name,
         gate_names: crate::gate::Names::load(db)?,
@@ -897,6 +904,7 @@ mod tests {
         // Only the gap those asks would have measured is missing, and an
         // ask of nothing draws no row.
         assert_eq!(view.spread_ask_total, Cents::ZERO);
+        assert_eq!(view.goals_level, None, "a failed read passed for zero");
         assert_eq!(
             crate::transfer::unmet_asks(view.plan.lines.goals, view.spread_ask_total),
             None

@@ -200,6 +200,7 @@ impl Row {
         let (extra, extra_tone) = match row.extra {
             plan_rows::Extra::Percent(pct) => (format!("{}%", pct.exact_percent()), Tone::Plain),
             plan_rows::Extra::Biweekly(cents) => (crate::demo::whole_figure(cents), Tone::Plain),
+            plan_rows::Extra::Fault(text) => (text.to_string(), Tone::Negative),
             plan_rows::Extra::Gap(cents) => (
                 format!("\u{394} {}", crate::demo::whole_figure(cents)),
                 Tone::Negative,
@@ -375,6 +376,9 @@ pub struct View {
     /// `transfer::spread_asks`, which is the same set and the same pricing
     /// `t`'s own prefill divides the Goals line by.
     pub spread_ask_total: Cents,
+    /// What the same goals cost a paycheck at a level rate --
+    /// `transfer::Asks::level`, or `None` when the asks could not be read.
+    pub goals_level: Option<Cents>,
     /// Why they could not be resolved, when they could not. A misconfigured
     /// destination must not take the whole screen down: every other figure on
     /// it is still correct and still worth reading.
@@ -425,6 +429,7 @@ pub(super) fn build(view: &View) -> Result<Vec<Row>> {
             None => Ok(&transfers),
         },
         spread_ask_total: view.spread_ask_total,
+        goals_level: view.goals_level,
         scrubbed_adhoc: view.scrubbed_adhoc,
         split_profile: &view.split_profile,
         gate_names: &view.gate_names,
@@ -552,6 +557,13 @@ mod tests {
             false,
         );
         assert_eq!(row.extra, "110,760/yr");
+    }
+
+    #[test]
+    fn a_fault_beside_a_figure_is_drawn_in_the_red_of_one() {
+        let row = mapped_with(plan_rows::Extra::Fault("goals unread"), true);
+        assert_eq!(row.extra, "goals unread");
+        assert_eq!(row.extra_tone, Tone::Negative);
     }
 
     /// A total with no working behind it is a number to take on trust, so the

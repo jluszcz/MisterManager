@@ -691,6 +691,9 @@ impl App {
             .as_ref()
             .map(transfer::Asks::total)
             .unwrap_or(Cents::ZERO);
+        // Kept apart from zero, unlike the total above: this feeds a sum that is
+        // drawn either way, so a failed read has to be said on it.
+        let goals_level = asks.as_ref().ok().map(transfer::Asks::level);
         let planned = transfer::plan(&self.db, &plan.lines, asks.as_ref().ok());
         let wired = transfer::wiring(&self.db)?;
         // A misconfigured destination is reported on the screen, not thrown:
@@ -720,6 +723,7 @@ impl App {
             scrubbed_adhoc: (self.scrubbed_days() != 0).then_some(self.adhoc),
             transfers,
             spread_ask_total,
+            goals_level,
             transfer_error,
             transfer_detail,
             expense_constants: crate::plan::expense_constants(&self.db)?,

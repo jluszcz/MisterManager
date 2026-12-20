@@ -1,7 +1,7 @@
 use super::schedule::{self, Step};
 use crate::money::Cents;
 use anyhow::Result;
-use chrono::{Datelike, Days, NaiveDate};
+use chrono::{Datelike, Days, Months, NaiveDate};
 
 /// The workbook's `Biweekly()` lambda: a monthly amount spread over the
 /// year's pay periods, rounded up to a whole dollar.
@@ -265,11 +265,32 @@ pub fn month_end_projection(date: NaiveDate) -> NaiveDate {
     NaiveDate::from_ymd_opt(year, month, 1).expect("first of month is always valid")
 }
 
+/// The last day of the year ahead of `date`: the rest of its month and the
+/// twelve whole months after it.
+///
+/// Whole months, so the window moves once a month rather than every day, and
+/// a yearly goal dated anywhere in this month is in it whichever side of
+/// `date` it falls.
+pub fn year_ahead(date: NaiveDate) -> NaiveDate {
+    let end = month_end_projection(date + Months::new(12));
+    end.pred_opt()
+        .expect("the first of a month has a day before it")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::money::Cents;
     use crate::test_support::day;
+
+    #[test]
+    fn the_year_ahead_runs_to_the_end_of_this_month_next_year() {
+        let end = day(2027, 3, 31);
+        assert_eq!(year_ahead(day(2026, 3, 1)), end);
+        assert_eq!(year_ahead(day(2026, 3, 31)), end);
+        assert_eq!(year_ahead(day(2026, 12, 20)), day(2027, 12, 31));
+        assert_eq!(year_ahead(day(2028, 2, 29)), day(2029, 2, 28));
+    }
 
     fn asks(v: &[(i64, i64)]) -> Vec<(i64, Cents)> {
         v.iter()

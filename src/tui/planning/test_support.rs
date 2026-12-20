@@ -182,6 +182,7 @@ pub(super) fn view(pinned: Option<Cents>, pinned_at: Option<NaiveDate>) -> View 
         wiring: wiring(),
         transfers,
         spread_ask_total: Cents::ZERO,
+        goals_level: Some(Cents::ZERO),
         transfer_error: None,
         transfer_detail: Vec::new(),
         expense_constants: Vec::new(),

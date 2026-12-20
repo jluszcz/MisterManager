@@ -114,18 +114,33 @@ pub fn spread_goals(db: &Db, reading: Reading) -> Result<Vec<Goal>> {
 /// money in a container nothing had validated. [`spread_asks`] is the only
 /// constructor, and it reads [`Reading::Strict`].
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Asks(Vec<(Goal, Cents)>);
+pub struct Asks {
+    priced: Vec<(Goal, Cents)>,
+    level: Cents,
+}
 
 impl Asks {
     /// Each goal and what it asks of this paycheck, in the order the Savings
     /// screen lists them.
     pub fn priced(&self) -> &[(Goal, Cents)] {
-        &self.0
+        &self.priced
+    }
+
+    /// What these goals cost a paycheck at a level rate: each one's ask, with
+    /// no runway counted shorter than [`crate::calc::year_ahead`].
+    ///
+    /// Not [`Asks::total`], which is this paycheck's alone: a goal due before
+    /// the next one asks for its whole remainder there, and a figure that
+    /// gets multiplied out to a year cannot carry a cost that comes once. A
+    /// goal dated past the window has the runway already, and costs its
+    /// ordinary ask.
+    pub fn level(&self) -> Cents {
+        self.level
     }
 
     /// The sum [`unmet_asks`] measures the Goals line against.
     pub fn total(&self) -> Cents {
-        self.0.iter().map(|(_, ask)| *ask).sum()
+        self.priced.iter().map(|(_, ask)| *ask).sum()
     }
 
     /// The container this set spreads into, the answer [`spread_container`]
@@ -136,7 +151,7 @@ impl Asks {
     /// plans off it, and two reads of the same goals are two chances to send
     /// a payday somewhere the screen did not say it was going.
     pub fn container(&self, db: &Db) -> Result<Option<AccountId>> {
-        spread_container_of(db, self.0.iter().map(|(goal, _)| goal))
+        spread_container_of(db, self.priced.iter().map(|(goal, _)| goal))
     }
 }
 
@@ -153,12 +168,17 @@ impl Asks {
 /// a zero ask as "hand this one nothing".
 pub fn spread_asks(db: &Db, today: NaiveDate, paydays: Paydays) -> Result<Asks> {
     let unclaimed = unclaimed_with_balances(db, Reading::Strict)?;
+    let year_ahead = crate::calc::year_ahead(today);
+    let mut level = Cents::ZERO;
     let mut priced = Vec::new();
     for funding in shares_of(&unclaimed) {
+        let by = funding.goal.goal_date.map(|date| date.max(year_ahead));
+        level += crate::calc::per_paycheck(funding.current, funding.target, by, today, paydays)?
+            .unwrap_or(Cents::ZERO);
         let ask = crate::savings::paycheck_ask(funding, today, paydays)?;
         priced.push((funding.goal.clone(), ask.unwrap_or(Cents::ZERO)));
     }
-    Ok(Asks(priced))
+    Ok(Asks { priced, level })
 }
 
 /// What a plan with nothing in any line reports.
@@ -1262,6 +1282,44 @@ mod tests {
             },
         )
         .unwrap()
+    }
+
+    /// The undated goals and the claimed one cost nothing here.
+    #[test]
+    fn the_level_rate_spreads_no_goal_over_less_than_the_year_ahead() {
+        let (db, savings, _) = configured();
+        let add = |name: &str, dollars: i64, date: NaiveDate| {
+            goal::insert(
+                &db,
+                &NewGoal {
+                    name: name.to_string(),
+                    container_account_id: savings,
+                    base_cents: Cents::from_dollars(dollars),
+                    goal_date: Some(date),
+                    recurring_goal_id: None,
+                    interest_eligible: true,
+                    sort: 0,
+                    taxed: false,
+                    floating: false,
+                    note: None,
+                },
+            )
+            .unwrap()
+        };
+        let today = day(2026, 8, 22);
+        add("Couch", 5_200, day(2026, 8, 25));
+        add("Trip", 2_600, day(2027, 8, 31));
+        add("Roof", 9_000, day(2028, 8, 22));
+        let claimed = add("Standing Bills", 4_000, day(2026, 12, 1));
+        setting::set(&db, key_of(Line::Bills), claimed).unwrap();
+
+        let asks = spread_asks(&db, today, Paydays::Cadence(26)).unwrap();
+
+        // 374 days is 27 paychecks, which is the couch's runway rather than
+        // the three days it has: 5,200 / 27 and 2,600 / 27. The roof is past
+        // the window and keeps its own 53: 9,000 / 53. Each up to a dollar.
+        assert_eq!(asks.level(), Cents::from_dollars(193 + 97 + 170));
+        assert!(asks.total() > Cents::from_dollars(5_200));
     }
 
     fn lines() -> Lines {
