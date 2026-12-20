@@ -1037,13 +1037,18 @@ impl App {
             Some(Modal::Holding(_)) => self.form_key(key, App::commit_holding_form),
             Some(Modal::Retirement(_)) => self.form_key(key, App::commit_retirement_form),
             Some(Modal::ChartWindow(_)) => self.form_key(key, App::commit_chart_window),
-            // Three modes over one modal, so the dispatch is one arm with two
-            // guards rather than three variants: `Esc` then peels one layer at
+            // Four modes over one modal, so the dispatch is one arm with three
+            // guards rather than four variants: `Esc` then peels one layer at
             // a time with no flag on `App` saying what to return to.
             Some(Modal::History(ref history))
                 if matches!(history.mode(), HistoryMode::Editing(_)) =>
             {
                 self.history_edit_key(key)
+            }
+            Some(Modal::History(ref history))
+                if matches!(history.mode(), HistoryMode::EditingGoal { .. }) =>
+            {
+                self.history_goal_key(key)
             }
             Some(Modal::History(ref history))
                 if matches!(history.mode(), HistoryMode::Confirming { .. }) =>
@@ -2047,9 +2052,7 @@ mod tests {
         // dated and follows it.
         press(&mut app, KeyCode::Down);
         press(&mut app, KeyCode::Char('e'));
-        let Some(Modal::Goal(form)) = &app.modal else {
-            panic!("e opened nothing: {}", app.status);
-        };
+        let form = open_goal_form(&app);
         let drawn = form.display(GoalField::Name).plain_text();
         assert_ne!(drawn, "Vacation 2027");
         assert_eq!(drawn.chars().count(), "Vacation 2027".chars().count());
@@ -3279,7 +3282,7 @@ mod tests {
                 &["Ctrl+A/E/B/F/W/U/K/D", "Enter", "Esc", "Backspace", "F1"],
             ),
             (Topic::Confirm, &["y", "any", "?"]),
-            (Topic::History, &["e", "d", "Esc"]),
+            (Topic::History, &["⇧↑↓", "e", "d", "Esc"]),
             (
                 Topic::Form,
                 &[

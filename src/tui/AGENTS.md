@@ -30,7 +30,7 @@ item and named here, never restated.
 | `[` / `]` | step a month: the filter a screen narrows by, or the date a field holds |
 | `←` / `→` | move the caret in a text field, step a date a day, or cycle the focused selector; on a screen, the Overview's scrub, the Planning Split block's profile and Retirement's withdrawal rate |
 | `Shift`+`←` / `→` | the same nudge, a week at a time on a date; one choice on a selector |
-| `Shift`+`↑` / `↓` | move the selected row one place in an order kept by hand |
+| `Shift`+`↑` / `↓` | move the selected row one place in an order kept by hand; in the goal panel, which has no such order, move between its halves |
 | `Ctrl`+a letter | edit the text under the caret, in every box in the app |
 | `Esc` | back out of the innermost thing: a form, a search box, a filter, the scrub, the panel |
 | `Tab` / `BackTab` | cycle the screen's filter, or move between fields in a form |
@@ -69,9 +69,15 @@ the word it also is ("opening on the same date a does"). Nothing can enforce thi
 
 **`Enter` opens the long form, and is deliberately unbound inside it.** On Planning it opens the full
 account of an unresolved plan (a screen key, because making that row selectable would park the
-cursor where `e` does nothing); on Savings, the selected goal's allocation history. Inside the
-history `Enter` stays unbound, because it would commit the editor a keystroke away — one key that
-opens in one mode and commits in the next is exactly the reflex-breaking case.
+cursor where `e` does nothing); on Savings, the selected goal's panel. While the
+panel is being read `Enter` stays unbound, because it would commit the editor a keystroke away — one
+key that opens in one mode and commits in the next is exactly the reflex-breaking case.
+
+**Savings' `e` and `Enter` open one panel** (`history::History`), `e` already editing the goal's
+fields and `Enter` on the newest allocation. Inside it `e` and `d` act on the highlighted half alone,
+and leaving an editor goes back to where it was opened (`history::Origin`), so a quick `e` from
+Savings costs no extra `Esc`. The panel re-reads its goal by id (`Savings::goal`), never off the
+visible rows: the fields it edits are the ones the screen filters by.
 
 ## What the footers and the panel share
 
@@ -247,7 +253,8 @@ or a result would expire on the frame it appeared in.
   `TransferForm::title` says which of the two is open.
 - **Every form draws through `widget::render_fields`, and every form over a field enum through
   `widget::field_stack`.** The Accounts form (its tinted `Color` field), `ValueForm` and `t`'s
-  confirmation are the three outside the second.
+  confirmation are outside the second, and the goal
+  form outside both: it is drawn in two columns, inside the goal panel and alone for `n`.
 - **Every confirmation is `Modal::Confirm`, and every single-field edit is `Modal::Value`**; the
   variant (`action`, `ValueTarget`) carries what differs. Variants rather than closures so the write
   stays an exhaustive match. A confirm's write runs while it is still up, so a refusal leaves the
@@ -464,8 +471,8 @@ or a result would expire on the frame it appeared in.
   the derived figure. The label stays `Target` because for most goals it is one. The rate is read
   when the form opens (the note draws per keystroke), and a taxed goal with no rate is refused at
   commit.
-- **`Floating` takes Target and Taxed off the form rather than blanking them**: their values are
-  suspended and written back, so turning it off restores the goal. An unparseable base falls back
+- **`Floating` takes Target and Taxed off the form**, leaving their places empty so nothing shifts:
+  their values are suspended and written back, so turning it off restores the goal. An unparseable base falls back
   to the one the form opened on. The Savings row states `100%` rather than dividing `0 / 0`.
 - **`$/Pay` and the Recurring Goals totals take the pay cadence as an argument per reload**, never a
   field (see the root file).
@@ -485,7 +492,7 @@ or a result would expire on the frame it appeared in.
 
 ### Allocation history and the worksheet
 
-- **The history modal edits every row it lists, including those no person typed**, and carries its
+- **The goal panel edits every allocation it lists, including those no person typed**, and carries its
   modes inside one type so `Esc` peels one layer at a time. Two consequences nothing shows:
   allocations carry no `edited` flag, so `U` deletes a corrected row with its batch; and correcting
   an `Interest` row moves the weights the next `manual` prefill opens with. **It offers no way to

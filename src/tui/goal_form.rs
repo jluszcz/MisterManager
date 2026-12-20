@@ -6,16 +6,17 @@
 //! render functions at the bottom drawing only.
 
 use super::form::{
-    DateField, Field, Focused, FormFields, Precision, ShareField, Step, next_in,
+    Caret, DateField, Field, Focused, FormFields, Precision, ShareField, Step, next_in,
     parse_whole_amount, step_index, tax_note,
 };
 use super::search::Matcher;
-use super::widget::{field_stack, render_fields};
-use super::{Account, Label};
+use super::widget::{centered, field_line_noted, field_stack, render_fields, value_spans};
+use super::{Account, Label, label_line};
 use crate::db::goal::{Allocation, AllocationEdit, GoalEdit};
 use crate::db::{AccountId, AllocationId, GoalId};
 use crate::money::Cents;
 use crate::rate::BasisPoints;
+use crate::savings::Row;
 use anyhow::{Context, Result, ensure};
 use chrono::{Datelike, Months, NaiveDate};
 
@@ -363,6 +364,22 @@ impl GoalForm {
         }
     }
 
+    /// The form over a goal as the Savings screen holds it.
+    pub fn of(row: &Row, rate: Option<BasisPoints>, today: NaiveDate) -> GoalForm {
+        GoalForm::new(
+            row.goal_id,
+            &row.name,
+            row.base,
+            row.goal_date,
+            row.interest_eligible,
+            row.taxed,
+            row.floating,
+            row.note.as_deref(),
+            rate,
+            today,
+        )
+    }
+
     // Every parameter is a distinct field of an existing goal, prefilling a
     // form that opens on one -- there is no group of them a caller would
     // otherwise pass as a struct.
@@ -411,7 +428,9 @@ impl GoalForm {
 
     pub fn title(&self) -> Label {
         match &self.subject {
-            Subject::Existing(_) => Label::from("Edit goal — Tab field · Enter save · Esc cancel"),
+            Subject::Existing(_) => {
+                Label::from("Edit goal — Tab field · ⇧↓ allocations · Enter save · Esc cancel")
+            }
             Subject::New { container } => Label::plain("New goal in ")
                 .account(container.clone())
                 .text(" — Tab field · Enter save · Esc cancel"),
@@ -433,7 +452,7 @@ impl GoalForm {
     }
 
     /// The fields this form offers, which is what Tab walks and what
-    /// `render_goal` draws.
+    /// `render_goal_fields` draws.
     ///
     /// A floating goal is funded to whatever it holds, so the Target and the
     /// Taxed flag describe nothing: both come off the form rather than
@@ -458,6 +477,18 @@ impl GoalForm {
     /// this cannot tell the caller which of the two it hit.
     pub fn tax_note(&self) -> String {
         tax_note(self.taxed, self.target.value(), self.rate)
+    }
+
+    /// Whether the two forms hold the same thing, field for field. Compared as
+    /// typed rather than as committed: an imported base carrying cents does
+    /// not commit, and a form nobody has touched is unchanged all the same.
+    pub(super) fn matches(&self, other: &GoalForm) -> bool {
+        self.name.value() == other.name.value()
+            && self.target.value() == other.target.value()
+            && self.date.text().value() == other.date.text().value()
+            && self.note.value() == other.note.value()
+            && (self.taxed, self.floating, self.eligible)
+                == (other.taxed, other.floating, other.eligible)
     }
 
     pub fn commit(&self) -> Result<GoalEdit> {
@@ -968,7 +999,9 @@ impl FormFields for GoalTransferForm {
 }
 
 use ratatui::Frame;
-use ratatui::text::Line as TextLine;
+use ratatui::layout::{Constraint, Layout, Margin, Rect};
+use ratatui::text::{Line as TextLine, Span};
+use ratatui::widgets::{Block, Clear, Paragraph};
 
 /// Draws the allocate-against-a-goal modal: `a`'s form.
 ///
@@ -988,22 +1021,83 @@ pub fn render_allocation(frame: &mut Frame, form: &mut AllocationForm) {
     render_fields(frame, form.title(), lines);
 }
 
-/// Draws the goal modal: `e`'s form, and `n`'s.
+/// How wide the goal panel is drawn, and `n`'s form with it: the same fields
+/// in the same places, whether or not the goal exists yet.
+pub(super) const PANEL_WIDTH: u16 = 76;
+
+/// How many lines [`render_goal_fields`] takes.
+pub(super) const GOAL_FIELD_LINES: u16 = 4;
+
+/// The right-hand column of [`render_goal_fields`]: `Interest  yes`, the
+/// column the caret sits in past it, and two holding it off the left one.
+const FLAGS_WIDTH: u16 = 16;
+
+/// Draws the new-goal modal: `n`'s form.
 pub fn render_goal(frame: &mut Frame, form: &mut GoalForm) {
-    let note = form.tax_note();
+    let area = centered(frame.area(), PANEL_WIDTH, GOAL_FIELD_LINES + 2);
+    frame.render_widget(Clear, area);
+    frame.render_widget(Block::bordered().title(label_line(&form.title())), area);
     let caret = form.caret();
-    let lines = field_stack(
-        form.fields(),
-        form.focus,
-        caret,
-        GoalField::label,
-        |f| form.display(f),
+    render_goal_fields(frame, area.inner(Margin::new(1, 1)), form, Some(caret));
+}
+
+/// A goal's fields in two columns: what is typed on the left, the three flags
+/// on the right, and the note under both, since it is the longest.
+///
+/// A field the form does not offer ([`GoalForm::fields`]) leaves its place
+/// blank, so turning `Floating` on moves nothing under the hand. No `caret`
+/// is the goal being read rather than edited.
+pub(super) fn render_goal_fields(
+    frame: &mut Frame,
+    area: Rect,
+    form: &GoalForm,
+    caret: Option<Caret>,
+) {
+    let line = |field: GoalField| {
+        if !form.fields().contains(&field) {
+            return TextLine::default();
+        }
         // The Target field holds the base rather than what the goal is funded
         // to, so the note says what it comes to beside the figure it is
         // derived from rather than beside itself.
-        &[(GoalField::Target, note.as_str())],
+        let note = match field {
+            GoalField::Target => form.tax_note(),
+            _ => String::new(),
+        };
+        let caret = caret.clone().filter(|_| form.focus == field);
+        field_line_noted(field.label(), form.display(field), caret, &note)
+    };
+    let flag = |field: GoalField| {
+        if !form.fields().contains(&field) {
+            return TextLine::default();
+        }
+        let caret = caret.clone().filter(|_| form.focus == field);
+        let mut spans = vec![Span::raw(format!("{:>10}  ", field.label()))];
+        spans.extend(value_spans(&form.display(field), caret));
+        TextLine::from(spans)
+    };
+
+    let [columns, note] =
+        Layout::vertical([Constraint::Length(3), Constraint::Length(1)]).areas(area);
+    let [typed, flags] =
+        Layout::horizontal([Constraint::Min(1), Constraint::Length(FLAGS_WIDTH)]).areas(columns);
+    frame.render_widget(
+        Paragraph::new(vec![
+            line(GoalField::Name),
+            line(GoalField::Target),
+            line(GoalField::Date),
+        ]),
+        typed,
     );
-    render_fields(frame, form.title(), lines);
+    frame.render_widget(
+        Paragraph::new(vec![
+            flag(GoalField::Floating),
+            flag(GoalField::Taxed),
+            flag(GoalField::Interest),
+        ]),
+        flags,
+    );
+    frame.render_widget(Paragraph::new(line(GoalField::Note)), note);
 }
 
 /// Draws the move-value-to-another-goal modal: `t`'s form.
@@ -1824,7 +1918,7 @@ mod tests {
         assert_eq!(form.commit().unwrap().note, None);
     }
 
-    /// The limit is what fits the history modal's one line, so the commit is
+    /// The limit is what fits the form's one line, so the commit is
     /// where an over-long note has to be caught: the field accepts the
     /// keystrokes, and Enter says what is wrong and by how much.
     #[test]
@@ -1859,10 +1953,7 @@ mod tests {
 
     /// What bounds [`NOTE_LIMIT`]: the field has no horizontal scrolling, so a
     /// note the form cannot draw is one being typed blind, with the caret off
-    /// the right edge of a field the commit then accepts. The form is the
-    /// narrower of the two readers -- `FORM_WIDTH` less its border and the
-    /// label gutter every field line is padded to -- so a note that fits here
-    /// fits the history modal as well.
+    /// the right edge of a field the commit then accepts.
     #[test]
     fn a_note_at_the_limit_is_drawn_whole_on_the_form() {
         let mut form = GoalForm::new(

@@ -69,7 +69,7 @@ Nothing is written: quitting forgets every target.
 ### `4` Savings
 
 Every open goal with the container it belongs to. `Tab` filters by container, `[` and `]` by goal
-date, `a` allocates against the selected goal, `e` edits it, `t` moves part of its value to another
+date, `a` allocates against the selected goal, `e` edits it in its panel (below), `t` moves part of its value to another
 goal in the same container — typing on its `To` field narrows the goals offered, and an
 optional note is recorded on both goals' histories; turning on `Lower target` says the money was
 spent towards the goal, so its target falls with its balance (a taxed goal's by the pre-tax part),
@@ -85,8 +85,10 @@ An allocation's amount takes `/N` for a fraction of the container's unallocated 
 half of it, `/12` a twelfth — and the form names the remainder it would divide before committing.
 `t`'s amount takes it too, as a fraction of the goal's balance: `/3` moves a third of it.
 
-`Enter` opens the selected goal's allocation history: every row its balance is the sum of, footed by
-what they come to, so an audit visibly adds up. A figure entered wrongly four batches ago is
+`Enter` opens the selected goal's panel: its fields, every allocation its balance is the sum of, and
+a line saying what they come to against the target, so an audit visibly adds up.
+`Shift`+`↑`/`↓` moves between the fields and the allocations, and `e` edits whichever is highlighted; `e` on Savings opens the same
+panel already editing the fields, and saving returns to the list. A figure entered wrongly four batches ago is
 rewritten in place rather than offset by a second row, and any row is editable whether a payday, an
 interest posting or the import wrote it. What a row cannot change is the goal it belongs to: moving
 one across containers would move a goal's value with no cash moved between the accounts. A

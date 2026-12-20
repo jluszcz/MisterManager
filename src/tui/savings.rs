@@ -241,6 +241,13 @@ impl Savings {
         self.search().is_empty() && self.selected().is_some_and(|row| row.goal_date.is_none())
     }
 
+    /// A goal by id, whether or not the filters leave it on screen: the goal
+    /// panel edits the very fields they narrow by, so its own goal can leave
+    /// the visible rows while it is open.
+    pub fn goal(&self, id: GoalId) -> Option<&Row> {
+        self.all.iter().find(|row| row.goal_id == id)
+    }
+
     /// Put the cursor on a goal by id, leaving it where it is if the goal is
     /// not among the visible rows.
     ///

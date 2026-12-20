@@ -13,6 +13,7 @@ use crate::money::Cents;
 use crate::reading::Reading;
 use crate::tui::cursor;
 use crate::tui::goal_form::{AllocationForm, CloseForm, GoalForm, GoalTarget, GoalTransferForm};
+use crate::tui::history::Mode;
 use crate::tui::modal::Modal;
 use crate::tui::search::{self, Search};
 use anyhow::Result;
@@ -143,31 +144,17 @@ impl App {
         Ok(())
     }
 
-    fn open_goal_edit(&mut self) -> Result<()> {
-        let Some(row) = self.savings.selected() else {
-            return self.nothing_selected();
-        };
-        self.modal = Some(Modal::Goal(GoalForm::new(
-            row.goal_id,
-            &row.name,
-            row.base,
-            row.goal_date,
-            row.interest_eligible,
-            row.taxed,
-            row.floating,
-            row.note.as_deref(),
-            setting::get(&self.db, key::TAX_RATE)?,
-            self.today,
-        )));
-        Ok(())
-    }
-
     /// `e` and `n` share a form, so they share a commit: an id means the goal
     /// exists and is being edited, and none means it is being created in the
     /// container the screen defaults to.
     pub(super) fn commit_goal(&mut self) -> Result<()> {
-        let Some(Modal::Goal(form)) = &self.modal else {
-            return Ok(());
+        let form = match &self.modal {
+            Some(Modal::Goal(form)) => form,
+            Some(Modal::History(history)) => match history.mode() {
+                Mode::EditingGoal { form, .. } => form,
+                _ => return Ok(()),
+            },
+            _ => return Ok(()),
         };
         let target = form.target();
         let edit = form.commit()?;
@@ -196,8 +183,9 @@ impl App {
                 self.status = format!("created {}", crate::demo::text(&edit.name));
             }
         }
-        self.close_modal();
-        self.reload()
+        self.leave_goal_form();
+        self.reload()?;
+        self.reload_history()
     }
 
     /// Move the selected undated goal one place in its container's manual
@@ -1418,15 +1406,6 @@ mod tests {
         assert_eq!(app.savings.rows().len(), 2);
     }
 
-    /// The goal form the app has open, for a test that has to walk its
-    /// fields through the app's own keys.
-    fn app_goal_form(app: &App) -> &goal_form::GoalForm {
-        match &app.modal {
-            Some(Modal::Goal(form)) => form,
-            _ => panic!("no goal form is open"),
-        }
-    }
-
     /// `n` is a free-form goal: a name, a target and a date, in the container
     /// the `Tab` filter names. Creating goals *from* recurring goal entries is
     /// `s` on screen 6, over on the table those entries live in.
@@ -1490,7 +1469,7 @@ mod tests {
         press(&mut app, KeyCode::Char('n'));
         type_str(&mut app, "Brokerage");
         walk_until!(
-            app_goal_form(&app).focus == goal_form::GoalField::Floating,
+            open_goal_form(&app).focus == goal_form::GoalField::Floating,
             press(&mut app, KeyCode::Tab)
         );
         press(&mut app, KeyCode::Right);
@@ -1517,12 +1496,12 @@ mod tests {
         press(&mut app, KeyCode::Char('n'));
         type_str(&mut app, "Bike");
         walk_until!(
-            app_goal_form(&app).focus == goal_form::GoalField::Target,
+            open_goal_form(&app).focus == goal_form::GoalField::Target,
             press(&mut app, KeyCode::Tab)
         );
         type_str(&mut app, "800");
         walk_until!(
-            app_goal_form(&app).focus == goal_form::GoalField::Note,
+            open_goal_form(&app).focus == goal_form::GoalField::Note,
             press(&mut app, KeyCode::Tab)
         );
         type_str(&mut app, "the blue one");

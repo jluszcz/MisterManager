@@ -54,8 +54,8 @@ pub struct Row {
     pub favorite: bool,
     /// Whatever the owner keeps about this goal. Carried for the reason the
     /// base and the flags above are -- `e` prefills the goal form from the
-    /// row -- and for one more: `Enter` opens the history modal, which draws
-    /// it above the rows.
+    /// row -- and for one more: `Enter` opens the goal's panel, which draws
+    /// it above the allocations.
     pub note: Option<String>,
 }
 
@@ -466,7 +466,7 @@ mod tests {
 
     /// Carried rather than re-queried, the way the base and the three flags
     /// are: `e` prefills the goal form from the row, and `Enter` hands the
-    /// note to the history modal it opens.
+    /// note to the goal panel it opens.
     #[test]
     fn a_goals_note_is_carried_onto_its_row() {
         let rows = rows(

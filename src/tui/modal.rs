@@ -129,6 +129,7 @@ impl Modal {
             // a list and a question, neither of which has a field.
             Modal::History(history) => match history.mode_mut() {
                 HistoryMode::Editing(form) => Some(form),
+                HistoryMode::EditingGoal { form, .. } => Some(form),
                 HistoryMode::List | HistoryMode::Confirming { .. } => None,
             },
             Modal::Holding(form) => Some(form),
@@ -172,7 +173,14 @@ impl Modal {
             // Under match guards, the construction `Modal::Worksheet` above
             // already uses for its search box: the footer follows the mode
             // without any screen asking it to.
-            Modal::History(h) if matches!(h.mode(), HistoryMode::Editing(_)) => Topic::Form,
+            Modal::History(h)
+                if matches!(
+                    h.mode(),
+                    HistoryMode::Editing(_) | HistoryMode::EditingGoal { .. }
+                ) =>
+            {
+                Topic::Form
+            }
             Modal::History(h) if matches!(h.mode(), HistoryMode::Confirming { .. }) => {
                 Topic::Confirm
             }
@@ -446,7 +454,8 @@ pub(super) fn render(frame: &mut Frame, modal: &mut Option<Modal>, popup: &Autoc
         Some(Modal::History(h)) => {
             viewport = Some(history::render(frame, h));
             match h.mode_mut() {
-                HistoryMode::List => {}
+                // The goal's fields are edited where the panel draws them.
+                HistoryMode::List | HistoryMode::EditingGoal { .. } => {}
                 HistoryMode::Editing(form) => goal_form::render_allocation(frame, form),
                 HistoryMode::Confirming { action, label } => {
                     widget::render_fields(

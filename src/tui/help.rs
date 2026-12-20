@@ -318,7 +318,7 @@ const SAVINGS: [Entry; 17] = [
     Entry {
         key: "e",
         label: Label::Shared("goal"),
-        detail: "Edit the selected goal's name, target and date.",
+        detail: "Edit the selected goal: its name, target, date, flags and note, above the allocations it already has. Saving returns here.",
     },
     Entry {
         key: "c",
@@ -338,7 +338,7 @@ const SAVINGS: [Entry; 17] = [
     Entry {
         key: "Enter",
         label: Label::Shared("goal"),
-        detail: "Open the selected goal's allocation rows -- the long form of the balance cell the row already carries. Correcting one and deleting one are that modal's own keys.",
+        detail: "Open the selected goal in full: its fields, every allocation it holds, and how far along it is. Editing it, and correcting or deleting an allocation, are that panel's own keys.",
     },
     Entry {
         key: "⇧↑↓",
@@ -857,21 +857,26 @@ const CONFIRM: [Entry; 3] = [
     },
 ];
 
-const HISTORY: [Entry; 3] = [
+const HISTORY: [Entry; 4] = [
+    Entry {
+        key: "⇧↑↓",
+        label: Label::Hidden,
+        detail: "Up to the goal's fields, down to its allocations. Down works while the fields are being edited too, unless something typed is unsaved.",
+    },
     Entry {
         key: "e",
         label: Label::Shared("edit"),
-        detail: "Correct the allocation under the cursor: its date, its amount, or the note beside it. Not the goal it belongs to -- a row misdirected at the wrong goal is deleted here and re-entered with 'a' on the goal it belonged to.",
+        detail: "Edit the highlighted half. The goal: its name, target, date, flags and note, in place. An allocation: its date, its amount, or the note beside it. Not the goal it belongs to -- a row misdirected at the wrong goal is deleted here and re-entered with 'a' on the goal it belonged to.",
     },
     Entry {
         key: "d",
         label: Label::Shared("delete"),
-        detail: "Delete the allocation under the cursor, after a confirmation. The goal's balance moves with it, and so does everything measured against it.",
+        detail: "Delete the allocation under the cursor, after a confirmation. It does nothing on the goal, which 'c' on Savings ends. The goal's balance moves with it, and so does everything measured against it.",
     },
     Entry {
         key: "Esc",
         label: Label::Hidden,
-        detail: "Close the history. Enter is deliberately unbound here: it commits the editor a keystroke away, and one key that opens an editor in one mode and commits it in the next is the reflex there is no getting back.",
+        detail: "Close the panel. Enter is deliberately unbound here: it commits the editor a keystroke away, and one key that opens an editor in one mode and commits it in the next is the reflex there is no getting back.",
     },
 ];
 
@@ -1083,7 +1088,7 @@ impl Topic {
             Topic::Worksheet => "Worksheet",
             Topic::Picker => "Recurring goal picker",
             Topic::Confirm => "Confirm",
-            Topic::History => "Allocation history",
+            Topic::History => "Goal",
             Topic::Form => "Form",
             Topic::SuggestForm => "Form with suggestions",
             Topic::PlanTransfers => "Confirm transfers",

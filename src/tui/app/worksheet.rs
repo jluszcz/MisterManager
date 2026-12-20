@@ -667,17 +667,16 @@ mod tests {
 
         press(&mut app, KeyCode::Char('4'));
         press(&mut app, KeyCode::Char('e'));
-        let Some(Modal::Goal(form)) = &app.modal else {
-            panic!("e opens the goal form");
-        };
         assert_eq!(
-            form.display(goal_form::GoalField::Name).plain_text(),
+            open_goal_form(&app)
+                .display(goal_form::GoalField::Name)
+                .plain_text(),
             "Home Down Payment"
         );
         // Walked to rather than counted to: the form grows fields, and a
         // count would send the `Right` below into whichever one it grew.
         walk_until!(
-            matches!(&app.modal, Some(Modal::Goal(form)) if form.focus == goal_form::GoalField::Interest),
+            open_goal_form(&app).focus == goal_form::GoalField::Interest,
             press(&mut app, KeyCode::Tab)
         );
         press(&mut app, KeyCode::Right);
