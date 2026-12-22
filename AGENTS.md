@@ -167,9 +167,9 @@ came off another row, so a dangling one is a corrupt database. `goal::get` is th
 says why at its definition. A new one follows `account::get`.
 
 **One database, one `Db`, across processes.** `db::open` takes an exclusive lock beside the file, so
-a second `mm` against the same path is refused before SQLite migrates anything; `db::open` says why
-it is a separate file. `mm backup` never opens a `Db`, and copies through SQLite, which is safe
-beside a live session.
+a second `mm` against the same path is refused before SQLite migrates anything; `sqlite::Exclusive`
+in `jluszcz_finance_utils` says why it is a separate file. `mm backup` never opens a
+`Db`, and copies through SQLite, which is safe beside a live session.
 
 **`Db::transaction` is not reentrant** — it issues a bare `BEGIN`, so anything reachable from inside
 another `transaction` must not call it. `db::clear_imported_data`, `txn::write_transfer` and

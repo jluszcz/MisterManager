@@ -1,6 +1,7 @@
 *.db
 *.db-shm
 *.db-wal
+*.db.lock
 *.tfstate*
 .envrc
 .superpowers/
