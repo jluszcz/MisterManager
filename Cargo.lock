@@ -2065,7 +2065,7 @@ dependencies = [
 [[package]]
 name = "jluszcz_rust_utils"
 version = "0.1.0"
-source = "git+https://github.com/jluszcz/rust-utils#f3ccbc0014f7465ba83cc0e8468b4b18322e0ed6"
+source = "git+https://github.com/jluszcz/rust-utils#36bcc28576fea853254a8c3fd2b5beb320cc6ba9"
 dependencies = [
  "anyhow",
  "backon",
