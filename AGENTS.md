@@ -483,21 +483,20 @@ the code. The same rule governs each module `AGENTS.md` against the code beneath
 
 ## Backup
 
-The shared invariants are in `finance-utils`' AGENTS.md. Read `mistermanager.tf` before changing the
-bucket, what it keeps, or what the backup identity may do, since none of that is reachable from
-Rust. What is MisterManager's own:
+The shared invariants are in `finance-utils`' AGENTS.md. The bucket, what it keeps, and what the
+backup identity may do are in that repository's `terraform/backup` module, pinned by tag; none of
+that is reachable from Rust. What is MisterManager's own:
 
 - **The backup identity may only `PutObject`, and only with `If-None-Match: *`.** The key is
   long-lived and unattended, so the policy is what bounds it: it can add a backup but never replace,
   read, delete or list one. The bucket keeps no versions, so an overwrite would destroy a backup as
   surely as a delete. Restores are done by the owner under their own identity.
-- **The bucket name is composed rather than configured**, from the account id and region in
-  `mistermanager.tf`. A chosen name would say where the owner's finances are backed up; a derived
-  one is safe to commit. Owning the bucket is what makes the whole-bucket lifecycle resource
-  declarable at all.
-- **The lifecycle moves an object to Standard-IA at 30 days**, IA's own minimum billable duration,
-  and nothing reads a backup on a schedule, so IA's retrieval charge is a cost of restoring rather
-  than of keeping.
+- **The bucket name is composed rather than configured**, from the account id and region. A chosen
+  name would say where the owner's finances are backed up; a derived one is safe to commit. Owning
+  the bucket is what makes the whole-bucket lifecycle resource declarable at all.
+- **The lifecycle moves an object to Standard-IA at 30 days** (`transition_to_ia_days`), IA's own
+  minimum billable duration, and nothing reads a backup on a schedule, so IA's retrieval charge is a
+  cost of restoring rather than of keeping.
 - **`--db` opts out of the schedule.** The state file records *when* an upload happened, not *what*
   was uploaded, so a scratch database on the schedule would take the real one's turn. An explicit
   `mm backup` never opens the database first, so a mistyped `--db` is an error rather than a freshly
