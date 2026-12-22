@@ -1706,8 +1706,8 @@ mod tests {
             .collect()
     }
 
-    /// The same box the ledgers and Savings open, on the screen that had only
-    /// a month filter until now.
+    /// The same box the ledgers and Savings open, beside this screen's month
+    /// filter.
     #[test]
     fn slash_on_the_goals_screen_narrows_the_entries_as_they_are_typed() {
         let mut app = app_with_recurring_goals();

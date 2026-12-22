@@ -762,8 +762,8 @@ mod tests {
     }
 
     /// The transfers never total more than the excess, so the heading has
-    /// nothing left to report and carries nothing in either column -- the
-    /// shortfall it used to hold now sits on the line that took it.
+    /// nothing left to report and carries nothing in either column -- a
+    /// shortfall sits on the line that took it.
     #[test]
     fn the_transfers_heading_is_a_heading_and_nothing_else() {
         let planning = screen();

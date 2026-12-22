@@ -2118,10 +2118,10 @@ mod tests {
         assert_eq!(funds.rows().len(), 1, "{:?}", funds.rows());
     }
 
-    /// The list answers "what do I hold and how is it taxed", and the two
-    /// columns it used to spend on the mix bar and the filing date answered
-    /// neither: the bar restated the `Stock%` beside it, and the date is on
-    /// the report for the one reader who wants it.
+    /// The list answers "what do I hold and how is it taxed". A column for
+    /// the mix bar or the filing date would answer neither: the bar restates
+    /// the `Stock%` beside it, and the date is on the report for the one
+    /// reader who wants it.
     #[test]
     fn the_list_names_each_holdings_tax_treatment_and_spends_no_column_on_a_bar() {
         let funds = funds_with_mixes();

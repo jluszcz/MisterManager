@@ -551,7 +551,7 @@ impl App {
         }
         // Every box narrows a list already in memory, so a keystroke is the
         // screen's own `refilter` and nothing else -- no re-query, and no
-        // handler of their own to hold the difference that used to be here.
+        // handler of its own.
         match self.screen {
             Screen::Cash | Screen::Credit if self.ledger().is_searching() => {
                 search::search_key(self.ledger_mut(), key);
@@ -2961,8 +2961,8 @@ mod tests {
         assert_eq!(form(&app).description(), "weekly grocery ");
     }
 
-    /// A `Ctrl` nobody has bound used to arrive as its bare letter, so
-    /// `Ctrl`+`C` typed a `c` into whatever field had the focus.
+    /// A `Ctrl` nobody has bound must not arrive as its bare letter, or
+    /// `Ctrl`+`C` would type a `c` into whatever field has the focus.
     #[test]
     fn a_ctrl_letter_with_no_binding_does_not_type_its_letter_into_a_form() {
         let mut app = app();

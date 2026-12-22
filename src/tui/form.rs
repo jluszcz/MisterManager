@@ -328,9 +328,7 @@ impl Caret {
     /// typed, so a caret sitting inside it would count the digits back out
     /// even though the count would land in bounds; a name it has replaced
     /// with a pseudonym is the same case, since a pseudonym is as long as the
-    /// name. A selector is not a buffer at all. All three draw at the end,
-    /// which is where every caret in the app was drawn before there was one
-    /// to place.
+    /// name. A selector is not a buffer at all. All three draw at the end.
     pub(super) fn offset(&self, drawn: &str) -> usize {
         match self {
             Caret::In { at, text } if text == drawn => *at,
@@ -1400,9 +1398,9 @@ mod tests {
 
     /// The Reconcile modal names its account twice -- once in the border and
     /// once in the field label two lines down -- and both have to be the same
-    /// color, or the modal would draw one account two ways. `render_value`
-    /// used to flatten this label back to a `String` with `plain_text()`
-    /// before drawing it, which is exactly how that happened.
+    /// color, or the modal would draw one account two ways, which is what
+    /// `render_value` flattening this label to a `String` with `plain_text()`
+    /// would do.
     #[test]
     fn the_value_forms_field_label_draws_its_account_in_the_accounts_color() {
         use jluszcz_finance_utils::tui::testing::draw_buffer;

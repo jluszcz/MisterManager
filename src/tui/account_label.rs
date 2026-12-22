@@ -248,9 +248,8 @@ mod tests {
             // name into `History` for that modal's `e` to build the same
             // form from -- one display, reached two ways, that stays
             // uncolored only because `AllocationForm` is outside this
-            // guarantee. The Unallocated footer used to read through here
-            // too and now draws its containers through
-            // `Savings::container_account`.
+            // guarantee. The Unallocated footer is not a caller: it draws
+            // its containers through `Savings::container_account`.
             ("tui/savings.rs", "map_or(\"?\", |a| a.name.as_str())"),
             // `Funds::account_name`, raw text rather than a draw either way it
             // is used: the `/` filter matches it directly, the same split

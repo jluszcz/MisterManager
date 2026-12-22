@@ -161,8 +161,8 @@ fn right_header(text: &str) -> Cell<'static> {
 /// copy that goes stale, since a variant added or renamed moves the other
 /// without touching it. What that costs is not an ellipsis: a right-hand
 /// truncation drops the end of a word that is still perfectly readable
-/// without it, so `Investment` reported itself as `Investme` and a reader
-/// had no mark saying it had been cut.
+/// without it, so `Investment` would read as `Investme` with no mark saying
+/// it had been cut.
 ///
 /// Shared rather than kept on the screen that first needed it, for
 /// [`right_header`]'s reason and one better: the Accounts and Funds screens
@@ -227,8 +227,8 @@ fn money_cell(sense: style::Sense, cents: Cents, text: String) -> Cell<'static> 
 /// table's `row_highlight_style` is patched over the row *after* the cells
 /// have drawn -- so `Style::patch` leaves each cell's foreground in place and
 /// `REVERSED` turns it into a background. A colored cell on the cursor row
-/// therefore used to render as a solid block the full width of its column,
-/// and two colored columns side by side read as one column of the wrong
+/// would therefore render as a solid block the full width of its column,
+/// and two colored columns side by side would read as one column of the wrong
 /// width. Styling the span instead leaves the padding to the row: nothing
 /// changes on an ordinary row, where padding has no glyphs to color, and on
 /// the cursor row the color covers exactly the characters it belongs to.

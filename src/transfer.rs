@@ -89,8 +89,8 @@ fn open_goals(db: &Db) -> Result<Vec<Goal>> {
 ///
 /// Not every unclaimed goal: a goal sitting at its target needs nothing, so
 /// it is offered nothing. That matters twice over, because the same set
-/// decides *where* the plug lands -- a met goal in a second container used to
-/// make the plug ambiguous over money it could never have received, which is
+/// decides *where* the plug lands -- a met goal in a second container would
+/// make the plug ambiguous over money it could never receive, which is
 /// exactly what a line switched to a withdrawal leaves behind.
 ///
 /// *How much* each one gets is not decided here: `savings::paycheck_ask` prices
@@ -662,8 +662,7 @@ fn unclaimed_by_container(db: &Db, goals: &[Goal]) -> Result<Vec<String>> {
 /// key is a supported withdrawal and a dangling one is a corrupt database --
 /// and the readers below disagree only about what to *do* with the second.
 /// [`resolve_goal`] refuses it or drops it according to a [`Reading`];
-/// [`wiring`] draws it, which is a third answer no `Option` could carry, and
-/// used to be a second resolution written out by hand beside this one.
+/// [`wiring`] draws it, which is a third answer no `Option` could carry.
 enum Resolved {
     /// The key is unset: the money leaves the tracked system.
     Unset,

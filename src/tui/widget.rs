@@ -142,8 +142,9 @@ pub(super) fn field_line_labeled(
 /// is the block a terminal's own cursor paints.
 ///
 /// A block *over* a character rather than a bar *between* two of them. A bar
-/// costs a column, so every value shifted right of the caret as the caret
-/// moved through it, and a field read as though it had a space typed into it.
+/// costs a column, so every value would shift right of the caret as the caret
+/// moved through it, and a field would read as though it had a space typed
+/// into it.
 pub(super) fn caret_style() -> Style {
     Style::default().add_modifier(Modifier::REVERSED)
 }
@@ -470,12 +471,11 @@ mod tests {
         assert_eq!(reversed(&line), " ");
     }
 
-    /// `field_line_labeled` replaced a `format!("{label:>12}  ")` with a
-    /// pad span measured off `Label::plain_text()`. For a label with no
-    /// account the two must draw the identical characters, whether the label
+    /// For a label with no account, `field_line_labeled` and `field_line`
+    /// must draw the identical characters, whether the label
     /// is short enough to need padding or long enough to overrun it --
     /// otherwise every other `ValueForm` (Planning's constants, Actual
-    /// Value, Birth Date) would have shifted along with the Reconcile fix.
+    /// Value, Birth Date) would sit out of line with the Reconcile form.
     #[test]
     fn a_labeled_field_with_no_account_reads_identically_to_field_line() {
         fn joined(line: &TextLine) -> String {

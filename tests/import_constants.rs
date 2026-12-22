@@ -98,10 +98,10 @@ fn the_constants_settings_are_the_sheets_own_cells() {
         import::cell::as_i64(&at(1, 6)),
         "Constants!G2"
     );
-    // `Constants!H2` is no longer a setting: the days between two paydays are
+    // `Constants!H2` is not a setting: the days between two paydays are
     // `calc::period_days` of the count in `G2`. Asserted against the cell all
     // the same, and this is the assertion that holds the derivation to the
-    // sheet it replaced -- a workbook whose two cells disagree fails here,
+    // sheet -- a workbook whose two cells disagree fails here,
     // rather than quietly counting every deadline's runway in a cadence the
     // owner never used.
     let periods = setting::get(&db, key::PAY_PERIODS_PER_YEAR)

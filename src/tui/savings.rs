@@ -99,10 +99,10 @@ impl Savings {
     /// A container as the `Unallocated` footer names it: colored, like every
     /// other account this screen draws.
     ///
-    /// The footer used to read through `account_name` below, on the grounds
-    /// that it was a status strip -- but it is the one line on the screen
-    /// that says which container a remainder belongs to, and the column that
-    /// says the same thing about a goal is colored two rows above it.
+    /// Not `account_name` below, which is bare text: the footer is the one
+    /// line on the screen that says which container a remainder belongs to,
+    /// and the column that says the same thing about a goal is colored two
+    /// rows above it.
     pub fn container_account(&self, id: AccountId) -> super::Account {
         super::Account::named(&self.accounts, id)
     }
@@ -1418,10 +1418,9 @@ mod tests {
         assert!(text.contains("Rainy Day 2,500"), "{text}");
     }
 
-    /// The marker the line used to end in is gone. It said "this container is
-    /// within a dollar", which is now what the figure itself says: a
-    /// reconciled container reads `0`, and anything else reads as the amount
-    /// it is out by.
+    /// A marker saying "this container is within a dollar" would repeat the
+    /// figure: a reconciled container reads `0`, and anything else reads as
+    /// the amount it is out by.
     #[test]
     fn the_unallocated_footer_carries_no_marker() {
         let text = drawn(&savings()).join("\n");

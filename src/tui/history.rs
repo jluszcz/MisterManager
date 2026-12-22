@@ -3,13 +3,12 @@
 //!
 //! Nothing else on the screens reads an allocation back individually; the
 //! report's Savings tab draws the same rows, read-only. They are
-//! written by `a` on Savings, by every worksheet commit and by the import, and
-//! before this the only way to reach one again was `U`, which deletes a whole
-//! batch and only ever the most recent. A figure typed wrongly into a payday
-//! four batches ago was fixed by posting an offsetting allocation beside it,
-//! which leaves two rows where the owner meant one and makes the container's
-//! history read as something that happened rather than as something that was
-//! corrected.
+//! written by `a` on Savings, by every worksheet commit and by the import. The
+//! only other way to reach one again is `U`, which deletes a whole batch and
+//! only ever the most recent. Without this panel, a figure typed wrongly into a
+//! payday four batches ago could only be offset by a second allocation, which
+//! leaves two rows where the owner meant one and makes the container's history
+//! read as something that happened rather than as something that was corrected.
 //!
 //! Named `History` and not `Allocations` because [`Modal::Allocation`] is
 //! already the form that writes one, and two variants a letter apart would be
