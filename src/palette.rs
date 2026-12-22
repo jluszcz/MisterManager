@@ -47,6 +47,13 @@ pub fn account(color: AccountColor) -> Rgb {
     }
 }
 
+/// [`account`] on the report's light ground: the same hue, dark enough to read
+/// as text there. The dark scheme and the screen draw the mid-tones as they
+/// are, the screen because it cannot know which ground it is drawn on.
+pub fn account_on_light(color: AccountColor) -> Rgb {
+    lerp(account(color), (0, 0, 0), 25, 100)
+}
+
 /// The Total line on each of the report's Retirement charts: no account color
 /// is black, so the sum cannot be mistaken for one of its parts. The report
 /// swaps it for its own ink under a dark scheme, where black on its dark
@@ -57,6 +64,11 @@ pub const TOTAL: Rgb = (0, 0, 0);
 
 /// A negative amount, in every medium that renders one.
 pub const NEGATIVE: Rgb = (178, 34, 34);
+
+/// [`NEGATIVE`] on the report's dark ground, where the brick red has too
+/// little contrast to read. The screen has no counterpart: it cannot know
+/// which ground it is drawn on.
+pub const NEGATIVE_ON_DARK: Rgb = (255, 130, 130);
 
 /// A figure the good news lands on: a Credit row paying the card down, in
 /// every medium that draws the Credit ledger, and -- on the screen alone --
@@ -153,8 +165,8 @@ const RAMP_MIDPOINT: i64 = 50;
 
 /// `step/span` of the way from `from` to `to`, per channel.
 ///
-/// `span` is [`RAMP_MIDPOINT`] at both call sites -- a private constant, not a
-/// setting -- so the divide cannot be by zero and needs no `div_ceil`.
+/// `span` is a constant at every call site, never a setting, so the divide
+/// cannot be by zero and needs no `div_ceil`.
 fn lerp(from: Rgb, to: Rgb, step: i64, span: i64) -> Rgb {
     let channel = |a: u8, b: u8| (a as i64 + (b as i64 - a as i64) * step / span) as u8;
     (
@@ -316,6 +328,30 @@ mod tests {
             let rgb = account(color);
             assert!(!seen.contains(&rgb), "{color:?} repeats a triple");
             seen.push(rgb);
+        }
+    }
+
+    /// 4.5:1 is WCAG's floor for body text, and white is the shared shell's
+    /// light `--bg`.
+    #[test]
+    fn an_account_name_is_readable_on_the_reports_light_ground() {
+        let luminance = |(r, g, b): Rgb| {
+            let channel = |v: u8| {
+                let v = f64::from(v) / 255.0;
+                match v <= 0.03928 {
+                    true => v / 12.92,
+                    false => ((v + 0.055) / 1.055).powf(2.4),
+                }
+            };
+            0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b)
+        };
+        let contrast = |a: Rgb, b: Rgb| {
+            let (a, b) = (luminance(a), luminance(b));
+            (a.max(b) + 0.05) / (a.min(b) + 0.05)
+        };
+        for color in AccountColor::ALL {
+            let light = contrast(account_on_light(color), (255, 255, 255));
+            assert!(light >= 4.5, "{color:?} is {light:.2}:1 on light");
         }
     }
 

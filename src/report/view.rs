@@ -64,10 +64,13 @@ pub enum Block {
         rows: Vec<Row>,
     },
     /// A ledger's month filter and the months under it. `opens` is the key of
-    /// the month shown first, `None` meaning All months.
+    /// the month shown first, `None` meaning All months. `accounts` is what
+    /// the account filter offers, as indices into [`Page::accounts`]; empty
+    /// draws no filter.
     Ledger {
         head: Vec<String>,
         months: Vec<Month>,
+        accounts: Vec<usize>,
         opens: Option<String>,
         empty: Option<String>,
     },
@@ -78,11 +81,10 @@ pub enum Block {
         options: Vec<(String, Block)>,
         opens: usize,
     },
-    /// Segments are `(width %, palette::CLASSES index)`; the legend pairs a
-    /// label with the same index.
+    /// Segments are `(width %, palette::CLASSES index)`; the summary rows
+    /// above the bar wear the same index as a `c{n}` class.
     Bar {
         segments: Vec<(String, usize)>,
-        legend: Vec<(String, usize)>,
     },
     /// `svg` is the whole `<svg>` element, built in Rust, its lines colored
     /// by class. A legend
@@ -201,13 +203,19 @@ pub fn whole(cents: Cents) -> Cell {
 /// The custom properties and classes the script's output is colored with.
 ///
 /// `--total` is black on a light ground and has to turn over on a dark one;
-/// `--fg` is the shared shell's text color, so Total follows it.
+/// `--fg` is the shared shell's text color, so Total follows it. `--neg` and
+/// the account colors turn over with it, for contrast.
 pub fn tokens_css() -> String {
     let mut root = String::new();
+    let mut dark = String::new();
     let mut classes = String::new();
     for &c in AccountColor::ALL.iter() {
         let name = c.as_str();
         root.push_str(&format!(
+            "--a-{name}:{};",
+            palette::hex(palette::account_on_light(c))
+        ));
+        dark.push_str(&format!(
             "--a-{name}:{};",
             palette::hex(palette::account(c))
         ));
@@ -225,7 +233,8 @@ pub fn tokens_css() -> String {
     root.push_str(&format!("--total:{};", palette::hex(palette::TOTAL)));
     format!(
         ":root{{{root}}}{classes}.neg{{color:var(--neg)}}.pos{{color:var(--pos)}}.mid{{color:var(--mid)}}\
-         @media (prefers-color-scheme:dark){{:root{{--total:var(--fg)}}}}"
+         @media (prefers-color-scheme:dark){{:root{{{dark}--total:var(--fg);--neg:{};}}}}",
+        palette::hex(palette::NEGATIVE_ON_DARK)
     )
 }
 
@@ -293,6 +302,31 @@ mod tests {
             "{css}"
         );
         assert!(css.contains(".mid{color:var(--mid)}"), "{css}");
+    }
+
+    #[test]
+    fn a_dark_page_redefines_the_negative_ink() {
+        let css = tokens_css();
+        let (light, dark) = css.split_once("prefers-color-scheme:dark").unwrap();
+        assert!(light.contains(&format!("--neg:{};", palette::hex(palette::NEGATIVE))));
+        assert!(dark.contains(&format!(
+            "--neg:{};",
+            palette::hex(palette::NEGATIVE_ON_DARK)
+        )));
+    }
+
+    #[test]
+    fn an_account_is_inked_for_the_ground_it_is_on() {
+        let css = tokens_css();
+        let (light, dark) = css.split_once("prefers-color-scheme:dark").unwrap();
+        for c in AccountColor::ALL {
+            let token = |rgb| format!("--a-{}:{};", c.as_str(), palette::hex(rgb));
+            assert!(
+                light.contains(&token(palette::account_on_light(c))),
+                "{c:?}"
+            );
+            assert!(dark.contains(&token(palette::account(c))), "{c:?}");
+        }
     }
 
     #[test]

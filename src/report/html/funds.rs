@@ -5,15 +5,15 @@
 //! the four-class split and the apportioning behind them are
 //! [`crate::allocation`]'s, the same list the screen draws; what is decided
 //! here is only what this medium has to decide -- a bar of colors where the
-//! screen spends glyphs, the legend that pairs those colors with the words,
+//! screen spends glyphs, the swatch on each summary row that keys it,
 //! and the accounts stacked rather than cycled, a page having no `Tab` to
 //! offer.
 //!
 //! **The bar is widths, settled here.** A charting library is the one thing
 //! on a page read offline that could fail to arrive, so every segment's share
-//! is computed now and the script only sets it, and the percentage is written
-//! out in the legend so the bar is a picture of something the reader can also
-//! read.
+//! is computed now and the script only sets it, and the summary above the bar
+//! writes every share out, so the bar is a picture of something the reader can
+//! also read.
 
 use crate::allocation::{self, Class};
 use crate::db::fund_mix::Slice;
@@ -103,19 +103,18 @@ fn delta_cell(share: Option<BasisPoints>) -> Cell {
 /// gap: the age rule has nothing to say about cash or about money a filing
 /// could not place.
 ///
-/// The class labels take no color, where the bar below them does -- and
-/// where the Funds screen's do. This page has the room for a legend under
-/// its bar and spends it; a terminal does not, so the screen puts the color
-/// on the label instead. Either way a class is named in its own color
-/// exactly once.
+/// Each row carries its class's color as `c{n}`, drawn as a swatch beside the
+/// label: these rows are the only key the bar below them has. The label itself
+/// stays in the page's ink, where the Funds screen tints it.
 fn summary_block(rows: &[allocation::SummaryRow]) -> Block {
     Block::Table {
         class: "fs",
         head: SUMMARY_HEADER.map(str::to_string).to_vec(),
         rows: rows
             .iter()
-            .map(|row| {
-                plain_row(vec![
+            .map(|row| Row {
+                k: Some(format!("c{}", row.class.index())),
+                ..plain_row(vec![
                     Cell::Text(row.class.label().to_string()),
                     percent_cell(row.target),
                     percent_cell(Some(row.actual)),
@@ -126,7 +125,7 @@ fn summary_block(rows: &[allocation::SummaryRow]) -> Block {
     }
 }
 
-/// The whole of a look-through as one bar, and the legend that names it.
+/// The whole of a look-through as one bar, keyed by the summary above it.
 ///
 /// **This is the one thing in the summary that splits the bonds**, for the
 /// reason the screen's is: the age rule produces a single bond number, so the
@@ -141,21 +140,19 @@ fn summary_block(rows: &[allocation::SummaryRow]) -> Block {
 /// share and differenced, exactly as `tui::fund::summary_bar` cuts its
 /// glyphs: a filing that over-foots leaves a negative residual and puts the
 /// four classes past 100% between them, and a segment that ran backwards
-/// would draw over the one before it. The legend quotes each class's own
+/// would draw over the one before it. The summary quotes each class's own
 /// share rather than the clamped segment, since a figure is what a reader
 /// checks the picture against.
 fn bar_block(slices: &[Slice]) -> Block {
-    let (mut segments, mut legend) = (Vec::new(), Vec::new());
+    let mut segments = Vec::new();
     let (mut cumulative, mut drawn) = (0i64, 0i64);
     for class in Class::ALL {
-        let share = class.actual(slices);
-        cumulative += share.0;
+        cumulative += class.actual(slices).0;
         let end = cumulative.clamp(0, BasisPoints::ONE.0).max(drawn);
         segments.push((BasisPoints(end - drawn).to_string(), class.index()));
-        legend.push((format!("{} {share}%", class.label()), class.index()));
         drawn = end;
     }
-    Block::Bar { segments, legend }
+    Block::Bar { segments }
 }
 
 /// What the summary covers, when it does not cover everything:
@@ -315,14 +312,24 @@ mod tests {
                 .map(|s| s[0].as_str().unwrap().parse::<f64>().unwrap())
                 .sum();
             assert!(total <= 100.0 + 1e-9, "{total}");
-            assert_eq!(block["legend"].as_array().unwrap().len(), Class::ALL.len());
-            assert!(
-                block["legend"][0][0]
-                    .as_str()
-                    .unwrap()
-                    .starts_with(Class::ALL[0].label())
+            assert_eq!(
+                block["segments"].as_array().unwrap().len(),
+                Class::ALL.len()
             );
-            assert_eq!(block["legend"][0][1], 0);
+        }
+    }
+
+    /// The summary's rows are the bar's only key, so each has to name the
+    /// color its class is drawn in.
+    #[test]
+    fn a_summary_row_carries_the_color_of_its_segment() {
+        let drawn = blocks(&snapshot(vec![], 1_000).allocation);
+        let fs = drawn.iter().find(|b| b["class"] == "fs").unwrap();
+        let bar = drawn.iter().find(|b| b["t"] == "Bar").unwrap();
+        for (i, class) in Class::ALL.iter().enumerate() {
+            let row = &fs["rows"][i];
+            assert_eq!(row["c"][0], class.label());
+            assert_eq!(row["k"], format!("c{}", bar["segments"][i][1]));
         }
     }
 
@@ -389,7 +396,7 @@ mod tests {
         assert!(widths.iter().all(|w| *w >= 0.0), "{widths:?}");
         assert_eq!(widths[0], 100.0, "{widths:?}");
         assert_eq!(widths.iter().sum::<f64>(), 100.0, "{widths:?}");
-        assert_eq!(bar["legend"][0][0], "U.S. Stock 101.00%");
+        assert_eq!(fs["rows"][0]["c"][2], "101.00%");
     }
 
     /// No birth date means no bond target: the row states neither a target

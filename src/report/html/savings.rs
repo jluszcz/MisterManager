@@ -137,13 +137,17 @@ pub(super) fn view(
                 .collect::<Vec<_>>()
                 .join(" ");
             histories.push(view_history(goal));
+            let date = r.goal_date.map(|d| d.to_string()).unwrap_or_default();
             rows.push(ViewRow {
                 c: vec![
                     Cell::Text(r.name.clone()),
                     whole(r.current),
                     whole(r.goal),
                     percent_cell(r.percent),
-                    Cell::Text(r.goal_date.map(|d| d.to_string()).unwrap_or_default()),
+                    match r.expired {
+                        true => Cell::Toned(date, "neg".to_string()),
+                        false => Cell::Text(date),
+                    },
                 ],
                 k: (!k.is_empty()).then_some(k),
                 h: Some(histories.len() - 1),
@@ -212,6 +216,17 @@ mod tests {
         assert!(rows[3].get("k").is_none());
         assert_eq!(rows[0]["h"], 0);
         assert_eq!(rows[3]["h"], 3);
+    }
+
+    #[test]
+    fn only_an_overdue_goals_date_is_negative() {
+        let plain = row("Rainy Day", 500, 1_000);
+        let mut late = row("Nest Egg", 500, 1_000);
+        late.expired = true;
+        let (tab, _) = built(&snapshot(vec![plain, late], 0));
+        let rows = &tab["blocks"][1]["rows"];
+        assert_eq!(rows[0]["c"][4], "2027-01-01");
+        assert_eq!(rows[1]["c"][4], json!(["2027-01-01", "neg"]));
     }
 
     #[test]

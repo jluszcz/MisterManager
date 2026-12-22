@@ -1,5 +1,5 @@
 //! The Cash and Credit tabs: every transaction the report carries, and the
-//! month filter over it.
+//! month and account filters over it.
 
 use crate::db::account::Kind;
 use crate::description;
@@ -22,12 +22,15 @@ fn prefix(kind: Kind) -> &'static str {
 ///
 /// Oldest first, in the months and in the rows inside each, which is the
 /// ledger screen's order: a running balance is read downward. The filter
-/// lists the months newest first instead -- the month someone opens the page
-/// to check is the one they are standing in, and it would otherwise be the
-/// last entry of a long list -- and opens on it, or on `All months` when it
-/// has no rows yet: a selection matching nothing would draw an empty list and
-/// no reason for it, which is what the first of a month would look like.
-/// A row dated past today is `future`, dimmed exactly as the screen draws it.
+/// lists the months in that same order and opens on the current one, or on
+/// `All months` when it has no rows yet: a selection matching nothing would
+/// draw an empty list and no reason for it, which is what the first of a
+/// month would look like.
+/// A row dated past today is `future`: muted, and set under a divider.
+///
+/// The account filter's choices are the accounts this ledger names, in the
+/// page table's order -- the Overview's, since that tab is built first -- and
+/// none at all where there is only one to choose.
 pub(super) fn view(l: &Ledger, acc: &mut Accounts) -> TabView {
     let sense = Sense::of_ledger(l.kind);
     let months: Vec<Month> = l
@@ -54,6 +57,20 @@ pub(super) fn view(l: &Ledger, acc: &mut Accounts) -> TabView {
                 .collect(),
         })
         .collect();
+    let mut accounts: Vec<usize> = months
+        .iter()
+        .flat_map(|m| &m.rows)
+        .flat_map(|r| &r.c)
+        .filter_map(|c| match c {
+            Cell::Account(i) => Some(*i),
+            _ => None,
+        })
+        .collect();
+    accounts.sort_unstable();
+    accounts.dedup();
+    if accounts.len() < 2 {
+        accounts.clear();
+    }
     let opens = l
         .months
         .iter()
@@ -65,6 +82,7 @@ pub(super) fn view(l: &Ledger, acc: &mut Accounts) -> TabView {
         blocks: vec![Block::Ledger {
             head: HEADER.map(str::to_string).to_vec(),
             months,
+            accounts,
             opens,
             empty,
         }],
@@ -102,6 +120,30 @@ mod tests {
         let mut snapshot = fixture();
         snapshot.cash.current = "2026-09".into();
         assert!(block(&snapshot, Kind::Cash).get("opens").unwrap().is_null());
+    }
+
+    #[test]
+    fn the_account_filter_lists_each_account_once_in_the_page_tables_order() {
+        let mut snapshot = snapshot(vec![], 1_000);
+        let other = crate::account_label::Account::held(
+            crate::db::AccountId(9),
+            "Everyday".to_string(),
+            None,
+        );
+        snapshot.cash.months[0].rows[0].account = other.clone();
+        let mut acc = Accounts::new();
+        // The Overview names the accounts first, in the owner's order.
+        acc.cell(&snapshot.cash.months[1].rows[0].account);
+        acc.cell(&other);
+        let b = json(&view(&snapshot.cash, &mut acc))["blocks"][0].clone();
+        assert_eq!(b["accounts"], json!([0, 1]));
+    }
+
+    #[test]
+    fn a_ledger_of_one_account_offers_no_account_filter() {
+        let snapshot = snapshot(vec![], 1_000);
+        let b = json(&view(&snapshot.cash, &mut Accounts::new()))["blocks"][0].clone();
+        assert_eq!(b["accounts"], json!([]));
     }
 
     #[test]

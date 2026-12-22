@@ -427,7 +427,7 @@ pub(super) fn charts() -> Charts {
 
 /// The page as a reader would meet it with every tab populated: a long goal
 /// name and a long description to wrap, two containers, a favorite, an
-/// expired goal, a dated history with an `Earlier` line, both charts and the
+/// expired goal, a ledger of two accounts, a dated history with an `Earlier` line, both charts and the
 /// retirement standings. For looking at in a browser, so every figure is
 /// invented and round.
 pub(super) fn long_names_snapshot() -> Snapshot {
@@ -465,6 +465,9 @@ pub(super) fn long_names_snapshot() -> Snapshot {
     let mut car = row("Car", 2_500, 10_000);
     car.goal_id = GoalId(5);
     car.container = nest.clone();
+    let mut interest = txn(day(2026, 8, 20), "Interest", 12, false);
+    interest.account = nest.clone();
+    snapshot.cash.months[1].rows.insert(1, interest);
     car.percent = Some(Percent(25));
     snapshot.containers.push(Container {
         account: nest,
