@@ -29,6 +29,11 @@ about a figure, one of them is wrong.
   properties with a class each; a goal's funding `%` is a `#rrggbb`, because the ramp is continuous
   and has no class to name. Dark mode re-inks a mark by redefining its token, never by a second rule
   per element; `TOTAL` follows the shell's `--fg`, since black on a dark ground is no line at all.
+  **A mid-tone is a mark, not an ink**: the ramp, `pos` and `mid` fill a meter as they are, and as
+  text are mixed toward the scheme's ink (`--keep`, `--toward`) to stay readable on either ground.
+- **A stacked row has no header, so each cell says what it is.** Where a phone folds a row onto two
+  lines the header is hidden and the stylesheet adds the word ("of", "Due", "tax-free"); the wide
+  layout shows the header and drops the words. A new column needs both.
 - **Width decides a row's shape; the pointer decides its height.** The two switches are independent,
   so every iPad gets touch-sized rows, single-line wherever it is wide enough. The narrow tab menu is
   at the top, never along the bottom edge, where a phone sync app's own toolbar answers taps.
@@ -57,10 +62,11 @@ about a figure, one of them is wrong.
   the rows under it, so split per section only the first would be dated.
 - **The Planning tab draws `plan_rows::rows` and decides nothing about it.** `Row::depth` is spent as
   an indent a level at a time, and a counted row's marker is a class rather than a glyph — which is
-  why `Row::counts_as_expense` is a flag. A `Kind::Blank` becomes `gap` on the row below it.
+  why `Row::counts_as_expense` is a flag. The third column mixes units and has no header, so each
+  figure in it carries its own. A `Kind::Blank` becomes `gap` on the row below it.
 - **Funds and Retirement are spellings of their screens.** Funds' class order is `Class::ALL`, which
-  is the order of `palette::CLASSES` and so of the `--c{n}` tokens; it keeps a legend and plain class
-  labels where the screen tints its labels instead. The accounts are stacked sections, since a page
+  is the order of `palette::CLASSES` and so of the `--c{n}` tokens; the summary's rows carry a
+  swatch, and are the bar's only key, where the screen tints its labels instead. The accounts are stacked sections, since a page
   has no `Tab`. The Retirement charts span the whole history (no key to move a window), and the
   hover readout is the payload's figures snapped to the nearest month — the script places, it does
   not compute.

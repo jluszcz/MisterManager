@@ -10,6 +10,10 @@ use crate::plan_rows::{self, Extra, Kind, RowLabel, Value};
 use crate::report::view::{Accounts, Block, Cell, Row, TabView, whole};
 use crate::report::{PlanView, Planning};
 
+/// What the mark on a counted row means. The glyph is the stylesheet's
+/// (`.counted`), so the two are kept in agreement by eye.
+const COUNTED_KEY: &str = "\u{2022} Counted in Expenses";
+
 /// The rows this tab is, before they are anything this medium draws.
 fn waterfall(view: &PlanView) -> Vec<plan_rows::Row> {
     plan_rows::rows(&plan_rows::Input {
@@ -93,7 +97,9 @@ fn view_row(row: &plan_rows::Row, after_blank: bool, acc: &mut Accounts) -> Opti
     };
     let extra = match row.extra {
         Extra::Percent(pct) => Cell::Text(format!("{}%", pct.exact_percent())),
-        Extra::Biweekly(cents) => Cell::Text(cents.to_whole_dollars()),
+        // The unit is on the figure because the column has no header to carry
+        // it: percentages, gaps and years share the cell with this.
+        Extra::Biweekly(cents) => Cell::Text(format!("{}/pay", cents.to_whole_dollars())),
         Extra::Fault(text) => Cell::Toned(text.to_string(), "neg".to_string()),
         Extra::Gap(cents) => Cell::Toned(
             format!("\u{394} {}", cents.to_whole_dollars()),
@@ -128,11 +134,19 @@ pub(super) fn view(planning: &Planning, acc: &mut Accounts) -> TabView {
                 .enumerate()
                 .filter_map(|(i, row)| view_row(row, i > 0 && all[i - 1].kind == Kind::Blank, acc))
                 .collect();
-            vec![Block::Table {
-                class: "pl",
-                head: vec![],
-                rows,
-            }]
+            let key = all
+                .iter()
+                .any(|row| row.counts_as_expense)
+                .then(|| Block::Note {
+                    text: COUNTED_KEY.to_string(),
+                });
+            key.into_iter()
+                .chain([Block::Table {
+                    class: "pl",
+                    head: vec![],
+                    rows,
+                }])
+                .collect()
         }
     };
     TabView {
@@ -157,7 +171,9 @@ mod tests {
 
     fn rows(planning: &Planning) -> Vec<serde_json::Value> {
         let v = json(&view(planning, &mut Accounts::new()));
-        v["blocks"][0]["rows"].as_array().unwrap().clone()
+        let blocks = v["blocks"].as_array().unwrap();
+        let table = blocks.iter().find(|b| b["t"] == "Table").unwrap();
+        table["rows"].as_array().unwrap().clone()
     }
 
     #[test]
@@ -283,6 +299,30 @@ mod tests {
                 .iter()
                 .any(|r| r["k"].as_str().is_some_and(|k| k.contains("counted")))
         );
+    }
+
+    #[test]
+    fn the_counted_mark_is_explained_only_when_a_row_wears_it() {
+        let notes = |planning: &Planning| {
+            let v = json(&view(planning, &mut Accounts::new()));
+            v["blocks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|b| b["t"] == "Note")
+                .map(|b| b["text"].clone())
+                .collect::<Vec<_>>()
+        };
+        let marked = resolved(|v| v.expense_constants = vec![crate::plan_rows::Target::GoalsFloor]);
+        assert_eq!(notes(&marked), [json!(super::COUNTED_KEY)]);
+        assert!(notes(&resolved(|_| {})).is_empty());
+    }
+
+    #[test]
+    fn a_bills_paycheck_figure_says_what_it_is_per() {
+        let drawn = rows(&resolved(|_| {}));
+        let bill = drawn.iter().find(|r| r["c"][0] == "Internet").unwrap();
+        assert_eq!(bill["c"][2], "139/pay");
     }
 
     #[test]

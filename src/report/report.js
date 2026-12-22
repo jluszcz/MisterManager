@@ -26,8 +26,10 @@
       e.classList.add(a[1]);
     } else if (Array.isArray(c)) {
       e.textContent = c[0];
-      if (c[1].charAt(0) === "#") e.style.color = c[1];
-      else e.classList.add(c[1]);
+      if (c[1].charAt(0) === "#") {
+        e.classList.add("ramp");
+        e.style.setProperty("--ramp", c[1]);
+      } else e.classList.add(c[1]);
     } else {
       e.textContent = c;
     }
@@ -49,7 +51,7 @@
       if (i === 0 && r.h != null) {
         cell = fill(el("button", "goal"), c);
         cell.type = "button";
-        cell.dataset.h = r.h;
+        div.dataset.h = r.h;
       } else {
         cell = fill(el("div"), c);
       }
@@ -101,70 +103,94 @@
     return row(dated, "lg", cols);
   }
 
+  // A labelled dropdown over `options`, each `[text, value]`.
   var picks = 0;
+  function dropdown(text, options, value, change) {
+    var id = "pick" + picks++;
+    var label = el("label", "pick", text);
+    label.htmlFor = id;
+    var select = el("select");
+    select.id = id;
+    options.forEach(function (o) {
+      select.appendChild(new Option(o[0], o[1]));
+    });
+    select.value = value;
+    select.addEventListener("change", change);
+    label.appendChild(select);
+    return label;
+  }
+
   function ledger(b) {
     var wrap = el("div");
     if (b.empty) {
       wrap.appendChild(el("p", "note", b.empty));
       return wrap;
     }
-    var id = "month" + picks++;
-    var label = el("label", "pick", "Month");
-    label.htmlFor = id;
-    var select = el("select");
-    select.id = id;
-    select.appendChild(new Option("All months", ""));
-    b.months.slice().reverse().forEach(function (m) {
-      select.appendChild(new Option(m.label, m.key, false, m.key === b.opens));
-    });
-    if (b.opens == null) select.value = "";
+    var bar = el("div", "picks");
+    var month = dropdown("Month", [["All months", ""]].concat(b.months.map(function (m) {
+      return [m.label, m.key];
+    })), b.opens || "", draw);
+    bar.appendChild(month);
+    var account = null;
+    if (b.accounts.length) {
+      account = dropdown("Account", [["All accounts", ""]].concat(b.accounts.map(function (a) {
+        return [D.accounts[a][0], a];
+      })), "", draw);
+      bar.appendChild(account);
+    }
     var list = el("div", "tbl");
+    // Rows are in date order, so the first future one drawn is where the
+    // divider goes.
     function draw() {
-      var pick = select.value;
+      var pick = month.lastChild.value;
+      var who = account ? account.lastChild.value : "";
+      var upcoming = false;
       list.textContent = "";
       list.appendChild(header(b.head, "lg"));
       b.months.forEach(function (m) {
         if (pick && m.key !== pick) return;
-        m.rows.forEach(function (r, i) {
+        var first = true;
+        m.rows.forEach(function (r) {
+          if (who !== "" && r.c[1] !== +who) return;
+          if (r.k === "future" && !upcoming) {
+            upcoming = true;
+            first = false;
+            list.appendChild(el("h4", "upcoming", "Upcoming"));
+          }
           var div = ledgerRow(m, r, b.head.length);
-          if (!pick && i === 0 && list.childNodes.length > 1) div.classList.add("sep");
+          if (first && list.childNodes.length > 1) div.classList.add("sep");
+          first = false;
           list.appendChild(div);
         });
       });
+      if (list.childNodes.length === 1) {
+        list.textContent = "";
+        list.appendChild(el("p", "note", "no transactions"));
+      }
     }
-    select.addEventListener("change", draw);
     draw();
-    label.appendChild(select);
-    wrap.appendChild(label);
+    wrap.appendChild(bar);
     wrap.appendChild(list);
     return wrap;
   }
 
   function pick(b) {
     var wrap = el("div");
-    var id = "pick" + picks++;
-    var label = el("label", "pick", b.label);
-    label.htmlFor = id;
-    var select = el("select");
-    select.id = id;
-    b.options.forEach(function (o, i) {
-      select.appendChild(new Option(o[0], i, false, i === b.opens));
-    });
+    var label = dropdown(b.label, b.options.map(function (o, i) {
+      return [o[0], i];
+    }), b.opens, draw);
     var shown = el("div");
     function draw() {
       shown.textContent = "";
-      shown.appendChild(block(b.options[+select.value][1]));
+      shown.appendChild(block(b.options[+label.lastChild.value][1]));
     }
-    select.addEventListener("change", draw);
     draw();
-    label.appendChild(select);
     wrap.appendChild(label);
     wrap.appendChild(shown);
     return wrap;
   }
 
   function bar(b) {
-    var wrap = el("div");
     var track = el("div", "bar");
     b.segments.forEach(function (s) {
       var seg = el("i");
@@ -172,21 +198,15 @@
       seg.style.background = "var(--c" + s[1] + ")";
       track.appendChild(seg);
     });
-    wrap.appendChild(track);
-    wrap.appendChild(legend(b.legend.map(function (l) {
-      var key = el("span", "key");
-      key.style.background = "var(--c" + l[1] + ")";
-      return [null, [key, el("span", null, l[0])]];
-    })));
-    return wrap;
+    return track;
   }
 
-  // Each entry is `[tone class or null, parts]`; the tone colors the whole
-  // entry, so a swatch in `currentColor` matches its name.
-  // One `[tone, parts]` entry as an item: the legend's, and the readout's.
+  // One `[tone class, parts]` entry as an item: the legend's, and the
+  // readout's. The tone colors the whole entry, so a swatch in `currentColor`
+  // matches its name.
   function entry(tag, e) {
     var item = el(tag, "item");
-    if (e[0]) item.classList.add(e[0]);
+    item.classList.add(e[0]);
     e[1].forEach(function (part) {
       item.appendChild(part);
     });
@@ -385,10 +405,14 @@
   dialog.addEventListener("click", function (e) {
     if (e.target === dialog) dialog.close();
   });
+  // The whole row opens it; the button inside is what a keyboard reaches. A
+  // drag that selects a figure ends in a click too, and is not a request to
+  // open.
   document.addEventListener("click", function (e) {
-    var b = e.target.closest("button.goal");
-    if (!b) return;
-    var h = D.histories[+b.dataset.h];
+    var from = e.target.closest(".row[data-h]");
+    if (!from) return;
+    if (!e.target.closest("button.goal") && String(getSelection())) return;
+    var h = D.histories[+from.dataset.h];
     title.textContent = h.name;
     body.textContent = "";
     if (h.note) body.appendChild(el("p", "note", h.note));

@@ -29,13 +29,19 @@ fn view_row(first: Cell, balances: Balances, total: bool) -> Row {
 /// One table and not three, because a header only labels the rows under it
 /// and a column only lines up with the column above it. The sections keep
 /// their separation instead as `sep` on each one's first row, which is where
-/// the script rules a line. The dates alone, no
-/// `To-Date`/`Paycheck-Eve`/`Month-End` above them: the Overview screen's own
-/// header is the bare dates.
+/// the script rules a line. Each date sits under what it is, on a line of its
+/// own: the screen's header has no room for the words and this one does.
 pub(super) fn view(o: &Overview, acc: &mut Accounts) -> TabView {
     let d = o.dates;
     let head = std::iter::once(String::new())
-        .chain([d.to_date, d.adhoc, d.month_end].map(|d| d.format("%Y-%m-%d").to_string()))
+        .chain(
+            [
+                ("Today", d.to_date),
+                ("Paycheck Eve", d.adhoc),
+                ("Month-End", d.month_end),
+            ]
+            .map(|(name, date)| format!("{name}\n{}", date.format("%Y-%m-%d"))),
+        )
         .collect();
     let mut rows = Vec::new();
     let mut push_section = |section: &Section, rows: &mut Vec<Row>| {
@@ -97,7 +103,12 @@ mod tests {
         assert_eq!(t["class"], "ov");
         assert_eq!(
             t["head"],
-            json!(["", "2026-08-21", "2026-08-27", "2026-09-01"])
+            json!([
+                "",
+                "Today\n2026-08-21",
+                "Paycheck Eve\n2026-08-27",
+                "Month-End\n2026-09-01"
+            ])
         );
     }
 
