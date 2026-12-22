@@ -275,8 +275,8 @@ pub fn compute(settings: &PlanSettings, inputs: &PlanInputs) -> Result<Plan> {
 
     // The excess cannot be spent twice. These two are the only lines that
     // could ever try: both are fixed biweekly figures that do not scale with
-    // the excess, so a payday too small to cover them used to write transfers
-    // totalling more than the account had to give.
+    // the excess, so a payday too small to cover them would write transfers
+    // totalling more than the account has to give.
     //
     // Housing is paid first. The waterfall is an ordered priority list and
     // `Mortgage + HOA` is the payment least able to wait, so `Bills` is what

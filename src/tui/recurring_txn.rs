@@ -1366,13 +1366,12 @@ mod tests {
 
     /// The bug this pins: a `Cell`'s own style covers its whole area, and a
     /// table's `row_highlight_style` is patched over the row *after* the
-    /// cells draw -- so `REVERSED` used to turn each tinted cell's padding
+    /// cells draw -- so `REVERSED` would turn each tinted cell's padding
     /// into a solid block of background the full width of its column. `Acct`
     /// is its header's four wide holding three characters and `Amount`
     /// twelve holding nine, and the two sit side by side here with nothing
-    /// between them, so
-    /// a negative row read as one wide column of the wrong color. Only
-    /// negative rows showed it, because a negative amount is the only figure
+    /// between them, so a negative row would read as one wide column of the
+    /// wrong color. Only negative rows can show it, because a negative amount is the only figure
     /// in that column carrying a foreground at all.
     ///
     /// Stated as "no space is colored", which is the general fact: it holds

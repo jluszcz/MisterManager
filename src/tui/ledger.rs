@@ -389,10 +389,10 @@ impl Ledger {
 /// The needle stays out of the query on purpose.
 ///
 /// [`Ledger::filter`] already bounds the fetch by the window and the account,
-/// and the needle used to be a third term `AND`-ed onto the same `SELECT` —
-/// so the rows in hand were always the only rows a needle could reach.
-/// Narrowing them here instead means the search rule is [`Matcher`]'s once,
-/// shared with the three screens that never had a query to put it in, rather
+/// and a needle `AND`-ed onto the same `SELECT` could only narrow it further —
+/// so the rows in hand are the only rows a needle could reach either way.
+/// Narrowing them here means the search rule is [`Matcher`]'s once,
+/// shared with the three screens that have no query to put it in, rather
 /// than restated in SQL where nothing holds the two statements together.
 ///
 /// This is only sound while the window bounds the fetch. A ledger that ever
@@ -715,9 +715,8 @@ mod tests {
         assert!(descriptions(&ledger).is_empty(), "$4.50 is not negative");
     }
 
-    /// `%` and `_` are `LIKE` wildcards, and were escaped for the query the
-    /// needle used to ride into. A substring match has no such syntax, so a
-    /// description containing one is found by typing it.
+    /// `%` and `_` are `LIKE` wildcards, but a substring match has no such
+    /// syntax, so a description containing one is found by typing it.
     #[test]
     fn a_wildcard_character_in_a_description_is_matched_literally() {
         let mut ledger = unfiltered_ledger();

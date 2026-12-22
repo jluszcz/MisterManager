@@ -1,9 +1,9 @@
 //! Which account a money form's `From` opens on, and the two forms that have
 //! one.
 //!
-//! `t` and `p` both move cash out of an account the owner holds, and both
-//! used to open on whichever account sorted first. On the cash ledger that is
-//! also the account the `To` selector opens on, so `t` opened on a transfer
+//! `t` and `p` both move cash out of an account the owner holds. Opening on
+//! whichever account sorts first would not do: on the cash ledger that is
+//! also the account the `To` selector opens on, so `t` would open on a transfer
 //! from an account to itself -- a form whose first two fields are a
 //! contradiction the owner has to notice and undo.
 //!

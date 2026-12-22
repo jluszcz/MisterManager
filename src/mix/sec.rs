@@ -669,11 +669,10 @@ mod tests {
         assert!(filing.holdings[0].title.is_empty());
     }
 
-    /// The two shapes of "character data belongs to no leaf" that the
-    /// self-review fix in `parse_filing` closed, pinned with non-whitespace
-    /// text so `trim()` cannot make a broken parser and a correct one agree
-    /// by accident -- which is exactly what happened the first time this
-    /// was pinned only with inter-element indentation.
+    /// The two shapes of "character data belongs to no leaf" that
+    /// `parse_filing` has to ignore, pinned with non-whitespace text: with
+    /// only inter-element indentation, `trim()` would make a broken parser and
+    /// a correct one agree by accident.
     ///
     /// `<title></title>ZZZ` is an empty leaf (no `Text` event of its own)
     /// followed by stray text before the next element: if `Event::End`

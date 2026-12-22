@@ -137,11 +137,9 @@ pub struct Allocation {
     ///
     /// Every class keeps its zero, `Unclassified` included: they are the
     /// vocabulary the targets and the bar are stated in, so a zero is an
-    /// answer rather than a gap. The residual used to be dropped when it was
-    /// nothing, a defect report reading "none" every time being one nobody
-    /// finishes reading -- but [`Class::Other`] draws it beside cash now, so
-    /// the row exists whatever the residual is and there is nothing left for
-    /// the omission to spare a reader.
+    /// answer rather than a gap. [`Class::Other`] draws the residual beside
+    /// cash, so its row exists whatever the residual is and dropping a zero
+    /// would spare a reader nothing.
     pub slices: Vec<Slice>,
     /// [`slices`](Allocation::slices) again, split by the tax treatment of
     /// the account each balance sits in: one entry per [`TaxTreatment::ALL`]

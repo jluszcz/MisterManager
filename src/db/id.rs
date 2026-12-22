@@ -20,8 +20,8 @@
 //! db::goal::container_excess(&db, savings).unwrap();
 //! ```
 //!
-//! and refuses a goal id, which before this was the same type and returned a
-//! plausible number instead:
+//! and refuses a goal id, which as a bare `i64` would return a plausible
+//! number instead:
 //!
 //! ```compile_fail
 //! use mistermanager::db;
