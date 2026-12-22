@@ -533,16 +533,12 @@ mod tests {
     /// snapshot that finds nothing new must not count as one.
     #[test]
     fn a_second_snapshot_with_nothing_changed_writes_no_rows() {
-        let path = std::env::temp_dir().join(format!(
-            "mistermanager_test_snapshot_{}.sqlite",
+        let dir = std::env::temp_dir().join(format!(
+            "mistermanager_test_snapshot_{}",
             std::process::id()
         ));
-        let remove = || {
-            for suffix in ["", "-wal", "-shm", ".lock"] {
-                let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
-            }
-        };
-        remove();
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join(db::FILE_NAME);
         {
             let db = db::open(&path).unwrap();
             let chk = cash(&db);
@@ -555,6 +551,6 @@ mod tests {
         take(&db, today()).unwrap();
         assert!(!db.wrote_rows());
         drop(db);
-        remove();
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
