@@ -468,8 +468,9 @@ the code. The same rule governs each module `AGENTS.md` against the code beneath
   because every occurrence inside it is a row written in one transaction. Rows beyond it are
   untouched, because regeneration only touches rows it owns.
 - **A recurring transaction with `to_account_id` is a transfer, and `cents` is then a magnitude**,
-  each leg signed by `txn::transfer_legs` — the table a typed `t` is signed by. Ownership is per
-  `(date, account)`.
+  each leg signed by `txn::transfer_legs` — the table a typed `t` is signed by. An owned row
+  accounts for one leg of the occurrence on its date whichever account it has been moved to;
+  `recurring_txn::free_legs` holds the matching.
 - **Deleting a recurring transaction releases its rows** rather than cascading: a delete must never
   move a balance. **At most one is `is_paycheck`**, enforced by `set_paycheck` clearing the others.
 

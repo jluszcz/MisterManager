@@ -78,10 +78,12 @@ written again on the original account.
 
 **Rule:** Match owned rows to legs per occurrence, over the owned rows on either of its dates (`due`
 or `lands`). Each row accounts for at most one leg and each leg takes at most one row:
-1. A row on a leg's own account takes that leg, if it is still free.
-2. Each row left over, including a second row on one leg's account, takes a leg that is still free,
-   preferring one whose account has the same `Kind` as the row's account and whose amount has the
-   same sign, and otherwise the first free leg in `legs` order.
+1. A row on a leg's own account and of that leg's sign takes that leg, if it is still free. The sign
+   matters because step 1 has already deleted the unedited legs: a leg moved onto the other leg's
+   account is alone there, and by account alone it would take the wrong one.
+2. Each row left over takes a leg that is still free, preferring one whose account has the same
+   `Kind` as the row's account and whose amount has the same sign, then the one on the row's own
+   account (a leg corrected to zero has no sign to match), then the first free leg in `legs` order.
 3. Only legs still free are adopted or inserted.
 
 Put the matching in its own function that returns the free legs. `owned_dates` must also report each
@@ -100,6 +102,8 @@ A transfer with one leg deleted by hand still gets only that leg back.
     move the card leg to `CC2` and delete the cash leg -> `CHK` is written back and `CC1` is not.
   - `a_transfers_leg_moved_onto_the_other_legs_account_is_not_written_again`: `CHK` to `SAV`; move the
     `CHK` leg to `SAV` -> two rows on that date, both on `SAV`.
+  - `a_transfers_leg_corrected_to_zero_still_accounts_for_its_own_leg`: `CHK` to `SAV`; correct the
+    `SAV` leg to zero -> the zero row stays on `SAV` and `CHK` alone is written back.
 - [ ] **Step 2: Run** `cargo test --lib recurring_txn` and see them fail with an extra or wrong row.
 - [ ] **Step 3: Implement**, and state the rule in AGENTS.md in place of the `(date, account)`
   sentence: one or two sentences, naming the function that holds it.
