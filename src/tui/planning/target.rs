@@ -93,11 +93,15 @@ fn parse_periods(raw: &str) -> Result<i64> {
     let value: i64 = text
         .parse()
         .with_context(|| format!("not a whole number of pay periods: {text:?}"))?;
-    ensure!(
-        value > 0,
-        "pay periods per year must be positive, got {text}"
-    );
+    crate::plan::check_periods_per_year(value)?;
     Ok(value)
+}
+
+/// One of the waterfall's amounts, refused below zero under the name `what`.
+fn parse_claim(what: &str, raw: &str) -> Result<Cents> {
+    let cents = parse_amount(raw)?;
+    crate::plan::check_amount(what, cents)?;
+    Ok(cents)
 }
 
 impl Target {
@@ -111,17 +115,29 @@ impl Target {
     /// ignores it.
     pub fn write(self, db: &Db, today: NaiveDate, raw: &str) -> Result<()> {
         match self {
-            Target::Target => setting::set(db, key::PLANNING_TARGET, parse_amount(raw)?),
-            Target::Buffer => setting::set(db, key::PLANNING_BUFFER, parse_amount(raw)?),
+            Target::Target => {
+                setting::set(db, key::PLANNING_TARGET, parse_claim("the target", raw)?)
+            }
+            Target::Buffer => {
+                setting::set(db, key::PLANNING_BUFFER, parse_claim("the buffer", raw)?)
+            }
             Target::PeriodsPerYear => {
                 setting::set(db, key::PAY_PERIODS_PER_YEAR, parse_periods(raw)?)
             }
-            Target::BillPaymentCap => setting::set(db, key::BILL_PAYMENT_CAP, parse_amount(raw)?),
+            Target::BillPaymentCap => setting::set(
+                db,
+                key::BILL_PAYMENT_CAP,
+                parse_claim("the bill payment cap", raw)?,
+            ),
             Target::BillPaymentPct => setting::set(db, key::BILL_PAYMENT_PCT, parse_percent(raw)?),
-            Target::MomAndDadAnnual => {
-                setting::set(db, key::MOM_AND_DAD_ANNUAL, parse_amount(raw)?)
+            Target::MomAndDadAnnual => setting::set(
+                db,
+                key::MOM_AND_DAD_ANNUAL,
+                parse_claim("the annual commitment", raw)?,
+            ),
+            Target::GoalsFloor => {
+                setting::set(db, key::GOALS_FLOOR, parse_claim("the goals floor", raw)?)
             }
-            Target::GoalsFloor => setting::set(db, key::GOALS_FLOOR, parse_amount(raw)?),
             Target::FutureHousingPct => {
                 write_split(db, Line::FutureHousing, raw, |s| &mut s.future_housing)
             }
@@ -146,7 +162,7 @@ impl Target {
     ///
     /// The other half of [`Target::write`]'s match, and written out beside it
     /// for that reason: a target is money exactly when its `write` arm parses
-    /// with [`parse_amount`]. What reads it is the edit modal, which has one
+    /// a [`Cents`]. What reads it is the edit modal, which has one
     /// field and no idea what is in it -- a percentage and a count of pay
     /// periods go through the same form, and a demo must scramble the target's
     /// digits without scrambling those.
@@ -432,6 +448,45 @@ mod tests {
             setting::get(&db, key::PINNED_EXCESS).unwrap(),
             Some(Cents::ZERO)
         );
+    }
+
+    /// The constants typed as amounts, less the pin, whose own rule is
+    /// tighter.
+    const AMOUNTS: [(Target, setting::Key<Cents>); 5] = [
+        (Target::Target, key::PLANNING_TARGET),
+        (Target::Buffer, key::PLANNING_BUFFER),
+        (Target::BillPaymentCap, key::BILL_PAYMENT_CAP),
+        (Target::MomAndDadAnnual, key::MOM_AND_DAD_ANNUAL),
+        (Target::GoalsFloor, key::GOALS_FLOOR),
+    ];
+
+    #[test]
+    fn a_negative_typed_amount_is_refused_and_writes_nothing() {
+        for (target, key) in AMOUNTS {
+            let db = db::open_in_memory().unwrap();
+
+            let Err(err) = target.write(&db, day(2026, 8, 14), "-1200") else {
+                panic!("{target:?} took a negative amount");
+            };
+
+            let err = err.to_string();
+            assert!(err.contains("cannot be negative"), "{err}");
+            assert!(err.contains("-1,200.00"), "{err}");
+            assert_eq!(setting::get(&db, key).unwrap(), None, "{target:?}");
+        }
+    }
+
+    #[test]
+    fn a_typed_amount_of_zero_is_written() {
+        for (target, key) in AMOUNTS {
+            let db = db::open_in_memory().unwrap();
+            target.write(&db, day(2026, 8, 14), "0").unwrap();
+            assert_eq!(
+                setting::get(&db, key).unwrap(),
+                Some(Cents::ZERO),
+                "{target:?}"
+            );
+        }
     }
 
     #[test]

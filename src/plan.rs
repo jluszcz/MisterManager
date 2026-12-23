@@ -90,6 +90,56 @@ pub fn expense_constants(db: &Db) -> Result<Vec<Target>> {
         .collect()
 }
 
+/// Refuse a waterfall amount below zero: a bill, a cap, a commitment, a floor,
+/// or cash to hold back.
+///
+/// All but the floor are claims the waterfall takes out of the excess, so a
+/// negative one is money added -- it reaches the lines below as excess the
+/// checking account does not hold. Nothing downstream reads the sign:
+/// `calc::planning` clamps what is *left*, which a negative claim only makes
+/// larger. The Goals Floor is a threshold, and below zero it only repeats what
+/// zero says while lowering the Biweekly Expenses figure that may count it.
+///
+/// On the value rather than the database, so the Planning forms and the import
+/// both ask before they write. `what` names the figure in the caller's own
+/// terms: a field's name, or the sheet's cell. The figure goes through the
+/// `--demo` mask because a form prints this verbatim.
+pub fn check_amount(what: &str, cents: Cents) -> Result<()> {
+    anyhow::ensure!(
+        cents >= Cents::ZERO,
+        "{what} cannot be negative: {}",
+        crate::demo::figure(cents)
+    );
+    Ok(())
+}
+
+/// Refuse a pay cadence that is not at least one period a year.
+///
+/// `calc` clamps its own divisors to one, so what this keeps out is not a
+/// panic but a plan: a year of every bill claimed by each paycheck.
+pub fn check_periods_per_year(periods: i64) -> Result<()> {
+    anyhow::ensure!(
+        periods > 0,
+        "pay periods per year must be positive, got {periods}"
+    );
+    Ok(())
+}
+
+/// Refuse a percentage of the waterfall outside `0..=100`.
+///
+/// `tui::form::parse_percent` holds the same bound on typed text; this is for
+/// a sheet cell, which `import::cell::as_rate_bp` reads unclamped.
+pub fn check_share(what: &str, pct: BasisPoints) -> Result<()> {
+    anyhow::ensure!(
+        (BasisPoints::ZERO..=BasisPoints::ONE).contains(&pct),
+        "{what} is {}%, which is not a share of anything: \
+         a share below zero allocates its line backwards, and one past a \
+         hundred claims what the excess never had",
+        pct.exact_percent()
+    );
+    Ok(())
+}
+
 /// Refuse a set of splits that leaves Goals less than nothing.
 ///
 /// Goals takes what the other three leave -- `100 - (fh + rt + inv)`,
@@ -125,13 +175,7 @@ pub fn check_shares(shares: Shares) -> Result<()> {
         ("Retirement", rt),
         ("Investment", inv),
     ] {
-        anyhow::ensure!(
-            (BasisPoints::ZERO..=BasisPoints::ONE).contains(&pct),
-            "the {label} split is {}%, which is not a share of anything: \
-             a share below zero allocates its line backwards, and one past a \
-             hundred claims what the excess never had",
-            pct.exact_percent()
-        );
+        check_share(&format!("the {label} split"), pct)?;
     }
     let total = shares.total();
     anyhow::ensure!(

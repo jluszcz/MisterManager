@@ -141,7 +141,7 @@ pub fn import_all(db: &Db, path: &Path, today: NaiveDate, replace: bool) -> Resu
         };
         savings::set_containers(db, &containers)?;
 
-        planning(db, &mut sheets)?;
+        planning(db, &sheet(&mut sheets, "Planning")?)?;
 
         let ledger = ledger::import(db, &mut sheets)?;
         let savings = savings::import(db, &mut sheets, today, &containers)?;
@@ -207,20 +207,19 @@ fn splits(db: &Db, cells: [Option<BasisPoints>; 3]) -> Result<()> {
 
 /// Sheet `Planning` -> settings and the `bill` table. Cell references are in
 /// the comments so the mapping can be checked against the workbook.
-fn planning(db: &Db, sheets: &mut Sheets) -> Result<()> {
-    let range = sheet(sheets, "Planning")?;
-    let at = |row: usize, col: usize| cell::at(&range, row, col);
+fn planning(db: &Db, range: &SheetRange) -> Result<()> {
+    let at = |row: usize, col: usize| cell::at(range, row, col);
     let cents = |row: usize, col: usize| cell::as_cents(&at(row, col));
 
-    for (row, col, setting_key) in [
-        (0, 3, key::PLANNING_TARGET),     // D1
-        (2, 3, key::PINNED_EXCESS),       // D3, Excess (Fixed)
-        (10, 9, key::PLANNING_BUFFER),    // J11
-        (18, 4, key::BILL_PAYMENT_CAP),   // E19
-        (19, 4, key::MOM_AND_DAD_ANNUAL), // E20
-        (23, 4, key::GOALS_FLOOR),        // E24
+    for (row, col, cell, setting_key) in [
+        (0, 3, "D1", key::PLANNING_TARGET),
+        (10, 9, "J11", key::PLANNING_BUFFER),
+        (18, 4, "E19", key::BILL_PAYMENT_CAP),
+        (19, 4, "E20", key::MOM_AND_DAD_ANNUAL),
+        (23, 4, "E24", key::GOALS_FLOOR),
     ] {
         if let Some(v) = cents(row, col) {
+            crate::plan::check_amount(&format!("Planning!{cell} ({setting_key})"), v)?;
             setting::set(db, setting_key, v)?;
         }
     }
@@ -238,6 +237,7 @@ fn planning(db: &Db, sheets: &mut Sheets) -> Result<()> {
             let amount = cents(row, 3);
             match (label, amount) {
                 (Some(label), Some(cents)) => {
+                    crate::plan::check_amount(&format!("Planning!D{} ({label})", row + 1), cents)?;
                     bill::insert(
                         db,
                         &bill::NewBill {
@@ -264,6 +264,7 @@ fn planning(db: &Db, sheets: &mut Sheets) -> Result<()> {
 
     // Fractions, stored as basis points: F19 as a setting.
     if let Some(pct) = cell::as_rate_bp(&at(18, 5)) {
+        crate::plan::check_share("Planning!F19", pct)?;
         setting::set(db, key::BILL_PAYMENT_PCT, pct)?;
     }
 
@@ -272,9 +273,13 @@ fn planning(db: &Db, sheets: &mut Sheets) -> Result<()> {
         [24, 25, 26].map(|row| cell::as_rate_bp(&at(row, 5))), // F25:F27
     )?;
 
-    // And the pin, for the reason the splits are checked at all: `D3` is a
-    // hand-typed cell, and what it writes is the figure every line below it
-    // is measured against rather than one the waterfall divides.
+    // And the pin, for the reason the splits are checked at all: `D3`, the
+    // sheet's `Excess (Fixed)`, is a hand-typed cell, and what it writes is
+    // the figure every line below it is measured against rather than one the
+    // waterfall divides.
+    if let Some(pinned) = cents(2, 3) {
+        setting::set(db, key::PINNED_EXCESS, pinned)?;
+    }
     crate::plan::check_pinned_excess(db)?;
 
     // The sheet carries both equity targets as shares of the whole
@@ -296,6 +301,7 @@ fn planning(db: &Db, sheets: &mut Sheets) -> Result<()> {
 mod tests {
     use super::*;
     use crate::db::split_profile::Shares;
+    use crate::money::Cents;
 
     fn shares(fh: i64, rt: i64, inv: i64) -> Shares {
         Shares {
@@ -346,6 +352,112 @@ mod tests {
         assert_eq!(
             split_profile::active(&db).unwrap().shares,
             shares(3_000, 2_000, 1_000)
+        );
+    }
+
+    /// A `Planning` sheet holding the two equity cells the import requires and
+    /// whatever `cells` adds to them.
+    fn planning_sheet(cells: &[(u32, u32, CellData)]) -> SheetRange {
+        let mut range = Range::new((0, 0), (40, 12));
+        range.set_value((2, 9), CellData::Float(0.3)); // J3
+        range.set_value((3, 9), CellData::Float(0.6)); // J4
+        for (row, col, value) in cells {
+            range.set_value((*row, *col), value.clone());
+        }
+        range
+    }
+
+    #[test]
+    fn a_negative_planning_amount_in_the_sheet_is_refused_naming_its_cell() {
+        for (row, col, cell) in [
+            (0, 3, "D1"),
+            (10, 9, "J11"),
+            (18, 4, "E19"),
+            (19, 4, "E20"),
+            (23, 4, "E24"),
+        ] {
+            let db = db::open_in_memory().unwrap();
+            let sheet = planning_sheet(&[(row, col, CellData::Float(-1_200.0))]);
+
+            let Err(err) = planning(&db, &sheet) else {
+                panic!("Planning!{cell} was imported negative");
+            };
+
+            let err = err.to_string();
+            assert!(err.contains(&format!("Planning!{cell}")), "{err}");
+            assert!(err.contains("-1,200.00"), "{err}");
+        }
+    }
+
+    /// Rows of both categories, since the two blocks are scanned apart.
+    #[test]
+    fn a_negative_bill_in_the_sheet_is_refused_naming_its_cell_and_label() {
+        for (row, cell, label) in [(6, "D7", "Mortgage"), (8, "D9", "Coworking")] {
+            let db = db::open_in_memory().unwrap();
+            let sheet = planning_sheet(&[
+                (row, 2, CellData::String(label.to_string())),
+                (row, 3, CellData::Int(-1_200)),
+            ]);
+
+            let Err(err) = planning(&db, &sheet) else {
+                panic!("Planning!{cell} was imported negative");
+            };
+
+            let err = err.to_string();
+            assert!(err.contains(&format!("Planning!{cell}")), "{err}");
+            assert!(err.contains(label), "{err}");
+            assert!(err.contains("-1,200.00"), "{err}");
+        }
+    }
+
+    #[test]
+    fn a_negative_bill_payment_share_in_the_sheet_is_refused_naming_its_cell() {
+        let db = db::open_in_memory().unwrap();
+        let sheet = planning_sheet(&[(18, 5, CellData::Float(-0.4))]);
+
+        let err = planning(&db, &sheet).unwrap_err().to_string();
+
+        assert!(
+            err.contains("Planning!F19") && err.contains("-40%"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn planning_amounts_of_zero_in_the_sheet_are_imported() {
+        let db = db::open_in_memory().unwrap();
+        let zero = CellData::Int(0);
+        planning(
+            &db,
+            &planning_sheet(&[
+                (0, 3, zero.clone()),
+                (10, 9, zero.clone()),
+                (18, 4, zero.clone()),
+                (18, 5, zero.clone()),
+                (19, 4, zero.clone()),
+                (23, 4, zero.clone()),
+                (6, 2, CellData::String("HOA".to_string())),
+                (6, 3, zero),
+            ]),
+        )
+        .unwrap();
+
+        for key in [
+            key::PLANNING_TARGET,
+            key::PLANNING_BUFFER,
+            key::BILL_PAYMENT_CAP,
+            key::MOM_AND_DAD_ANNUAL,
+            key::GOALS_FLOOR,
+        ] {
+            assert_eq!(setting::get(&db, key).unwrap(), Some(Cents::ZERO), "{key}");
+        }
+        assert_eq!(
+            setting::get(&db, key::BILL_PAYMENT_PCT).unwrap(),
+            Some(BasisPoints::ZERO)
+        );
+        assert_eq!(
+            bill::amounts(&db, bill::Category::Housing).unwrap(),
+            [Cents::ZERO]
         );
     }
 }
