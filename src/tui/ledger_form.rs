@@ -678,7 +678,9 @@ impl FormFields for TransferForm {
     fn apply_suggestion(&mut self, hit: &Suggestion) {
         self.description.fill(hit.description.clone());
         if !self.amount.is_touched() {
-            self.amount.fill(hit.cents.to_string());
+            // A transfer's amount is a magnitude; a suggestion off one leg of
+            // a past one is signed by that leg's ledger.
+            self.amount.fill(Cents(hit.cents.0.abs()).to_string());
         }
     }
 }
@@ -1191,6 +1193,33 @@ mod tests {
         assert_eq!(moved.to_account_id, AccountId(2));
         assert_eq!(moved.cents, Cents(329_100));
         assert_eq!(moved.description, "Transfer");
+    }
+
+    /// The leg money left is stored negative, and it is as likely to be the
+    /// row a suggestion was read from as the leg it landed on.
+    #[test]
+    fn a_suggestion_off_a_negative_leg_fills_a_transfer_the_form_will_save() {
+        let mut form =
+            TransferForm::transfer(all_accounts(), DateField::today(day(2026, 8, 31)), None)
+                .unwrap();
+
+        form.apply_suggestion(&suggestion("Top up", AccountId(1), -25_000));
+
+        assert_eq!(form.display(TransferField::Amount).plain_text(), "250.00");
+        let moved = form.commit().unwrap();
+        assert_eq!(moved.description, "Top up");
+        assert_eq!(moved.cents, Cents(25_000));
+    }
+
+    /// The transfer's rule stops at the transfer: a transaction's sign says
+    /// which way its money went.
+    #[test]
+    fn a_suggestion_keeps_its_sign_in_an_ordinary_transaction() {
+        let mut form = TxnForm::add(accounts(), DateField::today(today()), None).unwrap();
+
+        form.apply_suggestion(&suggestion("Movies", AccountId(1), -1_499));
+
+        assert_eq!(form.commit().unwrap().cents, Cents(-1_499));
     }
 
     /// `write_transfer`'s `ensure!`, reached through `insert_transfer`, is a
