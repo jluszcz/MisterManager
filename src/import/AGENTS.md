@@ -26,7 +26,7 @@ The code reaches cells by zero-based index (`at(row, col)`); this is the A1 view
 |---|---|
 | `A2:A` | cash account codes |
 | `C2:C` | credit account codes |
-| `E2` | sales tax rate |
+| `E2` | `key::TAX_RATE`, refused below zero |
 | `G2` | `key::PAY_PERIODS_PER_YEAR`, checked by `plan::check_periods_per_year` |
 | `H2` | nothing — asserted against by `tests/import_constants.rs` only |
 | `J2` / `K2` | today / birth date |

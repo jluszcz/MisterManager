@@ -279,8 +279,8 @@ fn planning(db: &Db, range: &SheetRange) -> Result<()> {
     // waterfall divides.
     if let Some(pinned) = cents(2, 3) {
         setting::set(db, key::PINNED_EXCESS, pinned)?;
+        crate::plan::check_pinned_excess(db).context("Planning!D3")?;
     }
-    crate::plan::check_pinned_excess(db)?;
 
     // The sheet carries both equity targets as shares of the whole
     // portfolio. What is stored is the split between them, because the bond
@@ -421,6 +421,24 @@ mod tests {
             err.contains("Planning!F19") && err.contains("-40%"),
             "{err}"
         );
+    }
+
+    /// Both of `plan::check_pinned_excess`'s bounds, since neither names where
+    /// the figure came from.
+    #[test]
+    fn a_pinned_excess_the_waterfall_cannot_run_off_is_refused_naming_its_cell() {
+        for (pinned, figure) in [(-1_200.0, "-1,200.00"), (1_200.5, "1,200.50")] {
+            let db = db::open_in_memory().unwrap();
+            let sheet = planning_sheet(&[(2, 3, CellData::Float(pinned))]);
+
+            let Err(err) = planning(&db, &sheet) else {
+                panic!("a pinned excess of {figure} was imported");
+            };
+
+            let err = format!("{err:#}");
+            assert!(err.contains("Planning!D3"), "{err}");
+            assert!(err.contains(figure), "{err}");
+        }
     }
 
     #[test]
