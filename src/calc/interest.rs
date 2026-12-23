@@ -8,9 +8,9 @@ use anyhow::{Result, ensure};
 /// (Hamilton) method: every bucket gets its floor share, then the leftover
 /// dollars go out one at a time to the buckets with the biggest fractional
 /// remainders. Each share therefore lands within one dollar of its exact
-/// value and, when every weight is non-negative, can never go negative --
-/// callers that weight by a goal balance can pass a negative weight for an
-/// overspent goal, and the method offers no such guarantee there.
+/// value and, when every weight is non-negative, can never go negative. A
+/// negative weight breaks that guarantee, so a caller weighting by a goal
+/// balance clamps an overspent one to zero first.
 ///
 /// Dumping the whole leftover on the single largest share -- the way
 /// `Planning!D32` absorbs its plug -- is wrong here: when several buckets

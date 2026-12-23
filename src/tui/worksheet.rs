@@ -99,7 +99,13 @@ fn pop_digit(amount: Cents) -> Cents {
 /// ergonomics of a policy with none of the maintenance.
 ///
 /// A `manual` container with no previous batch falls back to `pro_rata`: the
-/// first posting has nothing to copy.
+/// first posting has nothing to copy. Neither has one whose remaining shares
+/// are all zero or less.
+///
+/// **A negative weight counts as zero.** An overspent goal has a negative
+/// balance, and an allocation can be corrected to a negative figure; weighed
+/// as they stand, either would take interest away from its goal and hand the
+/// others more than was posted.
 pub fn interest_prefill(
     policy: InterestPolicy,
     total: Cents,
@@ -112,10 +118,15 @@ pub fn interest_prefill(
         .copied()
         .collect();
     let weights = match policy {
-        InterestPolicy::Manual if !previous.is_empty() => previous.as_slice(),
+        InterestPolicy::Manual if previous.iter().any(|(_, c)| *c > Cents::ZERO) => {
+            previous.as_slice()
+        }
         _ => eligible,
     };
-    let by_id: Vec<(i64, Cents)> = weights.iter().map(|(id, c)| (id.0, *c)).collect();
+    let by_id: Vec<(i64, Cents)> = weights
+        .iter()
+        .map(|(id, c)| (id.0, (*c).max(Cents::ZERO)))
+        .collect();
     Ok(calc::pro_rata(total, &by_id)?
         .into_iter()
         .map(|(id, share)| (GoalId(id), share))
@@ -1585,6 +1596,68 @@ mod tests {
             vec![
                 (GoalId(1), Cents::from_dollars(300)),
                 (GoalId(2), Cents::from_dollars(100))
+            ]
+        );
+    }
+
+    #[test]
+    fn an_overspent_goal_weighs_nothing_rather_than_taking_negative_interest() {
+        let shares = interest_prefill(
+            InterestPolicy::ProRata,
+            Cents::from_dollars(40),
+            &[
+                (GoalId(1), Cents::from_dollars(-100)),
+                (GoalId(2), Cents::from_dollars(500)),
+            ],
+            &[],
+        )
+        .unwrap();
+        assert_eq!(
+            shares,
+            vec![
+                (GoalId(1), Cents::ZERO),
+                (GoalId(2), Cents::from_dollars(40))
+            ]
+        );
+    }
+
+    /// An allocation can be corrected to any figure, so a copied posting can
+    /// carry a negative share.
+    #[test]
+    fn a_negative_share_in_the_previous_posting_is_not_copied() {
+        let shares = interest_prefill(
+            InterestPolicy::Manual,
+            Cents::from_dollars(40),
+            &[(GoalId(1), Cents(100)), (GoalId(2), Cents(100))],
+            &[
+                (GoalId(1), Cents::from_dollars(-10)),
+                (GoalId(2), Cents::from_dollars(50)),
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            shares,
+            vec![
+                (GoalId(1), Cents::ZERO),
+                (GoalId(2), Cents::from_dollars(40))
+            ]
+        );
+    }
+
+    #[test]
+    fn a_previous_posting_with_no_positive_share_left_falls_back_to_pro_rata() {
+        let shares = interest_prefill(
+            InterestPolicy::Manual,
+            Cents::from_dollars(400),
+            &[(GoalId(1), Cents(10_000)), (GoalId(2), Cents(30_000))],
+            &[(GoalId(1), Cents::from_dollars(-10))],
+        )
+        .unwrap();
+        assert_eq!(
+            shares,
+            vec![
+                (GoalId(1), Cents::from_dollars(100)),
+                (GoalId(2), Cents::from_dollars(300))
             ]
         );
     }
