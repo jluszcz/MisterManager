@@ -364,7 +364,10 @@ pub fn release_dates(db: &Db, id: RecurringTxnId, dates: &[NaiveDate]) -> Result
     Ok(released)
 }
 
-/// Step 2 of regeneration: claim one unclaimed row matching this occurrence.
+/// Step 2 of regeneration: claim one unclaimed row on `date` matching this
+/// occurrence, and date it `onto`.
+///
+/// The two dates are one for a row that is to stay where it stands.
 ///
 /// Returns whether one was found. `edited` is set when the adopted amount
 /// differs from the recurring transaction's -- a pre-entered paycheck of
@@ -379,13 +382,16 @@ pub fn adopt(
     db: &Db,
     id: RecurringTxnId,
     date: NaiveDate,
+    onto: NaiveDate,
     account_id: AccountId,
     description: &str,
     cents: Cents,
 ) -> Result<bool> {
     let changed = db.conn.execute(
         "UPDATE txn
-            SET recurring_txn_id = ?1, edited = CASE WHEN cents = ?5 THEN 0 ELSE 1 END
+            SET recurring_txn_id = ?1,
+                date = ?6,
+                edited = CASE WHEN cents = ?5 THEN 0 ELSE 1 END
           WHERE id = (SELECT id FROM txn
                        WHERE recurring_txn_id IS NULL
                          AND date = ?2
@@ -393,7 +399,7 @@ pub fn adopt(
                          AND description = ?4
                        ORDER BY id
                        LIMIT 1)",
-        params![id, iso(date), account_id, description, cents.0],
+        params![id, iso(date), account_id, description, cents.0, iso(onto)],
     )?;
     Ok(changed == 1)
 }
@@ -646,6 +652,7 @@ mod tests {
             &db,
             id,
             day(2026, 8, 28),
+            day(2026, 8, 28),
             account_id,
             "Salary",
             Cents(499_999),
@@ -684,7 +691,7 @@ mod tests {
 
         for date in [day(2026, 7, 3), day(2026, 8, 28), day(2026, 9, 11)] {
             write(&db, account_id, date, 500_000, "Salary");
-            adopt(&db, id, date, account_id, "Salary", Cents(500_000)).unwrap();
+            adopt(&db, id, date, date, account_id, "Salary", Cents(500_000)).unwrap();
         }
         // Hand-correct the 09-11 row.
         let rows = txn::list(&db, &all_cash()).unwrap();
@@ -726,6 +733,7 @@ mod tests {
             adopt(
                 &db,
                 recurring_txn_id,
+                date,
                 date,
                 account_id,
                 "Salary",
@@ -774,6 +782,7 @@ mod tests {
                 &db,
                 id,
                 day(2026, 8, 28),
+                day(2026, 8, 28),
                 account_id,
                 "Salary",
                 Cents(500_000)
@@ -784,6 +793,7 @@ mod tests {
             adopt(
                 &db,
                 id,
+                day(2026, 9, 11),
                 day(2026, 9, 11),
                 account_id,
                 "Salary",
@@ -796,6 +806,7 @@ mod tests {
             !adopt(
                 &db,
                 id,
+                day(2026, 9, 25),
                 day(2026, 9, 25),
                 account_id,
                 "Salary",
@@ -832,6 +843,7 @@ mod tests {
             &db,
             id,
             day(2026, 8, 28),
+            day(2026, 8, 28),
             account_id,
             "Salary",
             Cents(500_000),
@@ -866,6 +878,7 @@ mod tests {
                 &db,
                 other,
                 day(2026, 8, 28),
+                day(2026, 8, 28),
                 account_id,
                 "Salary",
                 Cents(500_000)
@@ -877,6 +890,7 @@ mod tests {
             !adopt(
                 &db,
                 id,
+                day(2026, 8, 28),
                 day(2026, 8, 28),
                 account_id,
                 "Salary",
@@ -937,7 +951,7 @@ mod tests {
         let other = insert(&db, &paycheck_recurring_txn(account_id)).unwrap();
         for date in [day(2026, 8, 28), day(2026, 7, 3)] {
             write(&db, account_id, date, 500_000, "Salary");
-            adopt(&db, id, date, account_id, "Salary", Cents(500_000)).unwrap();
+            adopt(&db, id, date, date, account_id, "Salary", Cents(500_000)).unwrap();
         }
 
         let last = last_owned_dates(&db).unwrap();
@@ -959,12 +973,13 @@ mod tests {
         let past = insert(&db, &paycheck_recurring_txn(account_id)).unwrap();
         for date in [day(2026, 8, 28), day(2026, 8, 15), day(2026, 8, 14)] {
             write(&db, account_id, date, 500_000, "Salary");
-            adopt(&db, id, date, account_id, "Salary", Cents(500_000)).unwrap();
+            adopt(&db, id, date, date, account_id, "Salary", Cents(500_000)).unwrap();
         }
         write(&db, account_id, day(2026, 7, 3), 500_000, "Salary");
         adopt(
             &db,
             past,
+            day(2026, 7, 3),
             day(2026, 7, 3),
             account_id,
             "Salary",
@@ -989,7 +1004,7 @@ mod tests {
         let other = insert(&db, &paycheck_recurring_txn(account_id)).unwrap();
         for date in [day(2026, 7, 3), day(2026, 8, 28)] {
             write(&db, account_id, date, 500_000, "Salary");
-            adopt(&db, id, date, account_id, "Salary", Cents(500_000)).unwrap();
+            adopt(&db, id, date, date, account_id, "Salary", Cents(500_000)).unwrap();
         }
 
         let counts = owned_counts(&db).unwrap();
@@ -1010,7 +1025,7 @@ mod tests {
 
         for date in [day(2026, 7, 3), day(2026, 8, 28), day(2026, 9, 11)] {
             write(&db, account_id, date, 500_000, "Salary");
-            adopt(&db, id, date, account_id, "Salary", Cents(500_000)).unwrap();
+            adopt(&db, id, date, date, account_id, "Salary", Cents(500_000)).unwrap();
         }
         // Owned by a different recurring transaction -- not this recurring
         // transaction's date to report.
@@ -1018,6 +1033,7 @@ mod tests {
         adopt(
             &db,
             other,
+            day(2026, 9, 25),
             day(2026, 9, 25),
             account_id,
             "Salary",

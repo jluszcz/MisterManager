@@ -464,7 +464,9 @@ the code. The same rule governs each module `AGENTS.md` against the code beneath
   replaced (that would need a `txn.occurrence_date` column).
 - **An occurrence on a weekend lands on the Monday after, and the schedule does not follow it.** A
   row on the weekend *due* date still accounts for its occurrence, which is why
-  `schedule::occurrences_due` carries both dates.
+  `schedule::occurrences_due` carries both dates. Adoption moves such a row to the Monday, so the
+  next run writes it where it already is — unless it is dated today or earlier, when it is history
+  and stays, and a run on that weekend does not release it.
 - **`horizon` is a cap and `generate_through` is a floor.** `horizon` (the screen's `End`) caps the
   date a payment is *due*; the rolling window (`today + RECURRING_TXN_HORIZON_MONTHS`, raised to
   `generate_through`) and the ten-year ceiling cap the date it *lands*. So a payment due on a weekend
