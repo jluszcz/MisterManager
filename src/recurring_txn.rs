@@ -1200,8 +1200,9 @@ mod tests {
         );
     }
 
-    /// An end date behind today is a recurring transaction that is over: it
-    /// is counted as such and nothing about it is written.
+    /// A recurring transaction whose end date, rolled to a business day, is
+    /// behind today is over: it is counted as such and nothing about it is
+    /// written.
     #[test]
     fn a_rule_whose_end_has_passed_is_skipped() {
         let db = db::open_in_memory().unwrap();

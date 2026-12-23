@@ -563,7 +563,7 @@ const RECURRING_TXNS: [Entry; 7] = [
     Entry {
         key: "x",
         label: Label::Own("extend"),
-        detail: "Ask for a date, then write every recurring transaction whose end date has not passed out to it. Opens one rolling window past the furthest reach; one ending sooner stops at its end, and a date more than ten years out is refused.",
+        detail: "Ask for a date, then write every recurring transaction that has not ended out to it. A payment due on a weekend end date still lands on the Monday. Opens one rolling window past the furthest reach; one ending sooner stops at its end, and a date more than ten years out is refused.",
     },
     Entry {
         key: "P",
