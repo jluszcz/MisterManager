@@ -285,11 +285,13 @@ fn regenerate_within(
 
     let legs = legs(db, recurring_txn)?;
     let to = horizon(db, recurring_txn, today)?;
+    // Read out to the Monday when `to` is a weekend: a payment due on `to`
+    // lands past it, and a correction on that due date is still that payment.
     let mut occurrences = schedule::occurrences_due(
         recurring_txn.anchor_date,
         step(recurring_txn.cadence),
         today,
-        to,
+        business_day::on_or_after(to)?,
     )?;
     // An occurrence is accounted for by a row on either of its dates: where
     // it lands, or the weekend day it was due -- which is where a row adopted
@@ -297,10 +299,11 @@ fn regenerate_within(
     // only the landed date would release or skip that row and insert a second
     // payment beside it.
     //
-    // Read before the end drops any: a correction on a payment just past the
-    // end is still that payment, and released it would be paid a second time
-    // once the end is cleared.
+    // Read before the window and the end drop any: a correction on a payment
+    // just past either is still that payment, and released it would be paid a
+    // second time once the window reaches it or the end is cleared.
     let scheduled: HashSet<NaiveDate> = occurrences.iter().flat_map(|o| [o.due, o.lands]).collect();
+    occurrences.retain(|o| o.lands <= to);
     // `to` reaches the Monday after a weekend end, where a payment due over
     // that weekend but past the end would land too.
     if let Some(end) = recurring_txn.horizon {
@@ -1834,6 +1837,105 @@ mod tests {
             over_the_november_weekend(&db),
             vec![(day(2026, 11, 1), checking, Cents(-120_000), false, None)]
         );
+    }
+
+    /// The 11-01 occurrence corrected onto the Sunday it was due while the
+    /// window reached the Monday, then regenerated with the window ending on
+    /// that Sunday. The row is still that payment; the correction leaves
+    /// nothing adoption would match, so released it would be paid again.
+    #[test]
+    fn a_correction_on_a_weekend_due_date_the_window_ends_on_stays_owned() {
+        let today = day(2026, 8, 1);
+        // The window ending on the Sunday as the rolling one, as an extension
+        // past it, and as the rolling one with the end on the same day.
+        let narrowings: [(&str, i64, Option<NaiveDate>, Option<NaiveDate>); 3] = [
+            ("rolling", 3, None, None),
+            ("extended", 1, Some(day(2026, 11, 1)), None),
+            ("ending", 3, None, Some(day(2026, 11, 1))),
+        ];
+        let corrections: [fn(&mut NewTxn, AccountId); 2] = [
+            |edit, _| edit.description = "Mortgage, confirmed".to_string(),
+            |edit, savings| edit.account_id = savings,
+        ];
+        for (name, months, through, end) in narrowings {
+            for correct in corrections {
+                let (db, checking, id) = fresh();
+                let savings =
+                    account::insert(&db, "SAV", "Rainy Day", Kind::Cash, 0, None).unwrap();
+                setting::set(&db, key::RECURRING_TXN_HORIZON_MONTHS, 4).unwrap();
+                regenerate(&db, id, today).unwrap();
+                let row = november_to_the_second(&db).remove(0);
+                assert_eq!(row.date, day(2026, 11, 2));
+                let row_id = row.id;
+                let mut edit = row.into_new();
+                edit.date = day(2026, 11, 1);
+                correct(&mut edit, savings);
+                txn::update(&db, row_id, &edit).unwrap();
+                let corrected = november_to_the_second(&db);
+
+                setting::set(&db, key::RECURRING_TXN_HORIZON_MONTHS, months).unwrap();
+                if let Some(through) = through {
+                    recurring_txn::set_generate_through(&db, id, through).unwrap();
+                }
+                let mut new = mortgage(checking);
+                new.horizon = end;
+                recurring_txn::update(&db, id, &new).unwrap();
+                regenerate_twice_on(&db, id, today);
+                assert_eq!(november_to_the_second(&db), corrected, "{name}, narrowed");
+
+                setting::set(&db, key::RECURRING_TXN_HORIZON_MONTHS, 4).unwrap();
+                regenerate_twice_on(&db, id, today);
+                assert_eq!(november_to_the_second(&db), corrected, "{name}, widened");
+            }
+        }
+    }
+
+    /// Ten years on from 2026-11-01 is a Saturday, and the payment due on it
+    /// lands on Monday 2036-11-03.
+    #[test]
+    fn a_correction_on_a_weekend_due_date_at_the_ten_year_ceiling_stays_owned() {
+        let (db, checking, id) = fresh();
+        let mut new = mortgage(checking);
+        new.horizon = None;
+        recurring_txn::update(&db, id, &new).unwrap();
+        setting::set(&db, key::RECURRING_TXN_HORIZON_MONTHS, 120).unwrap();
+        regenerate(&db, id, day(2026, 11, 3)).unwrap();
+        let row = rows(&db)
+            .into_iter()
+            .find(|t| t.date == day(2036, 11, 3))
+            .unwrap();
+        let row_id = row.id;
+        let mut edit = row.into_new();
+        edit.date = day(2036, 11, 1);
+        edit.description = "Mortgage, confirmed".to_string();
+        txn::update(&db, row_id, &edit).unwrap();
+
+        for today in [day(2026, 11, 1), day(2026, 11, 3)] {
+            regenerate_twice_on(&db, id, today);
+
+            let last: Vec<(NaiveDate, Option<RecurringTxnId>)> = rows(&db)
+                .iter()
+                .filter(|t| t.date >= day(2036, 11, 1))
+                .map(|t| (t.date, t.recurring_txn_id))
+                .collect();
+            assert_eq!(last, vec![(day(2036, 11, 1), Some(id))], "{today}");
+        }
+    }
+
+    #[test]
+    fn a_payment_due_on_a_weekend_the_window_ends_on_waits_until_it_reaches_the_monday() {
+        let (db, _, id) = fresh();
+
+        for (today, expected) in [
+            (day(2026, 8, 1), vec![]),
+            (day(2026, 8, 2), vec![day(2026, 11, 2)]),
+        ] {
+            regenerate_twice_on(&db, id, today);
+
+            let november: Vec<NaiveDate> =
+                november_to_the_second(&db).iter().map(|t| t.date).collect();
+            assert_eq!(november, expected, "{today}");
+        }
     }
 
     /// One occurrence claims one row, and the one already on the Monday comes
