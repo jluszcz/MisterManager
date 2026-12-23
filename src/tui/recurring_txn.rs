@@ -230,6 +230,9 @@ pub struct RecurringTxnForm {
     pub focus: RecurringTxnField,
     description: Field,
     amount: Field,
+    /// The last accepted suggestion's amount, signed as its ledger had it,
+    /// which [`RecurringTxnForm::fill_amount`] spells for the current `To`.
+    suggested: Option<Cents>,
     anchor: DateField,
     horizon: DateField,
     account: AccountChoice,
@@ -251,6 +254,7 @@ impl RecurringTxnForm {
             focus: RecurringTxnField::Description,
             description: Field::default(),
             amount: Field::default(),
+            suggested: None,
             anchor: DateField::today(today),
             horizon: DateField::blank(today),
             to_accounts: accounts.clone(),
@@ -279,6 +283,7 @@ impl RecurringTxnForm {
             focus: RecurringTxnField::Description,
             description: Field::given(txn.description.clone()),
             amount: Field::given(txn.cents.to_string()),
+            suggested: None,
             anchor: DateField::given(today, Some(txn.anchor_date)),
             horizon: DateField::given(today, txn.horizon),
             // A transfer whose destination is gone opens on `—` rather than
@@ -340,6 +345,24 @@ impl RecurringTxnForm {
         self.to.checked_sub(1).and_then(|i| self.to_accounts.get(i))
     }
 
+    /// Fill an amount the owner has not touched from the suggestion: its
+    /// magnitude for a transfer, since its sign is only that of the leg it
+    /// was read off, and as signed otherwise.
+    ///
+    /// Worked out from the suggestion each time rather than by editing the
+    /// text, because the arrows step `To` over accounts on the way to `—`,
+    /// and a sign dropped from the text there could not be put back.
+    fn fill_amount(&mut self) {
+        let Some(cents) = self.suggested.filter(|_| !self.amount.is_touched()) else {
+            return;
+        };
+        let cents = match self.to_account() {
+            Some(_) => Cents(cents.0.abs()),
+            None => cents,
+        };
+        self.amount.fill(cents.to_string());
+    }
+
     pub fn commit(&self) -> Result<NewRecurringTxn> {
         let account = self
             .account
@@ -383,7 +406,8 @@ impl FormFields for RecurringTxnForm {
         match self.focus {
             RecurringTxnField::Account => self.account.step(step),
             RecurringTxnField::To => {
-                self.to = step_index(self.to, self.to_accounts.len() + 1, step.direction())
+                self.to = step_index(self.to, self.to_accounts.len() + 1, step.direction());
+                self.fill_amount();
             }
             RecurringTxnField::Cadence => {
                 self.cadence = step_index(self.cadence, Cadence::ALL.len(), step.direction())
@@ -425,15 +449,8 @@ impl FormFields for RecurringTxnForm {
     /// an amount the user typed and then cleared is not.
     fn apply_suggestion(&mut self, hit: &Suggestion) {
         self.description.fill(hit.description.clone());
-        if !self.amount.is_touched() {
-            // A transfer's amount is a magnitude; a suggestion off one leg of
-            // a past one is signed by that leg's ledger.
-            let cents = match self.to_account() {
-                Some(_) => Cents(hit.cents.0.abs()),
-                None => hit.cents,
-            };
-            self.amount.fill(cents.to_string());
-        }
+        self.suggested = Some(hit.cents);
+        self.fill_amount();
         self.account.take(hit);
     }
 }
@@ -1165,6 +1182,87 @@ mod tests {
             "Mortgage"
         );
         assert_eq!(form.display(RecurringTxnField::Amount).plain_text(), "");
+    }
+
+    /// A form holding a suggested withdrawal, focused on `To` at its `—`.
+    fn suggested_withdrawal() -> RecurringTxnForm {
+        let mut form = RecurringTxnForm::add(accounts(), today()).unwrap();
+        typed(&mut form, RecurringTxnField::Description, "Swe");
+        form.apply_suggestion(&suggestion("Sweep", AccountId(1), -25_000));
+        walk_until!(form.focus == RecurringTxnField::To, form.next_field());
+        form
+    }
+
+    /// Which of the two came first says nothing about the amount: a
+    /// transfer's is a magnitude either way.
+    #[test]
+    fn choosing_to_after_accepting_a_negative_suggestion_makes_a_transfer_that_commits() {
+        let mut form = suggested_withdrawal();
+        walk_until!(
+            form.to_account().is_some_and(|a| a.id == AccountId(2)),
+            form.choice(Step::NEXT)
+        );
+
+        let new = form.commit().unwrap();
+
+        assert_eq!(new.to_account_id, Some(AccountId(2)));
+        assert_eq!(new.cents, Cents(25_000));
+    }
+
+    /// The arrows pass over accounts on the way back to `—`, and a withdrawal
+    /// that came back a deposit would be written without a word.
+    #[test]
+    fn cycling_to_back_to_none_leaves_a_suggested_withdrawal_a_withdrawal() {
+        let mut form = suggested_withdrawal();
+        form.choice(Step::NEXT);
+        assert_eq!(
+            form.display(RecurringTxnField::Amount).plain_text(),
+            "250.00"
+        );
+        walk_until!(form.to_account().is_none(), form.choice(Step::NEXT));
+
+        let new = form.commit().unwrap();
+
+        assert_eq!(new.to_account_id, None);
+        assert_eq!(new.cents, Cents(-25_000));
+    }
+
+    /// The sign is the suggestion's even where a transfer never showed it.
+    #[test]
+    fn clearing_to_gives_a_suggestion_accepted_under_a_transfer_its_sign_back() {
+        let mut form = RecurringTxnForm::add(accounts(), today()).unwrap();
+        walk_until!(form.focus == RecurringTxnField::To, form.next_field());
+        form.choice(Step::NEXT);
+        form.apply_suggestion(&suggestion("Sweep", AccountId(1), -25_000));
+        assert_eq!(
+            form.display(RecurringTxnField::Amount).plain_text(),
+            "250.00"
+        );
+        walk_until!(form.to_account().is_none(), form.choice(Step::NEXT));
+
+        assert_eq!(form.commit().unwrap().cents, Cents(-25_000));
+    }
+
+    /// An amount the owner typed is theirs whatever `To` says, whether it was
+    /// typed into an empty field or over a suggestion.
+    #[test]
+    fn cycling_to_never_alters_an_amount_the_owner_typed() {
+        let mut empty = RecurringTxnForm::add(accounts(), today()).unwrap();
+        typed(&mut empty, RecurringTxnField::Amount, "-30");
+        let mut suggested = suggested_withdrawal();
+        walk_until!(
+            suggested.focus == RecurringTxnField::Amount,
+            suggested.next_field()
+        );
+        suggested.edit(backspace_key());
+
+        for (mut form, amount) in [(empty, "-30"), (suggested, "-250.0")] {
+            walk_until!(form.focus == RecurringTxnField::To, form.next_field());
+            for _ in 0..=accounts().len() {
+                form.choice(Step::NEXT);
+                assert_eq!(form.display(RecurringTxnField::Amount).plain_text(), amount);
+            }
+        }
     }
 
     /// An account the user chose is not the suggestion's to move.
