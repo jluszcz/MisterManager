@@ -6,6 +6,7 @@
 //! horizon, the adoption order, and what a cadence *is* all live here.
 
 use crate::calc::Paydays;
+use crate::calc::business_day;
 use crate::calc::schedule::{self, Step};
 use crate::db::goal::{self, BatchKind};
 use crate::db::recurring_txn::{self, Cadence, OwnedRow, RecurringTxn};
@@ -76,9 +77,9 @@ fn step(cadence: Cadence) -> Step {
 /// under three hundred rows.
 const MAX_HORIZON_MONTHS: i64 = 120;
 
-/// The last date `recurring_txn` may generate today: the rolling horizon,
-/// raised by any extension, then capped by the recurring transaction's own
-/// end.
+/// The last date a row of `recurring_txn` may land on if generated today: the
+/// rolling horizon, raised by any extension, then capped by ten years and by
+/// the recurring transaction's own end.
 ///
 /// The two dates on the row pull in opposite directions and neither can
 /// stand in for the other. `generate_through` is a **floor**: `x` asks for
@@ -87,12 +88,17 @@ const MAX_HORIZON_MONTHS: i64 = 120;
 /// `horizon` is a **cap**: the recurring transaction ends there, and no
 /// extension outlives it.
 ///
-/// Both are clamped to ten years out, from the same date: a floor nobody
-/// bounded would write a decade of rows per press.
+/// The end is the last date a payment may be **due**, where the others bound
+/// the date it **lands**. A payment due on a weekend end lands on the Monday
+/// after, so the cap here is the end rolled to a business day;
+/// [`regenerate_within`] drops whatever is due past the end itself.
+///
+/// The ten-year clamp holds the floor too: one nobody bounded would write a
+/// decade of rows per press.
 fn horizon(db: &Db, recurring_txn: &RecurringTxn, today: NaiveDate) -> Result<NaiveDate> {
     let reach = reach(db, recurring_txn, today)?.min(furthest(today)?);
     Ok(match recurring_txn.horizon {
-        Some(end) => reach.min(end),
+        Some(end) => reach.min(business_day::on_or_after(end)?),
         None => reach,
     })
 }
@@ -136,8 +142,9 @@ pub struct Extended {
     /// How many were regenerated out to the date asked for -- or to their
     /// own end, where that comes first.
     pub extended: usize,
-    /// How many were passed over because their end date is already behind
-    /// today: there is nothing left of them to write out.
+    /// How many were passed over because a payment due on their end date
+    /// would already have landed before today: there is nothing left of them
+    /// to write out.
     pub ended: usize,
     /// The regeneration of the extended ones, summed as `G`'s is.
     pub report: Regenerated,
@@ -158,8 +165,10 @@ pub fn extend_default(db: &Db, today: NaiveDate) -> Result<NaiveDate> {
     Ok(add_months(furthest_reach, months)?.min(furthest(today)?))
 }
 
-/// Push every recurring transaction whose end date has not passed out to
-/// `until`, and regenerate each of them.
+/// Push every recurring transaction that has not ended out to `until`, and
+/// regenerate each of them. One has ended when its end date, rolled to a
+/// business day, is behind today: on the Monday after a weekend end there may
+/// still be a final payment to write.
 ///
 /// `until` is written as each one's `generate_through` floor uncapped by its
 /// own end, so moving that end out later reaches further without a second
@@ -184,7 +193,11 @@ pub fn extend_all(db: &Db, until: NaiveDate, today: NaiveDate) -> Result<Extende
     db.transaction(|db| {
         let mut done = Extended::default();
         for recurring_txn in recurring_txns {
-            if recurring_txn.horizon.is_some_and(|end| end < today) {
+            let last_landing = recurring_txn
+                .horizon
+                .map(business_day::on_or_after)
+                .transpose()?;
+            if last_landing.is_some_and(|date| date < today) {
                 done.ended += 1;
                 continue;
             }
@@ -261,12 +274,17 @@ fn regenerate_within(
 
     let legs = legs(db, recurring_txn)?;
     let to = horizon(db, recurring_txn, today)?;
-    let occurrences = schedule::occurrences_due(
+    let mut occurrences = schedule::occurrences_due(
         recurring_txn.anchor_date,
         step(recurring_txn.cadence),
         today,
         to,
     )?;
+    // `to` reaches the Monday after a weekend end, where a payment due over
+    // that weekend but past the end would land too.
+    if let Some(end) = recurring_txn.horizon {
+        occurrences.retain(|o| o.due <= end);
+    }
     // What the recurring transaction still owns is what step 1 left. A row on
     // an occurrence's date accounts for one of its legs; `adopt`'s
     // `recurring_txn_id IS NULL` guard would never reclaim it, so asking would
@@ -918,6 +936,59 @@ mod tests {
         assert_eq!(dates, vec![day(2026, 9, 1), day(2026, 10, 1)]);
     }
 
+    /// A database holding the mortgage anchored on `anchor` and ending on
+    /// Saturday 2026-08-15, with no rows.
+    fn ending_on_a_saturday(anchor: NaiveDate) -> (Db, RecurringTxnId) {
+        let db = db::open_in_memory().unwrap();
+        let checking = account::insert(&db, "CHK", "Everyday", Kind::Cash, 0, None).unwrap();
+        let mut new = mortgage(checking);
+        new.anchor_date = anchor;
+        new.horizon = Some(day(2026, 8, 15));
+        let id = recurring_txn::insert(&db, &new).unwrap();
+        (db, id)
+    }
+
+    fn dates(db: &Db) -> Vec<NaiveDate> {
+        rows(db).iter().map(|t| t.date).collect()
+    }
+
+    #[test]
+    fn a_payment_due_on_a_weekend_end_date_is_still_written_on_the_monday() {
+        let (db, id) = ending_on_a_saturday(day(2026, 7, 15));
+
+        regenerate_twice_on(&db, id, day(2026, 8, 1));
+
+        assert_eq!(dates(&db), vec![day(2026, 8, 17)]);
+    }
+
+    #[test]
+    fn a_payment_due_after_a_weekend_end_date_is_not_written() {
+        for anchor in [day(2026, 8, 17), day(2026, 8, 16)] {
+            let (db, id) = ending_on_a_saturday(anchor);
+
+            regenerate_twice_on(&db, id, day(2026, 8, 1));
+
+            assert_eq!(dates(&db), vec![], "anchored {anchor}");
+        }
+    }
+
+    #[test]
+    fn extending_on_the_monday_after_a_weekend_end_writes_the_final_payment() {
+        for (today, extended, ended, expected) in [
+            (day(2026, 8, 17), 1, 0, vec![day(2026, 8, 17)]),
+            (day(2026, 8, 18), 0, 1, vec![]),
+        ] {
+            let (db, _) = ending_on_a_saturday(day(2026, 7, 15));
+
+            for _ in 0..2 {
+                let done = extend_all(&db, day(2026, 12, 1), today).unwrap();
+
+                assert_eq!((done.extended, done.ended), (extended, ended), "{today}");
+                assert_eq!(dates(&db), expected, "{today}");
+            }
+        }
+    }
+
     /// A recurring transaction that does not end still stops at the rolling
     /// horizon.
     #[test]
@@ -1351,9 +1422,13 @@ mod tests {
 
     /// Regenerates, then again, asserting the second run changes nothing.
     fn regenerate_twice(db: &Db, id: RecurringTxnId) {
-        regenerate(db, id, today()).unwrap();
+        regenerate_twice_on(db, id, today());
+    }
+
+    fn regenerate_twice_on(db: &Db, id: RecurringTxnId, today: NaiveDate) {
+        regenerate(db, id, today).unwrap();
         let once = contents(db);
-        regenerate(db, id, today()).unwrap();
+        regenerate(db, id, today).unwrap();
         assert_eq!(contents(db), once);
     }
 
@@ -1436,6 +1511,28 @@ mod tests {
         assert_eq!(
             september_legs(&db),
             vec![(savings, Cents(-20_000)), (savings, Cents(20_000))]
+        );
+    }
+
+    #[test]
+    fn a_transfers_destination_leg_moved_to_a_third_account_is_not_written_again() {
+        let db = db::open_in_memory().unwrap();
+        let checking = account::insert(&db, "CHK", "Everyday", Kind::Cash, 0, None).unwrap();
+        let savings = account::insert(&db, "SAV", "Rainy Day", Kind::Cash, 0, None).unwrap();
+        let nest = account::insert(&db, "NST", "Nest Egg", Kind::Cash, 0, None).unwrap();
+        let mut new = mortgage(checking);
+        new.description = "Sweep".to_string();
+        new.cents = Cents(20_000);
+        new.to_account_id = Some(savings);
+        let id = recurring_txn::insert(&db, &new).unwrap();
+        regenerate(&db, id, today()).unwrap();
+        move_september_row(&db, savings, nest);
+
+        regenerate_twice(&db, id);
+
+        assert_eq!(
+            september_legs(&db),
+            vec![(checking, Cents(-20_000)), (nest, Cents(20_000))]
         );
     }
 
