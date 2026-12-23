@@ -259,12 +259,6 @@ fn regenerate_within(
     //    a corrected row is never clobbered.
     let removed = recurring_txn::release_generated(db, recurring_txn.id, today)?;
 
-    // Whatever the recurring transaction still owns is exactly what step 1 was
-    // told not to touch: a hand-corrected row that already accounts for its
-    // occurrence. `adopt`'s `recurring_txn_id IS NULL` guard would never
-    // reclaim it anyway, so asking would only end in a duplicate insert for
-    // the same date.
-    let owned = recurring_txn::owned_dates(db, recurring_txn.id, today)?;
     let legs = legs(db, recurring_txn)?;
     let to = horizon(db, recurring_txn, today)?;
     let occurrences = schedule::occurrences_due(
@@ -273,6 +267,15 @@ fn regenerate_within(
         today,
         to,
     )?;
+    // Whatever the recurring transaction still owns is what step 1 left: a
+    // row that already accounts for its occurrence. `adopt`'s
+    // `recurring_txn_id IS NULL` guard would never reclaim it anyway, so
+    // asking would only end in a duplicate insert for the same date.
+    //
+    // Read back to the earliest due date, not just to today: a row on a
+    // weekend due day is behind today by the time its occurrence lands.
+    let owned_from = occurrences.first().map_or(today, |o| o.due.min(today));
+    let owned = recurring_txn::owned_dates(db, recurring_txn.id, owned_from)?;
     // An occurrence is accounted for by a row on either of its dates: where
     // it lands, or the weekend day it was due -- which is where the workbook,
     // or a correction made before the roll, may already have put it. Reading
@@ -282,13 +285,13 @@ fn regenerate_within(
 
     // 1b. A correction the schedule no longer produces accounts for nothing,
     //     so it goes back to the ledger unowned rather than blocking the
-    //     insert of the occurrence it was moved off. Bounded by `to`: a row
-    //     owned beyond a shrunken horizon is out of this run's reach, not
-    //     stranded.
+    //     insert of the occurrence it was moved off. Bounded by `today`, since
+    //     history is never rewritten, and by `to`: a row owned beyond a
+    //     shrunken horizon is out of this run's reach, not stranded.
     let stranded: Vec<NaiveDate> = owned
         .iter()
         .map(|(date, _)| *date)
-        .filter(|date| *date <= to && !scheduled.contains(date))
+        .filter(|date| (today..=to).contains(date) && !scheduled.contains(date))
         .collect::<std::collections::BTreeSet<_>>()
         .into_iter()
         .collect();
@@ -747,6 +750,96 @@ mod tests {
         assert_eq!(november.len(), 1, "{november:?}");
         assert_eq!(november[0].recurring_txn_id, Some(id));
         assert!(november[0].edited);
+    }
+
+    /// What a regeneration leaves behind, short of the row ids: an unedited
+    /// row is deleted and written again, so its id is not stable.
+    fn contents(db: &Db) -> Vec<(NaiveDate, Cents, bool, Option<RecurringTxnId>)> {
+        rows(db)
+            .iter()
+            .map(|t| (t.date, t.cents, t.edited, t.recurring_txn_id))
+            .collect()
+    }
+
+    fn november_to_the_second(db: &Db) -> Vec<Txn> {
+        rows(db)
+            .into_iter()
+            .filter(|t| (day(2026, 11, 1)..=day(2026, 11, 2)).contains(&t.date))
+            .collect()
+    }
+
+    /// The 11-01 occurrence is due on a Sunday and lands on the Monday, so on
+    /// the Monday its row is already behind today.
+    #[test]
+    fn a_row_owned_on_a_weekend_due_date_now_past_is_not_paid_again_on_the_monday() {
+        let (db, checking, id) = fresh();
+        write(&db, checking, day(2026, 11, 1), -120_000, "Mortgage");
+        regenerate(&db, id, today()).unwrap();
+
+        regenerate(&db, id, day(2026, 11, 2)).unwrap();
+
+        let november = november_to_the_second(&db);
+        assert_eq!(november.len(), 1, "{november:?}");
+        assert_eq!(november[0].date, day(2026, 11, 1));
+        assert_eq!(november[0].recurring_txn_id, Some(id));
+        let once = contents(&db);
+        regenerate(&db, id, day(2026, 11, 2)).unwrap();
+        assert_eq!(contents(&db), once);
+    }
+
+    #[test]
+    fn a_correction_owned_on_a_weekend_due_date_now_past_is_not_paid_again() {
+        let (db, checking, id) = fresh();
+        write(&db, checking, day(2026, 11, 1), -300_000, "Mortgage");
+        regenerate(&db, id, today()).unwrap();
+
+        let report = regenerate(&db, id, day(2026, 11, 2)).unwrap();
+
+        assert_eq!(report.released, 0);
+        let november = november_to_the_second(&db);
+        assert_eq!(november.len(), 1, "{november:?}");
+        assert_eq!(november[0].date, day(2026, 11, 1));
+        assert_eq!(november[0].cents, Cents(-300_000));
+        assert_eq!(november[0].recurring_txn_id, Some(id));
+        assert!(november[0].edited);
+        let once = contents(&db);
+        regenerate(&db, id, day(2026, 11, 2)).unwrap();
+        assert_eq!(contents(&db), once);
+    }
+
+    /// The owned rows read reaches back to the 08-15 due date, which puts the
+    /// 08-16 row in view; being behind today, it is history.
+    #[test]
+    fn a_past_row_off_the_schedule_is_never_released() {
+        let db = db::open_in_memory().unwrap();
+        let checking = account::insert(&db, "CHK", "Everyday", Kind::Cash, 0, None).unwrap();
+        let mut new = mortgage(checking);
+        new.anchor_date = day(2026, 8, 15);
+        let id = recurring_txn::insert(&db, &new).unwrap();
+        let monday = day(2026, 8, 17);
+        write(&db, checking, day(2026, 8, 16), -300_000, "Mortgage");
+        recurring_txn::adopt(
+            &db,
+            id,
+            day(2026, 8, 16),
+            checking,
+            "Mortgage",
+            Cents(-120_000),
+        )
+        .unwrap();
+
+        let report = regenerate(&db, id, monday).unwrap();
+
+        assert_eq!(report.released, 0);
+        let past = rows(&db)
+            .into_iter()
+            .find(|t| t.date == day(2026, 8, 16))
+            .unwrap();
+        assert_eq!(past.recurring_txn_id, Some(id));
+        assert!(past.edited);
+        let once = contents(&db);
+        assert_eq!(regenerate(&db, id, monday).unwrap().released, 0);
+        assert_eq!(contents(&db), once);
     }
 
     /// Rows the workbook pre-entered beyond the horizon stay unclaimed and

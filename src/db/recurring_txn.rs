@@ -405,13 +405,13 @@ pub fn adopt(
 /// two rows on one date, and a leg is accounted for only by a row on its own
 /// account.
 ///
-/// Called after [`release_generated`], so whatever the recurring transaction
-/// still owns from that date onward is exactly the set of hand-corrected rows
-/// `release_generated` was told not to touch. Each one already accounts for
-/// its occurrence -- `regenerate_within` skips generating a second row for the
-/// same date rather than asking [`adopt`] to reclaim a row this recurring
-/// transaction already holds, which its `recurring_txn_id IS NULL` guard
-/// refuses.
+/// Called after [`release_generated`], so what the recurring transaction still
+/// owns is the set of rows `release_generated` was told not to touch: the
+/// hand-corrected ones, and any dated before the day it released from. Each one
+/// already accounts for its occurrence -- `regenerate_within` skips generating
+/// a second row for the same date rather than asking [`adopt`] to reclaim a
+/// row this recurring transaction already holds, which its
+/// `recurring_txn_id IS NULL` guard refuses.
 pub fn owned_dates(
     db: &Db,
     id: RecurringTxnId,
