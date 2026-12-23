@@ -308,7 +308,7 @@ const SAVINGS: [Entry; 17] = [
     Entry {
         key: "U",
         label: Label::Own("undo"),
-        detail: "Undo the most recent batch by insert order. Never an Import batch: that one holds every opening balance in the database.",
+        detail: "Undo the most recent batch by insert order. Never an Import batch: that one holds every opening balance in the database. Refused once a goal the batch moved money for has closed.",
     },
     Entry {
         key: "n",

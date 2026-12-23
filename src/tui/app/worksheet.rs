@@ -266,6 +266,7 @@ impl App {
             self.status = "nothing to undo".to_string();
             return Ok(());
         };
+        goal::ensure_undoable(&self.db, batch.id)?;
         let shares = goal::batch_shares(&self.db, batch.id)?;
         // What landed, rather than the net. A goal transfer's two legs
         // cancel, so a net would offer "0.00" as the whole account of what is
@@ -778,6 +779,26 @@ mod tests {
         assert!(app.modal.is_none());
         assert_eq!(app.savings.rows()[1].current, before);
         assert!(goal::most_recent_batch(&app.db).unwrap().is_none());
+    }
+
+    /// The refusal arrives before the question: a dialog whose `y` can only
+    /// fail is not worth opening.
+    #[test]
+    fn capital_u_refuses_a_batch_with_a_share_in_a_goal_closed_since() {
+        let mut app = app();
+        press(&mut app, KeyCode::Char('4'));
+        // Row 1 is Vacation 2027, the only goal the prefill moves.
+        let funded = app.savings.rows()[1].goal_id;
+        press(&mut app, KeyCode::Char('A'));
+        press(&mut app, KeyCode::Enter);
+        goal::move_value(&app.db, funded, None, today()).unwrap();
+        app.reload().unwrap();
+
+        press(&mut app, KeyCode::Char('U'));
+
+        assert!(app.modal.is_none(), "a confirmation opened");
+        assert!(app.status.contains("has since closed"), "{}", app.status);
+        assert_eq!(goal::balance(&app.db, funded).unwrap(), Cents::ZERO);
     }
 
     /// A goal transfer is the one batch whose legs cancel, so the net is

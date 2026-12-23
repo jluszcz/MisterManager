@@ -436,7 +436,8 @@ the code. The same rule governs each module `AGENTS.md` against the code beneath
   and the history modal must agree on what fits; the derivation is on the constant.
 - **One worksheet commit is one `batch`, and every row carries `BatchKind::note` as its
   description.** `U` undoes the most recent batch and **never an `Import` batch**, which holds every
-  opening balance. No two kinds may share a note.
+  opening balance. It refuses one that moved money for a goal closed since (`goal::ensure_undoable`).
+  No two kinds may share a note.
 - **An allocation never leaves the goal it was written against.** `goal::allocations`,
   `update_allocation` and `delete_allocation` are the only single-row readers and writers; editing
   is allowed whatever wrote the row, re-pointing is not.
