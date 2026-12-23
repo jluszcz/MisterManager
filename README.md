@@ -265,10 +265,11 @@ ledger colors it: a negative cash rule is money gone and draws red, a negative c
 card being paid down and draws green.
 
 Regeneration adopts a matching unclaimed row before inserting, so the first `g` after an import
-claims what the workbook already held instead of duplicating it. A row it owns on a date the
-schedule no longer produces — the mortgage moved by hand from the 1st to the 5th — is *released*
-back to the ledger rather than deleted, and so are every one of a rule's rows when `d` deletes it. A
-delete never moves a balance.
+claims what the workbook already held instead of duplicating it. A row claimed on a weekend still to
+come moves to the Monday the payment lands on. A row it owns on a date the schedule no longer
+produces — the mortgage moved by hand from the 1st to the 5th — is *released* back to the ledger
+rather than deleted, and so are every one of a rule's rows when `d` deletes it. A delete never moves
+a balance.
 
 ### Typing
 
