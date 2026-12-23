@@ -382,6 +382,7 @@ pub(super) fn retirement() -> Retirement {
             account: crate::account_label::Account::named(&accounts, AccountId(3)),
             treatment: TaxTreatment::TaxDeferred,
             tax_free: Cents::ZERO,
+            tax_free_exact: 0,
             tax_free_share: crate::rate::BasisPoints::ZERO,
             balance: saved,
         }],

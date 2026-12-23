@@ -432,6 +432,14 @@ impl TaxFreePart {
             TaxFreePart::Amount(a) => a.min(balance).max(Cents::ZERO),
         }
     }
+
+    /// The same with nothing rounded off, in ten-thousandths of a cent.
+    fn exact_amount_of(self, balance: Cents) -> i128 {
+        match self {
+            TaxFreePart::Percent(p) => p.of_exact(balance),
+            TaxFreePart::Amount(_) => BasisPoints::ONE.of_exact(self.amount_of(balance)),
+        }
+    }
 }
 
 impl Account {
@@ -439,6 +447,16 @@ impl Account {
     /// held tax-free.
     pub fn tax_free_amount(&self, balance: Cents) -> Cents {
         tax_free_amount(self.tax_treatment, self.tax_free, balance)
+    }
+
+    /// The same with nothing rounded off, in ten-thousandths of a cent: what
+    /// a sum across accounts is judged against a target by, since each
+    /// account's [`Account::tax_free_amount`] drops up to a cent.
+    pub fn tax_free_exact(&self, balance: Cents) -> i128 {
+        match (self.tax_treatment, self.tax_free) {
+            (Some(TaxTreatment::TaxFree), _) => BasisPoints::ONE.of_exact(balance),
+            (_, part) => part.map_or(0, |p| p.exact_amount_of(balance)),
+        }
     }
 
     /// The same as a share of `balance`.
