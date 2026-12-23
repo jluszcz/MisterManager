@@ -381,8 +381,11 @@ pub fn insert_batch(db: &Db, kind: BatchKind, date: NaiveDate) -> Result<BatchId
 /// leaves the target where it stood as well as the money. Added back rather
 /// than restored to a stored figure, so an edit made to the base since is
 /// kept.
+///
+/// Refuses what [`ensure_undoable`] refuses, and then deletes nothing.
 pub fn delete_batch(db: &Db, batch_id: BatchId) -> Result<()> {
     db.transaction(|db| {
+        ensure_undoable(db, batch_id)?;
         if let Some((goal_id, cents)) = lowered_base(db, batch_id)? {
             db.conn.execute(
                 "UPDATE goal SET base_cents = base_cents + ?2 WHERE id = ?1",
@@ -397,6 +400,26 @@ pub fn delete_batch(db: &Db, batch_id: BatchId) -> Result<()> {
             .execute("DELETE FROM batch WHERE id = ?1", params![batch_id])?;
         Ok(())
     })
+}
+
+/// Refuse a batch that moved money for a goal closed since.
+///
+/// The ending took the goal's whole balance, this batch's share included, so
+/// deleting the share would leave the difference on a goal no listing shows
+/// and count the same money twice wherever the ending sent it.
+///
+/// Public so the undo can be refused before it is offered; [`delete_batch`]
+/// asks again under its own write.
+pub fn ensure_undoable(db: &Db, batch_id: BatchId) -> Result<()> {
+    for (goal_id, cents) in batch_shares(db, batch_id)? {
+        let goal = get(db, goal_id)?.with_context(|| format!("no goal with id {goal_id}"))?;
+        ensure!(
+            !goal.closed || cents == Cents::ZERO,
+            "the last batch moved money for {:?}, which has since closed, so it cannot be undone",
+            crate::demo::text(&goal.name)
+        );
+    }
+    Ok(())
 }
 
 pub fn insert_allocation(
@@ -2382,6 +2405,53 @@ mod tests {
         delete_batch(&db, batch).unwrap();
         assert_eq!(balance(&db, a).unwrap(), Cents::ZERO);
         assert_eq!(balance(&db, b).unwrap(), Cents::ZERO);
+    }
+
+    /// Closing a goal empties it, so taking a batch's share back out would
+    /// leave a negative balance on a goal no listing shows.
+    #[test]
+    fn undoing_a_batch_with_a_share_in_a_goal_closed_since_is_refused_whole() {
+        let db = db::open_in_memory().unwrap();
+        let savings = account::insert(&db, "SAV", "Rainy Day", Kind::Cash, 0, None).unwrap();
+        let couch = insert(&db, &new_goal("Couch", savings, 1_000)).unwrap();
+        let rug = insert(&db, &new_goal("Rug", savings, 1_000)).unwrap();
+        let batch = insert_allocations(
+            &db,
+            BatchKind::Paycheck,
+            day(2026, 8, 28),
+            &[(couch, Cents(10_000)), (rug, Cents(20_000))],
+            None,
+        )
+        .unwrap();
+        move_value(&db, couch, None, day(2026, 8, 29)).unwrap();
+
+        let refusal = delete_batch(&db, batch).unwrap_err().to_string();
+
+        assert!(refusal.contains("Couch"), "{refusal}");
+        assert_eq!(balance(&db, couch).unwrap(), Cents::ZERO);
+        assert_eq!(balance(&db, rug).unwrap(), Cents(20_000));
+        assert_eq!(most_recent_batch(&db).unwrap().unwrap().id, batch);
+    }
+
+    #[test]
+    fn a_batch_that_moved_nothing_for_a_closed_goal_can_still_be_undone() {
+        let db = db::open_in_memory().unwrap();
+        let savings = account::insert(&db, "SAV", "Rainy Day", Kind::Cash, 0, None).unwrap();
+        let couch = insert(&db, &new_goal("Couch", savings, 1_000)).unwrap();
+        let rug = insert(&db, &new_goal("Rug", savings, 1_000)).unwrap();
+        let batch = insert_allocations(
+            &db,
+            BatchKind::Paycheck,
+            day(2026, 8, 28),
+            &[(couch, Cents::ZERO), (rug, Cents(20_000))],
+            None,
+        )
+        .unwrap();
+        move_value(&db, couch, None, day(2026, 8, 29)).unwrap();
+
+        delete_batch(&db, batch).unwrap();
+
+        assert_eq!(balance(&db, rug).unwrap(), Cents::ZERO);
     }
 
     /// All or nothing: a half-written payday would leave the container's

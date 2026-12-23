@@ -95,7 +95,8 @@ one across containers would move a goal's value with no cash moved between the a
 misdirected allocation is deleted here and re-entered with `a` on the right goal.
 
 `A` opens the allocation worksheet for the container — one amount, a line per goal, and a live
-remaining counter, committed as a single batch that `U` takes back whole. `/N` there sets the
+remaining counter, committed as a single batch that `U` takes back whole, unless a goal it moved
+money for has closed since. `/N` there sets the
 selected lines to a fraction of the amount, dividing again as each digit lands, and `Esc` finishes
 the divisor. `i` posts interest from
 the container's unallocated remainder, and `n` opens a blank goal (`n`, not `a`, which this screen
