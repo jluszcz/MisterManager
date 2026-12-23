@@ -300,6 +300,7 @@ impl Row {
             ),
             Landing::Nowhere => ("nowhere to spread".to_string(), String::new()),
             Landing::Withdrawal => ("withdrawal".to_string(), String::new()),
+            Landing::Closed => ("goal closed".to_string(), String::new()),
             Landing::Dangling { .. } => match w.line.destination() {
                 Destination::Account(_) => ("no such account".to_string(), String::new()),
                 _ => ("no such goal".to_string(), String::new()),
@@ -966,6 +967,14 @@ mod tests {
         );
         let row = destination(&planning, Line::Bills);
         assert_eq!(row.value, "no such goal");
+        assert_eq!(row.tone, Tone::Negative);
+    }
+
+    #[test]
+    fn a_line_on_a_closed_goal_says_so_in_red() {
+        let planning = screen_with(Line::Bills, Landing::Closed);
+        let row = destination(&planning, Line::Bills);
+        assert_eq!(row.value, "goal closed");
         assert_eq!(row.tone, Tone::Negative);
     }
 

@@ -113,7 +113,9 @@ A gate fills its goal before the split's shares reach their own lines, and takes
 goal still needs. The gates draw in the order shown: `Shift`+`↑`/`↓` moves one, and `e` chooses the
 goal it fills or switches it off, on a list that opens filtered to its goal's name until `Esc`
 clears it; `e` again, inside that list, renames the gate. A gate whose goal has been closed says so, and no payday is
-written until it is pointed at another.
+written until it is pointed at another. Where a line lands works the same way: one whose goal has
+been closed stops any payday it moves money in, until it is pointed at another goal or cleared, which
+makes its money a withdrawal.
 
 The split belongs to a named **split profile** — one for while a 401k is being funded and one for
 once it is maxed, say — and the Split heading names the one in use. With the cursor in the Split
