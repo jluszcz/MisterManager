@@ -459,9 +459,13 @@ the code. The same rule governs each module `AGENTS.md` against the code beneath
 
 - **Regeneration is release, skip, adopt, insert — in that order**, forward of today only, so
   history is never rewritten; `regenerate_within` says what goes wrong without each step. Adoption
-  is what makes `g` idempotent against an imported database. **Known gap**: a moved correction plus
-  the regenerated occurrence is still one row too many — nothing records which occurrence a row
-  replaced (that would need a `txn.occurrence_date` column).
+  is what makes the first `g` against an imported database duplicate nothing. **A second identical
+  row is a real extra payment**, so a leg the release took a row back for is written again rather
+  than adopted, and the extra row stays unowned. Nothing records that a row is extra: it is claimed
+  if the rule regenerates with no matching row of its own there — its row deleted by hand, or the
+  rule pointed elsewhere and back. **Known gap**: a moved correction plus the regenerated occurrence
+  is still one row too many — nothing records which occurrence a row replaced (that would need a
+  `txn.occurrence_date` column).
 - **An occurrence on a weekend lands on the Monday after, and the schedule does not follow it.** A
   row on the weekend *due* date still accounts for its occurrence, which is why
   `schedule::occurrences_due` carries both dates. Adoption moves such a row to the Monday, so the
