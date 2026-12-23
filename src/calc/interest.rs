@@ -7,10 +7,12 @@ use anyhow::{Context, Result, ensure};
 /// Those two requirements conflict, so this uses the largest-remainder
 /// (Hamilton) method: every bucket gets its floor share, then the leftover
 /// dollars go out one at a time to the buckets with the biggest fractional
-/// remainders. Each share therefore lands within one dollar of its exact
-/// value and, when every weight is non-negative, can never go negative. A
-/// negative weight breaks that guarantee, so a caller weighting by a goal
-/// balance clamps an overspent one to zero first.
+/// remainders. When every weight is non-negative, no share can go negative,
+/// and each lands less than a dollar plus the total's odd cents from its exact
+/// value: within a dollar for a whole-dollar total, but up to nearly two
+/// otherwise, because the cents are not divided and one bucket can take them
+/// on top of a leftover dollar. A negative weight breaks both guarantees, so a
+/// caller weighting by a goal balance clamps an overspent one to zero first.
 ///
 /// Dumping the whole leftover on the single largest share -- the way
 /// `Planning!D32` absorbs its plug -- is wrong here: when several buckets
@@ -27,7 +29,8 @@ use anyhow::{Context, Result, ensure};
 /// the largest fractional remainder among the buckets that weigh something.
 ///
 /// A bucket weighing nothing gets nothing, unless none weighs anything: there
-/// are no proportions then, and the first bucket takes the whole total.
+/// are no proportions then, so no exact value to be near, and the first bucket
+/// takes the whole total.
 pub fn pro_rata(total: Cents, balances: &[(i64, Cents)]) -> Result<Vec<(i64, Cents)>> {
     ensure!(
         total >= Cents::ZERO,
@@ -173,7 +176,8 @@ mod tests {
         );
     }
 
-    /// No share may drift more than a dollar from its exact proportion.
+    /// No share of a whole-dollar total may drift more than a dollar from its
+    /// exact proportion.
     #[test]
     fn every_share_stays_within_a_dollar_of_exact() {
         let balances = [(1, Cents(333)), (2, Cents(333)), (3, Cents(334))];
@@ -197,6 +201,17 @@ mod tests {
         let shares = split(total, &[(1, Cents(10_600_195)), (2, Cents(2_500_000))]);
         let sum: Cents = shares.iter().map(|(_, c)| *c).sum();
         assert_eq!(sum, total);
+    }
+
+    /// The odd cents follow the largest remainder, which is also first in line
+    /// for a leftover dollar, so one of three equal goals can take both.
+    #[test]
+    fn one_goal_can_take_both_the_leftover_dollar_and_the_residue() {
+        let shares = split(Cents(199), &[(1, Cents(1)), (2, Cents(1)), (3, Cents(1))]);
+        assert_eq!(
+            shares,
+            vec![(1, Cents(199)), (2, Cents::ZERO), (3, Cents::ZERO)]
+        );
     }
 
     /// When the dollars divide exactly every remainder ties at zero, an empty
