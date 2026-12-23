@@ -47,10 +47,12 @@ fn import_range(db: &Db, range: &SheetRange) -> Result<()> {
 
     let rate_bp = as_rate_bp(&at(1, 4)).context("Constants!E2 is not a sales tax rate")?;
     // `calc::tax` takes the rate as it is given, so one below zero would put
-    // every taxed goal's target under its own base.
+    // every taxed goal's target under its own base, and a percentage typed as a
+    // whole number would multiply it.
     ensure!(
-        rate_bp >= BasisPoints::ZERO,
-        "Constants!E2 is a sales tax rate below zero: {}%",
+        (BasisPoints::ZERO..BasisPoints::ONE).contains(&rate_bp),
+        "Constants!E2 is a sales tax rate of {}%, which is not at least 0% and \
+         below 100%: the cell holds a fraction, so 7% is 0.07 and not 7",
         rate_bp.exact_percent()
     );
     setting::set(db, key::TAX_RATE, rate_bp)?;
@@ -107,6 +109,41 @@ mod tests {
         assert_eq!(
             setting::get(&db, key::TAX_RATE).unwrap(),
             Some(BasisPoints::ZERO)
+        );
+    }
+
+    /// `1` and `7` are how 1% and 7% look typed as whole numbers, which is
+    /// what the error has to say back.
+    #[test]
+    fn a_sales_tax_rate_of_a_hundred_percent_or_more_in_the_sheet_is_refused_naming_its_cell() {
+        for (rate, figure) in [
+            (Data::Int(1), "100%"),
+            (Data::Int(7), "700%"),
+            (Data::Float(10.25), "1025%"),
+        ] {
+            let db = db::open_in_memory().unwrap();
+
+            let Err(err) = import_range(&db, &constants_sheet(rate, 26)) else {
+                panic!("a sales tax rate of {figure} was imported");
+            };
+
+            let err = format!("{err:#}");
+            assert!(err.contains("Constants!E2"), "{err}");
+            assert!(err.contains(figure), "{err}");
+            assert!(err.contains("7% is 0.07"), "{err}");
+            assert_eq!(setting::get(&db, key::TAX_RATE).unwrap(), None);
+        }
+    }
+
+    #[test]
+    fn a_sales_tax_rate_just_under_a_hundred_percent_in_the_sheet_is_imported() {
+        let db = db::open_in_memory().unwrap();
+
+        import_range(&db, &constants_sheet(Data::Float(0.9999), 26)).unwrap();
+
+        assert_eq!(
+            setting::get(&db, key::TAX_RATE).unwrap(),
+            Some(BasisPoints(9_999))
         );
     }
 

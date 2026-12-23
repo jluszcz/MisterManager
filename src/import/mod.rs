@@ -185,23 +185,40 @@ fn set_default_sources(db: &Db, defaults: &[(Source, AccountId)]) -> Result<()> 
 /// carries one unnamed set, and the owner's other profiles are theirs.
 ///
 /// Merged over what the profile already holds, so a sheet carrying only two
-/// of the three leaves the third standing; checked once all three are in,
-/// since that is the set the waterfall will divide. The whole import is one
-/// transaction, so a refusal here takes the rest of it with it.
+/// of the three leaves the third standing. Each share is checked as its cell
+/// is read, and the set once all three are in, since that is what the
+/// waterfall will divide. A refused total names the cells that supplied none of
+/// it, because the figure to correct may be the profile's. The whole import is
+/// one transaction, so a refusal here takes the rest of it with it.
 fn splits(db: &Db, cells: [Option<BasisPoints>; 3]) -> Result<()> {
     let profile = split_profile::active(db)?;
     let mut shares = profile.shares;
     let [fh, rt, inv] = cells;
-    for (share, cell) in [
-        (&mut shares.future_housing, fh),
-        (&mut shares.retirement, rt),
-        (&mut shares.investment, inv),
+    let mut kept = Vec::new();
+    for (share, pct, cell, label) in [
+        (&mut shares.future_housing, fh, "F25", "Future Housing"),
+        (&mut shares.retirement, rt, "F26", "Retirement"),
+        (&mut shares.investment, inv, "F27", "Investment"),
     ] {
-        if let Some(pct) = cell {
-            *share = pct;
+        match pct {
+            Some(pct) => {
+                crate::plan::check_share(&format!("Planning!{cell} (the {label} split)"), pct)?;
+                *share = pct;
+            }
+            None => kept.push(cell),
         }
     }
-    crate::plan::check_shares(shares)?;
+    crate::plan::check_shares(shares).with_context(|| {
+        if kept.is_empty() {
+            "Planning!F25:F27".to_string()
+        } else {
+            format!(
+                "Planning!F25:F27 (no percentage in {}, so the active split profile's own \
+                 stands there)",
+                kept.join(", ")
+            )
+        }
+    })?;
     split_profile::set_shares(db, profile.id, shares)
 }
 
@@ -346,8 +363,8 @@ mod tests {
                 Some(BasisPoints(3_000)),
             ],
         )
-        .unwrap_err()
-        .to_string();
+        .unwrap_err();
+        let err = format!("{err:#}");
         assert!(err.contains("120"), "{err}");
         assert_eq!(
             split_profile::active(&db).unwrap().shares,
@@ -419,6 +436,62 @@ mod tests {
 
         assert!(
             err.contains("Planning!F19") && err.contains("-40%"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn a_split_outside_a_hundred_percent_in_the_sheet_is_refused_naming_its_cell() {
+        for (row, cell, label) in [
+            (24, "F25", "Future Housing"),
+            (25, "F26", "Retirement"),
+            (26, "F27", "Investment"),
+        ] {
+            for (share, figure) in [(-0.05, "-5%"), (1.5, "150%")] {
+                let db = db::open_in_memory().unwrap();
+                let sheet = planning_sheet(&[(row, 5, CellData::Float(share))]);
+
+                let Err(err) = planning(&db, &sheet) else {
+                    panic!("a {label} split of {figure} was imported");
+                };
+
+                let err = format!("{err:#}");
+                assert!(err.contains(&format!("Planning!{cell} ")), "{err}");
+                assert!(err.contains(label), "{err}");
+                assert!(err.contains(figure), "{err}");
+            }
+        }
+    }
+
+    /// No one cell is at fault for a total, so the three are named together.
+    #[test]
+    fn splits_totalling_over_one_hundred_in_the_sheet_are_refused_naming_their_range() {
+        let db = db::open_in_memory().unwrap();
+        let sheet = planning_sheet(&[
+            (24, 5, CellData::Float(0.6)),
+            (25, 5, CellData::Float(0.3)),
+            (26, 5, CellData::Float(0.3)),
+        ]);
+
+        let err = format!("{:#}", planning(&db, &sheet).unwrap_err());
+
+        assert!(err.contains("Planning!F25:F27"), "{err}");
+        assert!(err.contains("120%"), "{err}");
+        assert!(!err.contains("active split profile"), "{err}");
+    }
+
+    /// The fixture's 80 fits on its own; the seeded profile's 20 and 10 are
+    /// what take it over, and the sheet states neither.
+    #[test]
+    fn a_total_reached_with_the_profiles_own_shares_says_which_cells_did_not_supply_them() {
+        let db = db::open_in_memory().unwrap();
+        let sheet = planning_sheet(&[(24, 5, CellData::Float(0.8))]);
+
+        let err = format!("{:#}", planning(&db, &sheet).unwrap_err());
+
+        assert!(err.contains("110%"), "{err}");
+        assert!(
+            err.contains("no percentage in F26, F27, so the active split profile's own"),
             "{err}"
         );
     }
