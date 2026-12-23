@@ -180,9 +180,9 @@ Shares must be whole dollars *and* sum exactly to the total, so it uses the larg
 (Hamilton) method. Dumping the leftover on the largest share — the way the Planning plug absorbs its
 own — is wrong here: when several buckets round up at once the correction can exceed a share
 (`$2.00` across four equal buckets gives `$1, $1, $1, −$1`). Sub-dollar residue rides with the
-largest fractional remainder. A negative total is refused rather than clamped: it means the caller
-picked up a withdrawal rather than an interest posting. Weights are the caller's to clamp:
-`interest_prefill` counts an overspent goal's negative balance as zero.
+largest fractional remainder among the non-zero weights. A negative total is refused rather than
+clamped: it means the caller picked up a withdrawal rather than an interest posting. Weights are the
+caller's to clamp: `interest_prefill` counts an overspent goal's negative balance as zero.
 
 ## Settings reach divisors
 

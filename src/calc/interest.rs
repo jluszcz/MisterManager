@@ -1,5 +1,5 @@
 use crate::money::Cents;
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 
 /// Split `total` across `balances` in proportion to each balance, in whole
 /// dollars, summing to exactly `total`.
@@ -24,7 +24,10 @@ use anyhow::{Result, ensure};
 /// do not sum to it. Interest postings come from the ledger, where a sign
 /// flip means the caller picked up a withdrawal, and allocating that across
 /// goals silently is worse than refusing. Any sub-dollar residue rides with
-/// the largest fractional remainder.
+/// the largest fractional remainder among the buckets that weigh something.
+///
+/// A bucket weighing nothing gets nothing, unless none weighs anything: there
+/// are no proportions then, and the first bucket takes the whole total.
 pub fn pro_rata(total: Cents, balances: &[(i64, Cents)]) -> Result<Vec<(i64, Cents)>> {
     ensure!(
         total >= Cents::ZERO,
@@ -75,8 +78,14 @@ pub fn pro_rata(total: Cents, balances: &[(i64, Cents)]) -> Result<Vec<(i64, Cen
     }
 
     if residue != Cents::ZERO {
-        let top = fractions[0].0;
-        shares[top].1 += residue;
+        // Unlike a leftover dollar, which exists only where some remainder is
+        // non-zero, the residue is there when every remainder ties at zero,
+        // and an empty bucket can then sort first.
+        let (top, _) = fractions
+            .iter()
+            .find(|(index, _)| balances[*index].1 > Cents::ZERO)
+            .context("a positive basis has no positive weight behind it")?;
+        shares[*top].1 += residue;
     }
 
     Ok(shares)
@@ -188,6 +197,35 @@ mod tests {
         let shares = split(total, &[(1, Cents(10_600_195)), (2, Cents(2_500_000))]);
         let sum: Cents = shares.iter().map(|(_, c)| *c).sum();
         assert_eq!(sum, total);
+    }
+
+    /// When the dollars divide exactly every remainder ties at zero, an empty
+    /// goal's included, and input order alone would hand it the cents.
+    #[test]
+    fn sub_dollar_residue_skips_an_empty_goal_when_the_dollars_divide_exactly() {
+        let shares = split(
+            Cents(1_234),
+            &[(1, Cents::ZERO), (2, Cents::from_dollars(500))],
+        );
+        assert_eq!(shares, vec![(1, Cents::ZERO), (2, Cents(1_234))]);
+    }
+
+    /// Under a dollar there are no whole dollars to divide, so every
+    /// remainder is zero whatever the balances are.
+    #[test]
+    fn a_total_under_a_dollar_goes_to_the_first_goal_holding_anything() {
+        let shares = split(
+            Cents(34),
+            &[
+                (1, Cents::ZERO),
+                (2, Cents::from_dollars(500)),
+                (3, Cents::from_dollars(700)),
+            ],
+        );
+        assert_eq!(
+            shares,
+            vec![(1, Cents::ZERO), (2, Cents(34)), (3, Cents::ZERO)]
+        );
     }
 
     #[test]
