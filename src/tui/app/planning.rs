@@ -1847,6 +1847,32 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_line_on_a_closed_goal_stops_the_payday_until_it_is_cleared() {
+        let mut app = planning_app();
+        let key = destination_key(Line::Bills);
+        let closed = setting::get(&app.db, key).unwrap().unwrap();
+        goal::close(&app.db, closed).unwrap();
+        app.reload().unwrap();
+        press(&mut app, KeyCode::Char('5'));
+        cursor_to(&mut app, Line::Bills);
+        assert_eq!(app.planning.selected().unwrap().value, "goal closed");
+
+        press(&mut app, KeyCode::Char('t'));
+        assert!(app.modal.is_none(), "a payday opened on a closed goal");
+        assert!(app.status.contains("Bills line"), "{}", app.status);
+
+        press(&mut app, KeyCode::Char('e'));
+        walk_until!(
+            matches!(&app.modal, Some(Modal::Destination(c)) if matches!(
+                c.selected(), Some(destination::Choice::Unset))),
+            press(&mut app, KeyCode::Down)
+        );
+        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::Char('t'));
+        assert!(app.modal.is_some(), "{}", app.status);
+    }
+
     fn cursor_to_gate(app: &mut App, gate: Gate) {
         press(app, KeyCode::Char('5'));
         press(app, KeyCode::Home);

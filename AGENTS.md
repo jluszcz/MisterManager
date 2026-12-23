@@ -212,7 +212,8 @@ the code. The same rule governs each module `AGENTS.md` against the code beneath
 - **An unset destination key and a dangling one mean opposite things.** For a Planning line, unset
   is a supported state — the money leaves the tracked system as a withdrawal. Dangling is corrupt,
   and `transfer::plan` refuses loudly rather than reinterpreting it as a withdrawal, which would
-  move real money on the strength of a stale row. `transfer::wiring` reads the same rules without
+  move real money on the strength of a stale row. A key naming a closed goal is refused too, but only
+  when its line moves money; a gate's is refused whatever the amounts. `transfer::wiring` reads the same rules without
   enforcing them, because the Planning screen has to *draw* a database `plan` would refuse; both go
   through `transfer::resolve`, which is what makes them one set of rules.
 - **Some keys are prefills rather than resolutions, and there a dangling id reads as unset.**

@@ -365,6 +365,9 @@ pub enum Landing {
     /// The key names a goal or account that is gone -- a corrupt database,
     /// and never to be read as a withdrawal.
     Dangling { key: String },
+    /// The key names a goal that has ended. No listing shows a closed goal, so
+    /// money moved for one would have nothing on screen to say what it is for.
+    Closed,
 }
 
 impl Landing {
@@ -376,7 +379,10 @@ impl Landing {
     pub fn breaks_the_plan(&self) -> bool {
         matches!(
             self,
-            Landing::Ambiguous { .. } | Landing::Nowhere | Landing::Dangling { .. }
+            Landing::Ambiguous { .. }
+                | Landing::Nowhere
+                | Landing::Dangling { .. }
+                | Landing::Closed
         )
     }
 }
@@ -460,6 +466,7 @@ pub fn wiring(db: &Db) -> Result<Wired> {
                     None => Landing::Dangling {
                         key: key.name().to_string(),
                     },
+                    Some(_) if goal.closed => Landing::Closed,
                     Some(container) => Landing::Goal {
                         goal: goal.name,
                         container,
@@ -553,6 +560,14 @@ pub fn diagnose(
 
     let names = Names::load(db)?;
     for w in &wired.lines {
+        // A gate's line shares the gate's key, so `closed_gates` has said it.
+        if w.landing == Landing::Closed && w.line.gate().is_none() {
+            out.push(format!(
+                "{}.",
+                capitalized(&closed_line(&w.line.drawn(&names)))
+            ));
+            out.push(String::new());
+        }
         if let Landing::Dangling { key } = &w.landing {
             out.push(format!(
                 "{} points at a row that is gone.",
@@ -729,7 +744,8 @@ fn claimed_goals(db: &Db, reading: Reading) -> Result<Vec<GoalId>> {
 /// An unset key is `None`: the feature is off, and for a destination key off
 /// means the money goes out. A key pointing at a goal or account that is gone
 /// is an error naming the key -- never a silently reinterpreted withdrawal,
-/// which would move real money to the wrong place.
+/// which would move real money to the wrong place. So is one naming a closed
+/// goal, whose share of the container no listing would show.
 ///
 /// Never called with a line whose destination is `Spread`: `plan` is this
 /// function's only caller and resolves the plug itself, through
@@ -739,7 +755,11 @@ fn claimed_goals(db: &Db, reading: Reading) -> Result<Vec<GoalId>> {
 fn destination_account(db: &Db, line: Line) -> Result<Option<AccountId>> {
     match line.destination() {
         Destination::Goal(key) => {
-            Ok(resolve_goal(db, key, Reading::Strict)?.map(|g| g.container_account_id))
+            let goal = resolve_goal(db, key, Reading::Strict)?;
+            if goal.as_ref().is_some_and(|g| g.closed) {
+                bail!(closed_line(&line.drawn(&Names::load(db)?)));
+            }
+            Ok(goal.map(|g| g.container_account_id))
         }
         Destination::Account(key) => match setting::get(db, key)? {
             None => Ok(None),
@@ -796,6 +816,15 @@ fn merge_transfer(
         lines: vec![(line, cents)],
     });
     Ok(())
+}
+
+/// What to do about a line naming a closed goal, shared by the refusal and the
+/// details panel.
+fn closed_line(line: &str) -> String {
+    format!(
+        "the {line} line names a closed goal: choose another, or clear it to make the money a \
+         withdrawal, in the Destinations block of the Planning screen"
+    )
 }
 
 /// What to do about each gate naming a closed goal, one sentence per gate.
@@ -1831,6 +1860,31 @@ mod tests {
         assert!(text.contains("no one container"), "{text}");
     }
 
+    #[test]
+    fn a_line_on_a_closed_goal_alongside_an_ambiguous_plug_is_explained_too() {
+        let (db, _, brokerage) = configured();
+        insert_goal(&db, brokerage, "Sabbatical");
+        let closed = setting::get(&db, key_of(Line::Bills)).unwrap().unwrap();
+        goal::close(&db, closed).unwrap();
+
+        let text = diagnosed(&db, &lines()).unwrap().join("\n");
+        assert!(text.contains("Bills line names a closed goal"), "{text}");
+        assert!(text.contains("no one container"), "{text}");
+    }
+
+    /// A gate's line shares the gate's key, so one closed goal is one thing to
+    /// fix, and the Gates block is the only place that fixes it.
+    #[test]
+    fn a_closed_goal_behind_a_gate_is_explained_once_as_the_gates() {
+        let (db, _, _) = configured();
+        let roth = setting::get(&db, Gate::Roth.key()).unwrap().unwrap();
+        goal::close(&db, roth).unwrap();
+
+        let text = diagnosed(&db, &lines()).unwrap().join("\n");
+        assert_eq!(text.matches("closed goal").count(), 1, "{text}");
+        assert!(text.contains("Roth gate"), "{text}");
+    }
+
     /// A corrupt key is often the very thing that *causes* the ambiguity --
     /// the goal it should have claimed stays unclaimed in its own container
     /// -- so the two arrive together, and a `diagnose` that refuses on the
@@ -2028,6 +2082,50 @@ mod tests {
         let err = plan(&db, &lines(), None).unwrap_err();
         let text = err.to_string();
         assert!(text.contains("planning.goal.mom_and_dad_id"), "{text}");
+    }
+
+    /// Money moved for a goal no listing shows would sit in the container
+    /// unallocated, with nothing on screen to say what it was for.
+    #[test]
+    fn a_line_moving_money_into_a_closed_goal_is_refused_naming_the_line() {
+        let (db, _, _) = configured();
+        let closed = setting::get(&db, key_of(Line::MomAndDad)).unwrap().unwrap();
+        goal::close(&db, closed).unwrap();
+
+        let refusal = plan(&db, &lines(), None).unwrap_err().to_string();
+        assert!(
+            refusal.contains("Mom & Dad line names a closed goal"),
+            "{refusal}"
+        );
+    }
+
+    #[test]
+    fn a_line_moving_nothing_does_not_refuse_the_payday_over_its_closed_goal() {
+        let (db, _, _) = configured();
+        let closed = setting::get(&db, key_of(Line::MomAndDad)).unwrap().unwrap();
+        goal::close(&db, closed).unwrap();
+        let idle = Lines {
+            mom_and_dad: Cents::ZERO,
+            ..lines()
+        };
+
+        assert!(plan(&db, &idle, None).is_ok());
+    }
+
+    #[test]
+    fn clearing_a_line_off_its_closed_goal_makes_it_a_withdrawal() {
+        let (db, _, _) = configured();
+        let closed = setting::get(&db, key_of(Line::MomAndDad)).unwrap().unwrap();
+        goal::close(&db, closed).unwrap();
+        setting::clear(&db, key_of(Line::MomAndDad)).unwrap();
+
+        let rows = plan(&db, &lines(), None).unwrap();
+        assert!(
+            withdrawals(&rows)
+                .iter()
+                .any(|(line, _)| *line == Line::MomAndDad),
+            "{rows:?}"
+        );
     }
 
     /// The same for an account key: a dangling account id must not read as
