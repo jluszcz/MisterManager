@@ -460,23 +460,25 @@ pub fn tax_free_amount(
     }
 }
 
-/// [`tax_free_amount`] as a share of `balance`, floored to the basis point.
-/// Over a balance of nothing an amount is no share at all, and a percentage
-/// is still itself.
+/// How much of `balance` is held tax-free, as a share. A stated percentage is
+/// its own share whatever the balance, never recovered from
+/// [`tax_free_amount`]: that is truncated to the cent, so dividing it back
+/// out lands under what the owner stated. An amount's share is floored to the
+/// basis point, and over a balance of nothing is no share at all.
 pub fn tax_free_share(
     treatment: Option<TaxTreatment>,
     part: Option<TaxFreePart>,
     balance: Cents,
 ) -> BasisPoints {
-    if balance.0 <= 0 {
-        return match (treatment, part) {
-            (Some(TaxTreatment::TaxFree), _) => BasisPoints::ONE,
-            (_, Some(TaxFreePart::Percent(p))) => p,
-            _ => BasisPoints::ZERO,
-        };
+    match (treatment, part) {
+        (Some(TaxTreatment::TaxFree), _) => BasisPoints::ONE,
+        (_, Some(TaxFreePart::Percent(p))) => p,
+        (_, Some(part @ TaxFreePart::Amount(_))) if balance.0 > 0 => {
+            let amount = part.amount_of(balance);
+            BasisPoints((i128::from(amount.0) * 10_000 / i128::from(balance.0)) as i64)
+        }
+        _ => BasisPoints::ZERO,
     }
-    let amount = tax_free_amount(treatment, part, balance);
-    BasisPoints((i128::from(amount.0) * 10_000 / i128::from(balance.0)) as i64)
 }
 
 /// What a sink prints in a Tax column: the treatment, or `20% tax-free` for
@@ -1476,6 +1478,54 @@ mod tests {
             set_tax_free(&db, id, Some(TaxFreePart::Percent(BasisPoints(9_999)))).is_ok(),
             "a hundredth short of all of it is still a part"
         );
+    }
+
+    /// Balances whose stated part is not a whole number of cents, down to one
+    /// where it is under a cent -- where a share recovered from the amount
+    /// comes out under the one stated.
+    #[test]
+    fn a_stated_tax_free_percentage_is_its_own_share_of_any_balance() {
+        for bp in [1, 1_550, 2_000, 9_999] {
+            let part = Some(TaxFreePart::Percent(BasisPoints(bp)));
+            for cents in [-10_001, 0, 1, 10_001, 12_345_678] {
+                assert_eq!(
+                    tax_free_share(Some(TaxTreatment::TaxDeferred), part, Cents(cents)),
+                    BasisPoints(bp),
+                    "{bp} bp of {cents} cents"
+                );
+                assert_eq!(
+                    tax_free_share(Some(TaxTreatment::TaxFree), part, Cents(cents)),
+                    BasisPoints::ONE,
+                    "the treatment overrides {bp} bp of {cents} cents"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_stated_twenty_percent_is_labelled_twenty_when_it_is_not_whole_cents() {
+        let share = tax_free_share(
+            Some(TaxTreatment::TaxDeferred),
+            Some(TaxFreePart::Percent(BasisPoints(2_000))),
+            Cents(10_001),
+        );
+        assert_eq!(tax_label(TaxTreatment::TaxDeferred, share), "20% tax-free");
+    }
+
+    #[test]
+    fn a_tax_free_amounts_share_is_floored_and_is_nothing_of_an_empty_account() {
+        let share = |balance| {
+            tax_free_share(
+                Some(TaxTreatment::TaxDeferred),
+                Some(TaxFreePart::Amount(Cents(2_000))),
+                Cents(balance),
+            )
+        };
+        assert_eq!(share(10_001), BasisPoints(1_999));
+        assert_eq!(share(10_000), BasisPoints(2_000));
+        assert_eq!(share(1_000), BasisPoints::ONE);
+        assert_eq!(share(0), BasisPoints::ZERO);
+        assert_eq!(share(-10_000), BasisPoints::ZERO);
     }
 
     /// An amount stays an amount as the balance moves, so its share is what
