@@ -468,11 +468,14 @@ the code. The same rule governs each module `AGENTS.md` against the code beneath
   `generate_through`) and the ten-year ceiling cap the date it *lands*. So a payment due on a weekend
   `End` is still written on the Monday, and the recurring transaction has not ended until that Monday
   is past. The setting is clamped because every occurrence inside the window is a row written in one
-  transaction. Rows beyond it are untouched, because regeneration only touches rows it owns.
+  transaction. Rows beyond it are untouched, because regeneration only touches rows it owns. `End`
+  limits what is written, not which dates the schedule names, so a correction on a payment just past
+  a weekend `End` stays owned.
 - **A recurring transaction with `to_account_id` is a transfer, and `cents` is then a magnitude**,
   each leg signed by `txn::transfer_legs` — the table a typed `t` is signed by. An owned row
-  accounts for one leg of the occurrence on its date whichever account it has been moved to;
-  `recurring_txn::free_legs` holds the matching.
+  accounts for at most one leg of the occurrence on its date, whichever account it has been moved
+  to, and a second row for a leg already taken accounts for none; `recurring_txn::free_legs` holds
+  the matching.
 - **Deleting a recurring transaction releases its rows** rather than cascading: a delete must never
   move a balance. **At most one is `is_paycheck`**, enforced by `set_paycheck` clearing the others.
 
