@@ -100,6 +100,11 @@ catch: `BasisPoints::of` does not clamp, and nothing downstream reads a line's s
 `BasisPoints::ONE.saturating_sub(sum)`, which saturates only on a database written before those
 rules; the per-share clamp in `compute` is likewise a **silent** backstop.
 
+**The bills, the target, the buffer, the cap, the annual commitment and the goals floor are refused
+below zero**, at both writers, by `plan::check_amount`. A negative claim is excess the account does
+not hold, and the `max_zero`s in `compute` clamp what is left rather than what is claimed, so none
+of them would catch it.
+
 ### The pin
 
 The sheet holds a hand-typed `Excess (Fixed)` snapshot, and the need behind it is real: transfers

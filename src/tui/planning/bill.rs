@@ -87,9 +87,11 @@ impl BillForm {
     pub fn commit(&self) -> Result<bill::BillEdit> {
         let label = self.label.value().trim().to_string();
         ensure!(!label.is_empty(), "a bill's label must not be empty");
+        let cents = parse_amount(self.amount.value())?;
+        crate::plan::check_amount("a bill's amount", cents)?;
         Ok(bill::BillEdit {
             label,
-            cents: parse_amount(self.amount.value())?,
+            cents,
             category: self.category(),
         })
     }
@@ -134,6 +136,7 @@ mod tests {
 
     use crate::db::BillId;
     use crate::money::Cents;
+    use crate::test_support::walk_until;
 
     use crate::tui::form::char_key;
 
@@ -220,5 +223,32 @@ mod tests {
         form.choice(Step::NEXT);
         form.choice(Step::NEXT);
         assert_eq!(form.category(), Category::Housing);
+    }
+
+    fn bill_typed(amount: &str) -> BillForm {
+        let mut form = BillForm::add();
+        walk_until!(form.focus == BillField::Label, form.next_field());
+        for c in "Plumber".chars() {
+            form.edit(char_key(c));
+        }
+        walk_until!(form.focus == BillField::Amount, form.next_field());
+        for c in amount.chars() {
+            form.edit(char_key(c));
+        }
+        form
+    }
+
+    /// A bill is money out, so one below zero would be spent by every other
+    /// line of the waterfall.
+    #[test]
+    fn a_bill_with_a_negative_amount_is_refused_with_the_figure_that_failed() {
+        let err = bill_typed("-1200").commit().unwrap_err().to_string();
+        assert!(err.contains("cannot be negative"), "{err}");
+        assert!(err.contains("-1,200.00"), "{err}");
+    }
+
+    #[test]
+    fn a_bill_of_zero_is_accepted() {
+        assert_eq!(bill_typed("0").commit().unwrap().cents, Cents::ZERO);
     }
 }

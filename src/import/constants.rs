@@ -1,5 +1,5 @@
 use super::cell::{self, as_date, as_i64, as_rate_bp, as_text};
-use super::{Sheets, sheet};
+use super::{SheetRange, Sheets, sheet};
 use crate::db::Db;
 use crate::db::account::{self, Kind};
 use crate::db::setting::{self, key};
@@ -19,8 +19,11 @@ use anyhow::{Context, Result};
 /// One code can appear in both columns -- a checking account and a card at
 /// the same bank -- which is why accounts are keyed by `(code, kind)`.
 pub fn import(db: &Db, sheets: &mut Sheets) -> Result<()> {
-    let range = sheet(sheets, "Constants")?;
-    let at = |row: usize, col: usize| cell::at(&range, row, col);
+    import_range(db, &sheet(sheets, "Constants")?)
+}
+
+fn import_range(db: &Db, range: &SheetRange) -> Result<()> {
+    let at = |row: usize, col: usize| cell::at(range, row, col);
 
     // The sheet stores codes in its own column order and nothing else, so a
     // new account is named by its code, takes its kind's default band, and
@@ -45,6 +48,7 @@ pub fn import(db: &Db, sheets: &mut Sheets) -> Result<()> {
     setting::set(db, key::TAX_RATE, rate_bp)?;
 
     let periods = as_i64(&at(1, 6)).context("Constants!G2 is not an integer")?;
+    crate::plan::check_periods_per_year(periods).context("Constants!G2")?;
     setting::set(db, key::PAY_PERIODS_PER_YEAR, periods)?;
 
     if let Some(today) = as_date(&at(1, 9)) {
@@ -54,4 +58,31 @@ pub fn import(db: &Db, sheets: &mut Sheets) -> Result<()> {
         setting::set(db, key::BIRTH_DATE, birth)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db;
+    use calamine::{Data, Range};
+
+    /// `calc` clamps such a count to one period a year, which would spend a
+    /// whole year of every bill out of each paycheck.
+    #[test]
+    fn a_pay_period_count_below_one_in_the_sheet_is_refused_naming_its_cell() {
+        for periods in [-26, 0] {
+            let db = db::open_in_memory().unwrap();
+            let mut range = Range::new((0, 0), (1, 10));
+            range.set_value((1, 4), Data::Float(0.0625)); // E2
+            range.set_value((1, 6), Data::Int(periods)); // G2
+
+            let Err(err) = import_range(&db, &range) else {
+                panic!("{periods} pay periods a year were imported");
+            };
+
+            let err = format!("{err:#}");
+            assert!(err.contains("Constants!G2"), "{err}");
+            assert!(err.contains(&periods.to_string()), "{err}");
+        }
+    }
 }
