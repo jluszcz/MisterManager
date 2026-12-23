@@ -6,11 +6,12 @@
 //! horizon, the adoption order, and what a cadence *is* all live here.
 
 use crate::calc::Paydays;
+use crate::calc::business_day;
 use crate::calc::schedule::{self, Step};
 use crate::db::goal::{self, BatchKind};
-use crate::db::recurring_txn::{self, Cadence, RecurringTxn};
+use crate::db::recurring_txn::{self, Cadence, OwnedRow, RecurringTxn};
 use crate::db::setting::{self, key};
-use crate::db::{AccountId, Db, RecurringTxnId, txn};
+use crate::db::{AccountId, Db, RecurringTxnId, account, txn};
 use crate::money::Cents;
 use anyhow::{Context, Result, ensure};
 use chrono::{Months, NaiveDate};
@@ -76,9 +77,9 @@ fn step(cadence: Cadence) -> Step {
 /// under three hundred rows.
 const MAX_HORIZON_MONTHS: i64 = 120;
 
-/// The last date `recurring_txn` may generate today: the rolling horizon,
-/// raised by any extension, then capped by the recurring transaction's own
-/// end.
+/// The last date a row of `recurring_txn` may land on if generated today: the
+/// rolling horizon, raised by any extension, then capped by ten years and by
+/// the recurring transaction's own end.
 ///
 /// The two dates on the row pull in opposite directions and neither can
 /// stand in for the other. `generate_through` is a **floor**: `x` asks for
@@ -87,12 +88,17 @@ const MAX_HORIZON_MONTHS: i64 = 120;
 /// `horizon` is a **cap**: the recurring transaction ends there, and no
 /// extension outlives it.
 ///
-/// Both are clamped to ten years out, from the same date: a floor nobody
-/// bounded would write a decade of rows per press.
+/// The end is the last date a payment may be **due**, where the others bound
+/// the date it **lands**. A payment due on a weekend end lands on the Monday
+/// after, so the cap here is the end rolled to a business day;
+/// [`regenerate_within`] drops whatever is due past the end itself.
+///
+/// The ten-year clamp holds the floor too: one nobody bounded would write a
+/// decade of rows per press.
 fn horizon(db: &Db, recurring_txn: &RecurringTxn, today: NaiveDate) -> Result<NaiveDate> {
     let reach = reach(db, recurring_txn, today)?.min(furthest(today)?);
     Ok(match recurring_txn.horizon {
-        Some(end) => reach.min(end),
+        Some(end) => reach.min(business_day::on_or_after(end)?),
         None => reach,
     })
 }
@@ -136,8 +142,9 @@ pub struct Extended {
     /// How many were regenerated out to the date asked for -- or to their
     /// own end, where that comes first.
     pub extended: usize,
-    /// How many were passed over because their end date is already behind
-    /// today: there is nothing left of them to write out.
+    /// How many were passed over because a payment due on their end date
+    /// would already have landed before today: there is nothing left of them
+    /// to write out.
     pub ended: usize,
     /// The regeneration of the extended ones, summed as `G`'s is.
     pub report: Regenerated,
@@ -158,8 +165,10 @@ pub fn extend_default(db: &Db, today: NaiveDate) -> Result<NaiveDate> {
     Ok(add_months(furthest_reach, months)?.min(furthest(today)?))
 }
 
-/// Push every recurring transaction whose end date has not passed out to
-/// `until`, and regenerate each of them.
+/// Push every recurring transaction that has not ended out to `until`, and
+/// regenerate each of them. One has ended when its end date, rolled to a
+/// business day, is behind today: on the Monday after a weekend end there may
+/// still be a final payment to write.
 ///
 /// `until` is written as each one's `generate_through` floor uncapped by its
 /// own end, so moving that end out later reaches further without a second
@@ -184,7 +193,11 @@ pub fn extend_all(db: &Db, until: NaiveDate, today: NaiveDate) -> Result<Extende
     db.transaction(|db| {
         let mut done = Extended::default();
         for recurring_txn in recurring_txns {
-            if recurring_txn.horizon.is_some_and(|end| end < today) {
+            let last_landing = recurring_txn
+                .horizon
+                .map(business_day::on_or_after)
+                .transpose()?;
+            if last_landing.is_some_and(|date| date < today) {
                 done.ended += 1;
                 continue;
             }
@@ -259,15 +272,9 @@ fn regenerate_within(
     //    a corrected row is never clobbered.
     let removed = recurring_txn::release_generated(db, recurring_txn.id, today)?;
 
-    // Whatever the recurring transaction still owns is exactly what step 1 was
-    // told not to touch: a hand-corrected row that already accounts for its
-    // occurrence. `adopt`'s `recurring_txn_id IS NULL` guard would never
-    // reclaim it anyway, so asking would only end in a duplicate insert for
-    // the same date.
-    let owned = recurring_txn::owned_dates(db, recurring_txn.id, today)?;
     let legs = legs(db, recurring_txn)?;
     let to = horizon(db, recurring_txn, today)?;
-    let occurrences = schedule::occurrences_due(
+    let mut occurrences = schedule::occurrences_due(
         recurring_txn.anchor_date,
         step(recurring_txn.cadence),
         today,
@@ -278,17 +285,36 @@ fn regenerate_within(
     // or a correction made before the roll, may already have put it. Reading
     // only the landed date would release or skip that row and insert a second
     // payment beside it.
+    //
+    // Read before the end drops any: a correction on a payment just past the
+    // end is still that payment, and released it would be paid a second time
+    // once the end is cleared.
     let scheduled: HashSet<NaiveDate> = occurrences.iter().flat_map(|o| [o.due, o.lands]).collect();
+    // `to` reaches the Monday after a weekend end, where a payment due over
+    // that weekend but past the end would land too.
+    if let Some(end) = recurring_txn.horizon {
+        occurrences.retain(|o| o.due <= end);
+    }
+    // What the recurring transaction still owns is what step 1 left. A row on
+    // an occurrence's date accounts for one of its legs; `adopt`'s
+    // `recurring_txn_id IS NULL` guard would never reclaim it, so asking would
+    // only end in a duplicate insert. The rest -- a past row off the
+    // schedule, or a correction moved off it -- accounts for nothing.
+    //
+    // Read back to the earliest due date, not just to today: a row on a
+    // weekend due day is behind today by the time its occurrence lands.
+    let owned_from = occurrences.first().map_or(today, |o| o.due.min(today));
+    let owned = recurring_txn::owned_rows(db, recurring_txn.id, owned_from)?;
 
     // 1b. A correction the schedule no longer produces accounts for nothing,
     //     so it goes back to the ledger unowned rather than blocking the
-    //     insert of the occurrence it was moved off. Bounded by `to`: a row
-    //     owned beyond a shrunken horizon is out of this run's reach, not
-    //     stranded.
+    //     insert of the occurrence it was moved off. Bounded by `today`, since
+    //     history is never rewritten, and by `to`: a row owned beyond a
+    //     shrunken horizon is out of this run's reach, not stranded.
     let stranded: Vec<NaiveDate> = owned
         .iter()
-        .map(|(date, _)| *date)
-        .filter(|date| *date <= to && !scheduled.contains(date))
+        .map(|row| row.date)
+        .filter(|date| (today..=to).contains(date) && !scheduled.contains(date))
         .collect::<std::collections::BTreeSet<_>>()
         .into_iter()
         .collect();
@@ -299,22 +325,13 @@ fn regenerate_within(
         released,
         ..Regenerated::default()
     };
-    // What is left after 1b: the legs of each occurrence this recurring
-    // transaction already accounts for. Per leg rather than per date, so a
-    // transfer missing one leg -- deleted by hand -- has that leg written
-    // back without doubling the other.
-    let already_owned: HashSet<(NaiveDate, AccountId)> = owned
-        .into_iter()
-        .filter(|(date, _)| scheduled.contains(date))
-        .collect();
     for occurrence in occurrences {
         let date = occurrence.lands;
-        for &(account_id, cents) in &legs {
-            if already_owned.contains(&(date, account_id))
-                || already_owned.contains(&(occurrence.due, account_id))
-            {
-                continue;
-            }
+        let on_the_occurrence: Vec<&OwnedRow> = owned
+            .iter()
+            .filter(|row| row.date == date || row.date == occurrence.due)
+            .collect();
+        for (account_id, cents) in free_legs(db, &legs, &on_the_occurrence)? {
             // 2. Adopt a matching unclaimed row -- the workbook already holds
             //    every future occurrence as an ordinary row, landed or still
             //    on its due date -- before
@@ -348,6 +365,59 @@ fn regenerate_within(
         }
     }
     Ok(report)
+}
+
+/// The legs of one occurrence that none of `owned` -- the rows owned on either
+/// of its dates -- accounts for, in `legs` order.
+///
+/// Matched per leg rather than per date, so a transfer missing one leg, deleted
+/// by hand, has that leg written back without doubling the other. A row need
+/// not be on a leg's account: one moved to another account in the ledger is
+/// still that payment. Each row takes at most one leg, a row on a leg's own
+/// account and of its sign first. The sign matters because a leg moved onto the
+/// other leg's account is alone there once the unedited one is released.
+///
+/// A row on a leg's account and of its sign, where another row has already
+/// taken that leg, is an extra row for it and accounts for nothing: it may be
+/// a neighbouring occurrence moved onto this date, and a visible extra row is
+/// better than a missing leg.
+///
+/// Each row matching no leg on both takes the free leg most like it, by
+/// account kind and sign, else the one on its own account, else the first.
+fn free_legs(
+    db: &Db,
+    legs: &[(AccountId, Cents)],
+    owned: &[&OwnedRow],
+) -> Result<Vec<(AccountId, Cents)>> {
+    let mut free = legs.to_vec();
+    let mut elsewhere = Vec::new();
+    for row in owned {
+        let own = |&(id, cents): &(AccountId, Cents)| {
+            id == row.account_id && cents.0.signum() == row.cents.0.signum()
+        };
+        if let Some(index) = free.iter().position(own) {
+            free.remove(index);
+        } else if !legs.iter().any(own) {
+            elsewhere.push(row);
+        }
+    }
+    for row in elsewhere {
+        if free.is_empty() {
+            break;
+        }
+        // Kind as well as sign: a card payment's two legs are both negative.
+        let kind = account::get(db, row.account_id)?.kind;
+        let mut alike = None;
+        for (index, &(id, cents)) in free.iter().enumerate() {
+            if cents.0.signum() == row.cents.0.signum() && account::get(db, id)?.kind == kind {
+                alike = Some(index);
+                break;
+            }
+        }
+        let own = || free.iter().position(|&(id, _)| id == row.account_id);
+        free.remove(alike.or_else(own).unwrap_or(0));
+    }
+    Ok(free)
 }
 
 /// The rows one occurrence writes, as `(account, signed amount)`: the one
@@ -421,7 +491,7 @@ pub fn paydays(db: &Db, today: NaiveDate, periods_per_year: i64) -> Result<Payda
 mod tests {
     use super::*;
     use crate::db;
-    use crate::db::account::{self, Kind};
+    use crate::db::account::Kind;
     use crate::db::recurring_txn::{Cadence, NewRecurringTxn};
     use crate::db::txn::{self, Filter, NewTxn, Txn};
     use crate::money::Cents;
@@ -749,6 +819,96 @@ mod tests {
         assert!(november[0].edited);
     }
 
+    /// What a regeneration leaves behind, short of the row ids: an unedited
+    /// row is deleted and written again, so its id is not stable.
+    fn contents(db: &Db) -> Vec<(NaiveDate, AccountId, Cents, bool, Option<RecurringTxnId>)> {
+        every_row(db)
+            .iter()
+            .map(|t| (t.date, t.account_id, t.cents, t.edited, t.recurring_txn_id))
+            .collect()
+    }
+
+    fn november_to_the_second(db: &Db) -> Vec<Txn> {
+        rows(db)
+            .into_iter()
+            .filter(|t| (day(2026, 11, 1)..=day(2026, 11, 2)).contains(&t.date))
+            .collect()
+    }
+
+    /// The 11-01 occurrence is due on a Sunday and lands on the Monday, so on
+    /// the Monday its row is already behind today.
+    #[test]
+    fn a_row_owned_on_a_weekend_due_date_now_past_is_not_paid_again_on_the_monday() {
+        let (db, checking, id) = fresh();
+        write(&db, checking, day(2026, 11, 1), -120_000, "Mortgage");
+        regenerate(&db, id, today()).unwrap();
+
+        regenerate(&db, id, day(2026, 11, 2)).unwrap();
+
+        let november = november_to_the_second(&db);
+        assert_eq!(november.len(), 1, "{november:?}");
+        assert_eq!(november[0].date, day(2026, 11, 1));
+        assert_eq!(november[0].recurring_txn_id, Some(id));
+        let once = contents(&db);
+        regenerate(&db, id, day(2026, 11, 2)).unwrap();
+        assert_eq!(contents(&db), once);
+    }
+
+    #[test]
+    fn a_correction_owned_on_a_weekend_due_date_now_past_is_not_paid_again() {
+        let (db, checking, id) = fresh();
+        write(&db, checking, day(2026, 11, 1), -300_000, "Mortgage");
+        regenerate(&db, id, today()).unwrap();
+
+        let report = regenerate(&db, id, day(2026, 11, 2)).unwrap();
+
+        assert_eq!(report.released, 0);
+        let november = november_to_the_second(&db);
+        assert_eq!(november.len(), 1, "{november:?}");
+        assert_eq!(november[0].date, day(2026, 11, 1));
+        assert_eq!(november[0].cents, Cents(-300_000));
+        assert_eq!(november[0].recurring_txn_id, Some(id));
+        assert!(november[0].edited);
+        let once = contents(&db);
+        regenerate(&db, id, day(2026, 11, 2)).unwrap();
+        assert_eq!(contents(&db), once);
+    }
+
+    /// The owned rows read reaches back to the 08-15 due date, which puts the
+    /// 08-16 row in view; being behind today, it is history.
+    #[test]
+    fn a_past_row_off_the_schedule_is_never_released() {
+        let db = db::open_in_memory().unwrap();
+        let checking = account::insert(&db, "CHK", "Everyday", Kind::Cash, 0, None).unwrap();
+        let mut new = mortgage(checking);
+        new.anchor_date = day(2026, 8, 15);
+        let id = recurring_txn::insert(&db, &new).unwrap();
+        let monday = day(2026, 8, 17);
+        write(&db, checking, day(2026, 8, 16), -300_000, "Mortgage");
+        recurring_txn::adopt(
+            &db,
+            id,
+            day(2026, 8, 16),
+            checking,
+            "Mortgage",
+            Cents(-120_000),
+        )
+        .unwrap();
+
+        let report = regenerate(&db, id, monday).unwrap();
+
+        assert_eq!(report.released, 0);
+        let past = rows(&db)
+            .into_iter()
+            .find(|t| t.date == day(2026, 8, 16))
+            .unwrap();
+        assert_eq!(past.recurring_txn_id, Some(id));
+        assert!(past.edited);
+        let once = contents(&db);
+        assert_eq!(regenerate(&db, id, monday).unwrap().released, 0);
+        assert_eq!(contents(&db), once);
+    }
+
     /// Rows the workbook pre-entered beyond the horizon stay unclaimed and
     /// untouched: step 1 only ever deletes rows the recurring transaction
     /// owns, and the recurring transaction never owns anything past its
@@ -783,6 +943,96 @@ mod tests {
 
         let dates: Vec<NaiveDate> = rows(&db).iter().map(|t| t.date).collect();
         assert_eq!(dates, vec![day(2026, 9, 1), day(2026, 10, 1)]);
+    }
+
+    /// A database holding the mortgage anchored on `anchor` and ending on
+    /// Saturday 2026-08-15, with no rows.
+    fn ending_on_a_saturday(anchor: NaiveDate) -> (Db, RecurringTxnId) {
+        let db = db::open_in_memory().unwrap();
+        let checking = account::insert(&db, "CHK", "Everyday", Kind::Cash, 0, None).unwrap();
+        let mut new = mortgage(checking);
+        new.anchor_date = anchor;
+        new.horizon = Some(day(2026, 8, 15));
+        let id = recurring_txn::insert(&db, &new).unwrap();
+        (db, id)
+    }
+
+    fn dates(db: &Db) -> Vec<NaiveDate> {
+        rows(db).iter().map(|t| t.date).collect()
+    }
+
+    #[test]
+    fn a_payment_due_on_a_weekend_end_date_is_still_written_on_the_monday() {
+        let (db, id) = ending_on_a_saturday(day(2026, 7, 15));
+
+        regenerate_twice_on(&db, id, day(2026, 8, 1));
+
+        assert_eq!(dates(&db), vec![day(2026, 8, 17)]);
+    }
+
+    #[test]
+    fn a_payment_due_after_a_weekend_end_date_is_not_written() {
+        for anchor in [day(2026, 8, 17), day(2026, 8, 16)] {
+            let (db, id) = ending_on_a_saturday(anchor);
+
+            regenerate_twice_on(&db, id, day(2026, 8, 1));
+
+            assert_eq!(dates(&db), vec![], "anchored {anchor}");
+        }
+    }
+
+    #[test]
+    fn a_correction_on_a_payment_just_past_a_weekend_end_stays_owned() {
+        let corrections: [fn(&mut NewTxn, AccountId); 2] = [
+            |edit, _| edit.description = "Mortgage, confirmed".to_string(),
+            |edit, savings| edit.account_id = savings,
+        ];
+        for correct in corrections {
+            let (db, checking, id) = fresh();
+            let savings = account::insert(&db, "SAV", "Rainy Day", Kind::Cash, 0, None).unwrap();
+            regenerate(&db, id, today()).unwrap();
+            let row = november_to_the_second(&db).remove(0);
+            assert_eq!(row.date, day(2026, 11, 2));
+            let row_id = row.id;
+            let mut edit = row.into_new();
+            correct(&mut edit, savings);
+            txn::update(&db, row_id, &edit).unwrap();
+            let mut new = mortgage(checking);
+            new.horizon = Some(day(2026, 10, 31));
+            recurring_txn::update(&db, id, &new).unwrap();
+
+            assert_eq!(regenerate(&db, id, today()).unwrap().released, 0);
+            let once = contents(&db);
+            assert_eq!(regenerate(&db, id, today()).unwrap().released, 0);
+            assert_eq!(contents(&db), once);
+            assert_eq!(november_to_the_second(&db)[0].recurring_txn_id, Some(id));
+
+            new.horizon = None;
+            recurring_txn::update(&db, id, &new).unwrap();
+            regenerate_twice(&db, id);
+
+            let november = november_to_the_second(&db);
+            assert_eq!(november.len(), 1, "{november:?}");
+            assert_eq!(november[0].id, row_id);
+            assert_eq!(november[0].recurring_txn_id, Some(id));
+        }
+    }
+
+    #[test]
+    fn extending_on_the_monday_after_a_weekend_end_writes_the_final_payment() {
+        for (today, extended, ended, expected) in [
+            (day(2026, 8, 17), 1, 0, vec![day(2026, 8, 17)]),
+            (day(2026, 8, 18), 0, 1, vec![]),
+        ] {
+            let (db, _) = ending_on_a_saturday(day(2026, 7, 15));
+
+            for _ in 0..2 {
+                let done = extend_all(&db, day(2026, 12, 1), today).unwrap();
+
+                assert_eq!((done.extended, done.ended), (extended, ended), "{today}");
+                assert_eq!(dates(&db), expected, "{today}");
+            }
+        }
     }
 
     /// A recurring transaction that does not end still stops at the rolling
@@ -996,8 +1246,9 @@ mod tests {
         );
     }
 
-    /// An end date behind today is a recurring transaction that is over: it
-    /// is counted as such and nothing about it is written.
+    /// A recurring transaction whose end date, rolled to a business day, is
+    /// behind today is over: it is counted as such and nothing about it is
+    /// written.
     #[test]
     fn a_rule_whose_end_has_passed_is_skipped() {
         let db = db::open_in_memory().unwrap();
@@ -1186,6 +1437,266 @@ mod tests {
             .collect();
         assert_eq!(on_the_day.len(), 2, "{on_the_day:?}");
         assert!(on_the_day.contains(&card));
+    }
+
+    /// September's row on `account_id`, moved to `to` as `e` on the ledger
+    /// does it.
+    fn move_september_row(db: &Db, account_id: AccountId, to: AccountId) {
+        let row = september_row(db, account_id);
+        let id = row.id;
+        let mut edit = row.into_new();
+        edit.account_id = to;
+        txn::update(db, id, &edit).unwrap();
+    }
+
+    fn september_row(db: &Db, account_id: AccountId) -> Txn {
+        every_row(db)
+            .into_iter()
+            .find(|t| t.date == day(2026, 9, 1) && t.account_id == account_id)
+            .unwrap()
+    }
+
+    /// What September's rows hold, by account and amount, in account order.
+    fn september_legs(db: &Db) -> Vec<(AccountId, Cents)> {
+        let mut legs: Vec<(AccountId, Cents)> = every_row(db)
+            .iter()
+            .filter(|t| t.date == day(2026, 9, 1))
+            .map(|t| (t.account_id, t.cents))
+            .collect();
+        legs.sort_by_key(|&(account, cents)| (account.0, cents.0));
+        legs
+    }
+
+    /// Regenerates, then again, asserting the second run changes nothing.
+    fn regenerate_twice(db: &Db, id: RecurringTxnId) {
+        regenerate_twice_on(db, id, today());
+    }
+
+    fn regenerate_twice_on(db: &Db, id: RecurringTxnId, today: NaiveDate) {
+        regenerate(db, id, today).unwrap();
+        let once = contents(db);
+        regenerate(db, id, today).unwrap();
+        assert_eq!(contents(db), once);
+    }
+
+    #[test]
+    fn a_generated_row_moved_to_another_account_is_not_written_again_on_the_first() {
+        let db = db::open_in_memory().unwrap();
+        let card = account::insert(&db, "CC1", "Card One", Kind::Credit, 0, None).unwrap();
+        let other = account::insert(&db, "CC2", "Card Two", Kind::Credit, 0, None).unwrap();
+        let mut new = mortgage(card);
+        new.description = "Subscription".to_string();
+        new.cents = Cents(1_000);
+        let id = recurring_txn::insert(&db, &new).unwrap();
+        regenerate(&db, id, today()).unwrap();
+        move_september_row(&db, card, other);
+
+        regenerate_twice(&db, id);
+
+        assert_eq!(september_legs(&db), vec![(other, Cents(1_000))]);
+        assert_eq!(september_row(&db, other).recurring_txn_id, Some(id));
+    }
+
+    #[test]
+    fn a_transfers_leg_moved_to_another_account_is_not_written_again() {
+        let db = db::open_in_memory().unwrap();
+        let (checking, card, id) = card_payment(&db);
+        let savings = account::insert(&db, "SAV", "Rainy Day", Kind::Cash, 0, None).unwrap();
+        regenerate(&db, id, today()).unwrap();
+        move_september_row(&db, checking, savings);
+
+        regenerate_twice(&db, id);
+
+        assert_eq!(
+            september_legs(&db),
+            vec![(card, Cents(-20_000)), (savings, Cents(-20_000))]
+        );
+
+        let other = account::insert(&db, "CC2", "Card Two", Kind::Credit, 0, None).unwrap();
+        move_september_row(&db, card, other);
+
+        regenerate_twice(&db, id);
+
+        assert_eq!(
+            september_legs(&db),
+            vec![(savings, Cents(-20_000)), (other, Cents(-20_000))]
+        );
+    }
+
+    #[test]
+    fn a_transfer_with_one_leg_moved_and_the_other_deleted_gets_the_deleted_one_back() {
+        let db = db::open_in_memory().unwrap();
+        let (checking, card, id) = card_payment(&db);
+        let other = account::insert(&db, "CC2", "Card Two", Kind::Credit, 0, None).unwrap();
+        regenerate(&db, id, today()).unwrap();
+        move_september_row(&db, card, other);
+        txn::delete(&db, september_row(&db, checking).id).unwrap();
+
+        regenerate_twice(&db, id);
+
+        assert_eq!(
+            september_legs(&db),
+            vec![(checking, Cents(-20_000)), (other, Cents(-20_000))]
+        );
+    }
+
+    #[test]
+    fn a_transfers_leg_moved_onto_the_other_legs_account_is_not_written_again() {
+        let db = db::open_in_memory().unwrap();
+        let checking = account::insert(&db, "CHK", "Everyday", Kind::Cash, 0, None).unwrap();
+        let savings = account::insert(&db, "SAV", "Rainy Day", Kind::Cash, 0, None).unwrap();
+        let mut new = mortgage(checking);
+        new.description = "Sweep".to_string();
+        new.cents = Cents(20_000);
+        new.to_account_id = Some(savings);
+        let id = recurring_txn::insert(&db, &new).unwrap();
+        regenerate(&db, id, today()).unwrap();
+        move_september_row(&db, checking, savings);
+
+        regenerate_twice(&db, id);
+
+        assert_eq!(
+            september_legs(&db),
+            vec![(savings, Cents(-20_000)), (savings, Cents(20_000))]
+        );
+    }
+
+    #[test]
+    fn a_transfers_destination_leg_moved_to_a_third_account_is_not_written_again() {
+        let db = db::open_in_memory().unwrap();
+        let checking = account::insert(&db, "CHK", "Everyday", Kind::Cash, 0, None).unwrap();
+        let savings = account::insert(&db, "SAV", "Rainy Day", Kind::Cash, 0, None).unwrap();
+        let nest = account::insert(&db, "NST", "Nest Egg", Kind::Cash, 0, None).unwrap();
+        let mut new = mortgage(checking);
+        new.description = "Sweep".to_string();
+        new.cents = Cents(20_000);
+        new.to_account_id = Some(savings);
+        let id = recurring_txn::insert(&db, &new).unwrap();
+        regenerate(&db, id, today()).unwrap();
+        move_september_row(&db, savings, nest);
+
+        regenerate_twice(&db, id);
+
+        assert_eq!(
+            september_legs(&db),
+            vec![(checking, Cents(-20_000)), (nest, Cents(20_000))]
+        );
+    }
+
+    /// A correction to nothing has no sign to match, and is still the leg on
+    /// its own account.
+    #[test]
+    fn a_transfers_leg_corrected_to_zero_still_accounts_for_its_own_leg() {
+        let db = db::open_in_memory().unwrap();
+        let checking = account::insert(&db, "CHK", "Everyday", Kind::Cash, 0, None).unwrap();
+        let savings = account::insert(&db, "SAV", "Rainy Day", Kind::Cash, 0, None).unwrap();
+        let mut new = mortgage(checking);
+        new.description = "Sweep".to_string();
+        new.cents = Cents(20_000);
+        new.to_account_id = Some(savings);
+        let id = recurring_txn::insert(&db, &new).unwrap();
+        regenerate(&db, id, today()).unwrap();
+        let row = september_row(&db, savings);
+        let row_id = row.id;
+        let mut edit = row.into_new();
+        edit.cents = Cents::ZERO;
+        txn::update(&db, row_id, &edit).unwrap();
+
+        regenerate_twice(&db, id);
+
+        assert_eq!(
+            september_legs(&db),
+            vec![(checking, Cents(-20_000)), (savings, Cents::ZERO)]
+        );
+    }
+
+    /// The correction is that month's payment wherever the rule now points:
+    /// writing the new account's row beside it would pay twice.
+    #[test]
+    fn a_correction_on_the_account_a_rule_moved_off_still_accounts_for_its_date() {
+        let (db, checking, id) = fresh();
+        let savings = account::insert(&db, "SAV", "Rainy Day", Kind::Cash, 0, None).unwrap();
+        regenerate(&db, id, today()).unwrap();
+        let row = september_row(&db, checking);
+        let row_id = row.id;
+        let mut edit = row.into_new();
+        edit.cents = Cents(-130_000);
+        txn::update(&db, row_id, &edit).unwrap();
+        recurring_txn::update(&db, id, &mortgage(savings)).unwrap();
+
+        regenerate_twice(&db, id);
+
+        assert_eq!(september_legs(&db), vec![(checking, Cents(-130_000))]);
+        let later: Vec<(NaiveDate, AccountId)> = rows(&db)
+            .iter()
+            .filter(|t| t.date > day(2026, 9, 1))
+            .map(|t| (t.date, t.account_id))
+            .collect();
+        assert_eq!(
+            later,
+            vec![(day(2026, 10, 1), savings), (day(2026, 11, 2), savings)]
+        );
+    }
+
+    #[test]
+    fn a_transfer_with_both_legs_owned_on_a_past_weekend_due_date_is_not_paid_again() {
+        let db = db::open_in_memory().unwrap();
+        let (checking, card, id) = card_payment(&db);
+        write(&db, checking, day(2026, 11, 1), -20_000, "Autopay");
+        write(&db, card, day(2026, 11, 1), -20_000, "Autopay");
+        regenerate(&db, id, today()).unwrap();
+
+        regenerate(&db, id, day(2026, 11, 2)).unwrap();
+
+        let november: Vec<(NaiveDate, AccountId)> = every_row(&db)
+            .iter()
+            .filter(|t| t.date >= day(2026, 11, 1) && t.date <= day(2026, 11, 2))
+            .map(|t| (t.date, t.account_id))
+            .collect();
+        assert_eq!(
+            november,
+            vec![(day(2026, 11, 1), checking), (day(2026, 11, 1), card)]
+        );
+        let once = contents(&db);
+        regenerate(&db, id, day(2026, 11, 2)).unwrap();
+        assert_eq!(contents(&db), once);
+    }
+
+    #[test]
+    fn an_extra_row_for_one_leg_does_not_account_for_the_other() {
+        let db = db::open_in_memory().unwrap();
+        let (checking, card, id) = card_payment(&db);
+        regenerate(&db, id, today()).unwrap();
+        let october = every_row(&db)
+            .into_iter()
+            .find(|t| t.date == day(2026, 10, 1) && t.account_id == checking)
+            .unwrap();
+        let october_id = october.id;
+        let mut edit = october.into_new();
+        edit.cents = Cents(-19_000);
+        txn::update(&db, october_id, &edit).unwrap();
+        let september = september_row(&db, checking);
+        let september_id = september.id;
+        let mut edit = september.into_new();
+        edit.date = day(2026, 10, 1);
+        txn::update(&db, september_id, &edit).unwrap();
+
+        regenerate_twice(&db, id);
+
+        let mut on_the_day: Vec<(AccountId, Cents)> = every_row(&db)
+            .iter()
+            .filter(|t| t.date == day(2026, 10, 1))
+            .map(|t| (t.account_id, t.cents))
+            .collect();
+        on_the_day.sort_by_key(|&(account, cents)| (account.0, cents.0));
+        assert_eq!(
+            on_the_day,
+            vec![
+                (checking, Cents(-20_000)),
+                (checking, Cents(-19_000)),
+                (card, Cents(-20_000)),
+            ]
+        );
     }
 
     #[test]

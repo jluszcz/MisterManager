@@ -398,32 +398,36 @@ pub fn adopt(
     Ok(changed == 1)
 }
 
-/// Step 0 of the occurrence loop: every date this recurring transaction
-/// already owns a row on, at `from` or later, with the account the row is on.
+/// A `txn` row a recurring transaction owns, as far as matching it against an
+/// occurrence's legs needs.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct OwnedRow {
+    pub date: NaiveDate,
+    pub account_id: AccountId,
+    pub cents: Cents,
+}
+
+/// Step 0 of the occurrence loop: every row this recurring transaction owns
+/// dated `from` or later.
 ///
-/// The account is what tells a transfer's two legs apart: one occurrence is
-/// two rows on one date, and a leg is accounted for only by a row on its own
-/// account.
-///
-/// Called after [`release_generated`], so whatever the recurring transaction
-/// still owns from that date onward is exactly the set of hand-corrected rows
-/// `release_generated` was told not to touch. Each one already accounts for
-/// its occurrence -- `regenerate_within` skips generating a second row for the
-/// same date rather than asking [`adopt`] to reclaim a row this recurring
-/// transaction already holds, which its `recurring_txn_id IS NULL` guard
-/// refuses.
-pub fn owned_dates(
-    db: &Db,
-    id: RecurringTxnId,
-    from: NaiveDate,
-) -> Result<Vec<(NaiveDate, AccountId)>> {
+/// Called after [`release_generated`], so what is left is the hand-corrected
+/// rows and any dated before the day it released from. Not every one accounts
+/// for an occurrence: a past row may be off the schedule, and a correction may
+/// have been moved off it, so `regenerate_within` reads these against the
+/// schedule. A row it does match is never handed to [`adopt`], whose
+/// `recurring_txn_id IS NULL` guard would refuse it.
+pub fn owned_rows(db: &Db, id: RecurringTxnId, from: NaiveDate) -> Result<Vec<OwnedRow>> {
     let mut stmt = db.conn.prepare(
-        "SELECT date, account_id FROM txn
-          WHERE recurring_txn_id = ?1 AND date >= ?2 ORDER BY date, account_id",
+        "SELECT date, account_id, cents FROM txn
+          WHERE recurring_txn_id = ?1 AND date >= ?2 ORDER BY date, account_id, id",
     )?;
     let rows = stmt.query_map(params![id, iso(from)], |row| {
         let raw: String = row.get(0)?;
-        Ok((date::parse(&raw, 0)?, row.get(1)?))
+        Ok(OwnedRow {
+            date: date::parse(&raw, 0)?,
+            account_id: row.get(1)?,
+            cents: Cents(row.get(2)?),
+        })
     })?;
     super::collect_rows(rows)
 }
@@ -997,11 +1001,8 @@ mod tests {
         );
     }
 
-    /// After `release_generated` runs, whatever a recurring transaction still
-    /// owns is exactly the hand-corrected rows it was told not to touch --
-    /// each one already accounts for its occurrence.
     #[test]
-    fn owned_dates_reports_only_this_rules_rows_from_the_given_date_onward() {
+    fn owned_rows_reports_only_this_rules_rows_from_the_given_date_onward() {
         let db = db::open_in_memory().unwrap();
         let account_id = checking(&db);
         let id = insert(&db, &paycheck_recurring_txn(account_id)).unwrap();
@@ -1024,24 +1025,26 @@ mod tests {
         )
         .unwrap();
 
-        let dates = owned_dates(&db, id, day(2026, 8, 16)).unwrap();
+        let rows = owned_rows(&db, id, day(2026, 8, 16)).unwrap();
 
+        let owned = |date| OwnedRow {
+            date,
+            account_id,
+            cents: Cents(500_000),
+        };
         assert_eq!(
-            dates,
-            vec![
-                (day(2026, 8, 28), account_id),
-                (day(2026, 9, 11), account_id)
-            ],
+            rows,
+            vec![owned(day(2026, 8, 28)), owned(day(2026, 9, 11))],
             "07-03 is before `from`, 09-25 belongs to the other recurring transaction"
         );
     }
 
     #[test]
-    fn owned_dates_is_empty_for_a_rule_that_owns_nothing() {
+    fn owned_rows_is_empty_for_a_rule_that_owns_nothing() {
         let db = db::open_in_memory().unwrap();
         let account_id = checking(&db);
         let id = insert(&db, &paycheck_recurring_txn(account_id)).unwrap();
-        assert!(owned_dates(&db, id, day(2000, 1, 1)).unwrap().is_empty());
+        assert!(owned_rows(&db, id, day(2000, 1, 1)).unwrap().is_empty());
     }
 
     #[test]
