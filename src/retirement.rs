@@ -24,6 +24,8 @@ pub struct Held {
     /// [`account::Account::tax_free_amount`] -- all of it under the
     /// `tax_free` treatment.
     pub tax_free: Cents,
+    /// The same unrounded, through [`account::Account::tax_free_exact`].
+    pub tax_free_exact: i128,
     /// The same as a share, through [`account::Account::tax_free_share`] --
     /// the rule the Accounts and Funds screens label their Tax column by, so
     /// an account holding nothing still reads as its stated percentage.
@@ -63,6 +65,8 @@ pub struct Retirement {
     pub age: Option<i64>,
     pub salary: Option<Cents>,
     pub saved: Cents,
+    /// Each account's figure truncated to the cent, then summed: what is
+    /// drawn, and never what a target is judged against.
     pub tax_free: Cents,
     pub held: Vec<Held>,
     pub rows: Vec<Row>,
@@ -99,6 +103,13 @@ impl Retirement {
         Some((status, short_by))
     }
 
+    /// What is held tax-free with nothing rounded off, in ten-thousandths of
+    /// a cent. Every tax-free comparison reads this rather than `tax_free`,
+    /// whose dropped fractions would call savings exactly on a target short.
+    fn tax_free_exact(&self) -> i128 {
+        self.held.iter().map(|h| h.tax_free_exact).sum()
+    }
+
     /// Judged in dollars, the way [`Retirement::saved_status`] is: what is
     /// held tax-free against the tax-free part of today's dollar target, the
     /// band's low share of its low end up to its high share of its high end.
@@ -108,16 +119,19 @@ impl Retirement {
     /// share band, with no figure to be short by.
     pub fn tax_free_status(&self) -> Option<(Status, Option<Cents>)> {
         let now = self.now()?;
-        let Some(dollars) = now.saved_dollars else {
-            let status = calc::retirement::status(self.tax_free_share()?, now.tax_free);
-            return Some((status, None));
+        let target = match now.saved_dollars {
+            Some(dollars) => Band {
+                low: now.tax_free.low.of_exact(dollars.low),
+                high: now.tax_free.high.of_exact(dollars.high),
+            },
+            // A share of nothing is no share to judge.
+            None if self.saved.0 <= 0 => return None,
+            None => now.tax_free.map(|share| share.of_exact(self.saved)),
         };
-        let target = Band {
-            low: part(dollars.low, now.tax_free.low),
-            high: part(dollars.high, now.tax_free.high),
-        };
-        let status = calc::retirement::status(self.tax_free, target);
-        let short_by = (status == Status::Short).then(|| target.low - self.tax_free);
+        let status = calc::retirement::status(self.tax_free_exact(), target);
+        let short_by = (status == Status::Short)
+            .then(|| self.tax_free_short(now))
+            .flatten();
         Some((status, short_by))
     }
 
@@ -134,18 +148,24 @@ impl Retirement {
     /// What today's tax-free savings fall short of `row`'s tax-free target
     /// by: the low end of its tax-free share, of the low end of its dollar
     /// target -- what that milestone asks to be held tax-free, less what is
-    /// today. Rounded up to the cent. Nothing when met, and `None` with no
-    /// salary to state the dollar target in.
+    /// today. Rounded up to the cent once, after the subtraction, so it is
+    /// nothing exactly when the target is met. `None` with no salary to state
+    /// the dollar target in.
     pub fn tax_free_short(&self, row: &Row) -> Option<Cents> {
-        let target = part(row.saved_dollars?.low, row.tax_free.low);
-        Some((target - self.tax_free).max(Cents::ZERO))
+        let target = row.tax_free.low.of_exact(row.saved_dollars?.low);
+        let gap = (target - self.tax_free_exact()).max(0);
+        Some(Cents(((gap + 9_999) / 10_000) as i64))
     }
 }
 
-/// `share` of `whole`, rounded up to the cent: a tax-free target, which
-/// holding exactly this much meets.
-fn part(whole: Cents, share: BasisPoints) -> Cents {
-    Cents((whole.0 * share.0 + 9_999) / 10_000)
+/// A shortfall as both mediums draw it, in the whole dollars they print:
+/// one under a dollar is a dollar, where truncating it would draw a `Short`
+/// that is short by `$0`.
+pub fn drawn_shortfall(gap: Cents) -> Cents {
+    match gap.0 {
+        1..=99 => Cents::from_dollars(1),
+        _ => gap,
+    }
 }
 
 /// `None` over nothing, never a divide by zero.
@@ -193,6 +213,7 @@ pub fn load(db: &Db, today: NaiveDate) -> Result<Retirement> {
                 "schema CHECK pairs retirement with an investment kind, which has a treatment",
             ),
             tax_free: a.tax_free_amount(balance),
+            tax_free_exact: a.tax_free_exact(balance),
             tax_free_share: a.tax_free_share(balance),
             balance,
         });
@@ -394,6 +415,90 @@ mod tests {
         setting::set(&db, key::BIRTH_DATE, born_37_years_ago()).unwrap();
         let r = load(&db, today()).unwrap();
         assert_eq!(r.tax_free_status(), Some((Status::Short, None)));
+    }
+
+    /// Thirty-seven today, over tax-deferred accounts each holding `cents`
+    /// with `bp` of it stated tax-free: a band of 11.0 – 12.0%, and 11.0% of
+    /// 3.40× `salary` where there is one.
+    fn partly_tax_free(salary: Option<Cents>, accounts: &[(i64, i64)]) -> Retirement {
+        let db = db::open_in_memory().unwrap();
+        let named = [("RET", "Long Haul"), ("HSA", "Health Pot")];
+        assert!(accounts.len() <= named.len());
+        for ((code, name), (bp, cents)) in named.into_iter().zip(accounts) {
+            let id = retirement_account(&db, code, name, TaxTreatment::TaxDeferred);
+            let part = account::TaxFreePart::Percent(BasisPoints(*bp));
+            account::set_tax_free(&db, id, Some(part)).unwrap();
+            holding::insert(&db, id, "TDF45", Cents(*cents)).unwrap();
+        }
+        setting::set(&db, key::BIRTH_DATE, born_37_years_ago()).unwrap();
+        if let Some(salary) = salary {
+            setting::set(&db, key::ANNUAL_SALARY, salary).unwrap();
+        }
+        load(&db, today()).unwrap()
+    }
+
+    /// 11% of 100,000.01 is 11,000.0011, which no whole cent states.
+    #[test]
+    fn a_tax_free_share_exactly_on_an_edge_of_the_band_meets_it_with_no_salary() {
+        let low = partly_tax_free(None, &[(1_100, 10_000_001)]);
+        assert_eq!(low.tax_free_status(), Some((Status::OnTrack, None)));
+        let high = partly_tax_free(None, &[(1_200, 10_000_001)]);
+        assert_eq!(high.tax_free_status(), Some((Status::Ahead, None)));
+    }
+
+    /// One cent more held outside the tax-free part is enough.
+    #[test]
+    fn a_tax_free_share_a_sliver_under_the_band_is_short_with_no_salary() {
+        let r = partly_tax_free(None, &[(1_100, 10_000_001), (0, 1)]);
+        assert_eq!(r.saved, Cents(10_000_002));
+        assert_eq!(r.tax_free_status(), Some((Status::Short, None)));
+    }
+
+    /// Two halves of a cent, one in each account, make up the whole target:
+    /// 11% of 170,000.50 and of 169,999.50 is 11% of 340,000.
+    #[test]
+    fn parts_of_a_cent_across_accounts_count_toward_the_tax_free_target() {
+        let salary = Some(Cents::from_dollars(100_000));
+        let r = partly_tax_free(salary, &[(1_100, 17_000_050), (1_100, 16_999_950)]);
+        assert_eq!(r.tax_free_status(), Some((Status::OnTrack, None)));
+        assert_eq!(r.tax_free_short(r.now().unwrap()), Some(Cents::ZERO));
+        // What is drawn as held is still each account's whole cents.
+        assert_eq!(r.tax_free, Cents(3_739_999));
+
+        // 40 asks 12.5% of 400,000, held here as an eighth of a cent and
+        // seven eighths.
+        let r = partly_tax_free(salary, &[(1_250, 20_000_001), (1_250, 19_999_999)]);
+        let forty = r.rows.iter().find(|row| row.age == 40).unwrap();
+        assert_eq!(r.tax_free_short(forty), Some(Cents::ZERO));
+    }
+
+    /// 11% of 3.40 × 100,001 is 37,400.374, a target between two cents.
+    #[test]
+    fn holding_exactly_a_tax_free_target_between_two_cents_meets_it() {
+        let salary = Some(Cents::from_dollars(100_001));
+        let r = partly_tax_free(salary, &[(1_100, 34_000_340)]);
+        assert_eq!(r.tax_free_status(), Some((Status::OnTrack, None)));
+        assert_eq!(r.tax_free_short(r.now().unwrap()), Some(Cents::ZERO));
+    }
+
+    /// Each is a balance one cent under the target's, so 0.11 of a cent
+    /// short: rounded up, since a Short by nothing would contradict itself.
+    #[test]
+    fn a_tax_free_shortfall_under_a_cent_is_short_by_a_cent() {
+        for (salary, accounts) in [
+            (100_000, vec![(1_100, 33_999_999)]),
+            (100_000, vec![(1_100, 17_000_050), (1_100, 16_999_949)]),
+            (100_001, vec![(1_100, 34_000_339)]),
+        ] {
+            let r = partly_tax_free(Some(Cents::from_dollars(salary)), &accounts);
+            let short = Some(Cents(1));
+            assert_eq!(
+                r.tax_free_status(),
+                Some((Status::Short, short)),
+                "{accounts:?}"
+            );
+            assert_eq!(r.tax_free_short(r.now().unwrap()), short, "{accounts:?}");
+        }
     }
 
     #[test]

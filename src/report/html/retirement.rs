@@ -13,7 +13,7 @@ use crate::calc::retirement::{
 use crate::money::Cents;
 use crate::palette;
 use crate::report::view::{Accounts, Block, Cell, Hover, Row, TabView, money as money_cell};
-use crate::retirement::Retirement;
+use crate::retirement::{Retirement, drawn_shortfall};
 use std::collections::BTreeMap;
 
 /// What a figure that cannot be stated draws as -- the screen's word too.
@@ -206,7 +206,7 @@ fn dollar_data(cents: Cents) -> Cell {
 /// class -- `neg`, `mid` or `pos`, the three [`palette::standing`] answers in.
 fn status_cell(status: Status, short_by: Option<Cents>) -> Cell {
     let text = match short_by {
-        Some(gap) => format!("{} {}", status.label(), dollars(gap)),
+        Some(gap) => format!("{} {}", status.label(), dollars(drawn_shortfall(gap))),
         None => status.label().to_string(),
     };
     let tone = match status {
@@ -521,6 +521,15 @@ mod tests {
         assert_eq!(saved[4], json!(["Short $10,000", "neg"]));
         let tax_free = &table(&drawn, "rs")["rows"][1]["c"];
         assert_eq!(tax_free[4], json!(["Short $37,400", "neg"]));
+    }
+
+    #[test]
+    fn a_shortfall_under_a_dollar_draws_as_a_dollar() {
+        let mut r = retirement();
+        r.saved = Cents(33_999_999);
+        let drawn = blocks(&r, None);
+        let saved = &table(&drawn, "rs")["rows"][0]["c"];
+        assert_eq!(saved[4], json!(["Short $1", "neg"]));
     }
 
     #[test]

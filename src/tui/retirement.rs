@@ -13,7 +13,7 @@ use crate::calc::Month;
 use crate::calc::retirement::{BAND_DASH, Band, Status};
 use crate::money::Cents;
 use crate::rate::BasisPoints;
-use crate::retirement::Retirement;
+use crate::retirement::{Retirement, drawn_shortfall};
 use anyhow::{Result, ensure};
 use chrono::NaiveDate;
 use jluszcz_finance_utils::money::dollar_sign;
@@ -48,7 +48,7 @@ fn dollar_band(band: Band<Cents>) -> String {
 
 fn status_span(status: Status, short_by: Option<Cents>) -> Span<'static> {
     let text = match short_by {
-        Some(gap) => format!("{} {}", status.label(), dollars(gap)),
+        Some(gap) => format!("{} {}", status.label(), dollars(drawn_shortfall(gap))),
         None => status.label().to_string(),
     };
     Span::styled(text, Style::default().fg(style::standing_color(status)))
@@ -129,7 +129,7 @@ fn short_cell(short: Option<Cents>) -> Cell<'static> {
         None => Cell::from(ABSENT),
         Some(gap) if gap.0 <= 0 => Cell::from(""),
         Some(gap) => Cell::from(Span::styled(
-            dollars(gap),
+            dollars(drawn_shortfall(gap)),
             Style::default().fg(style::standing_color(Status::Short)),
         )),
     }
@@ -609,6 +609,21 @@ mod tests {
             form.birth.push(c);
         }
         assert_eq!(form.commit().unwrap().1, Some(day(1985, 4, 7)));
+    }
+
+    /// Truncated like the figures beside it, it would read `Short $0`.
+    #[test]
+    fn a_shortfall_under_a_dollar_draws_as_a_dollar_in_the_box_and_the_table() {
+        for cents in [1, 99, 100] {
+            let gap = Some(Cents(cents));
+            assert_eq!(status_span(Status::Short, gap).content, "Short $1");
+            assert_eq!(short_cell(gap), short_cell(Some(Cents::from_dollars(1))));
+        }
+        assert_eq!(short_cell(Some(Cents::ZERO)), Cell::from(""));
+        assert_eq!(
+            status_span(Status::Short, Some(Cents(740_099))).content,
+            "Short $7,400"
+        );
     }
 
     fn series(accounts: &[crate::db::account::Account], index: usize, dollars: [i64; 2]) -> Series {

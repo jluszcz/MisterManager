@@ -51,7 +51,14 @@ impl BasisPoints {
     /// Widened to `i128` for the multiply: a share of a large balance
     /// overflows `i64` cents well before the division brings it back in range.
     pub fn of(self, value: Cents) -> Cents {
-        Cents(((value.0 as i128 * self.0 as i128) / 10_000) as i64)
+        Cents((self.of_exact(value) / 10_000) as i64)
+    }
+
+    /// This share of `value` with nothing rounded off, in ten-thousandths of
+    /// a cent: what a comparison reads, where [`BasisPoints::of`] is what a
+    /// screen prints.
+    pub fn of_exact(self, value: Cents) -> i128 {
+        i128::from(value.0) * i128::from(self.0)
     }
 
     /// `self - rhs`, floored at zero.
