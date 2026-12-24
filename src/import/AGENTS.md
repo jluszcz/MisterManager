@@ -108,6 +108,11 @@ every two years**, so it maps to `Cadence::Biennial`.
 **A negative amount is a hard error naming its cell** (`plan::check_amount`), in the bills and in
 every `Planning` constant above: the sheet states each as a positive claim on the excess.
 
+**A cell that is filled but is not a number is a hard error naming it and what it holds**
+(`cell::number_or_blank`), in the bills and in every optional constant above: `"30%"` typed as text,
+or a `#REF!`, is not the owner leaving the cell out. A blank one, an empty or whitespace-only string
+included, writes nothing.
+
 **Half a bill row is a hard error**, because a dropped bill inflates the excess the waterfall has to
 allocate. Blank in both columns is the end of the block.
 
@@ -139,7 +144,9 @@ and that is the last float in the pipeline.
 
 The numeric readers accept `Int` as well as `Float`, because a cell hand-edited to a whole number
 round-trips as an integer; reading only `Float` would return `None`, which a caller with a default
-reads as "not configured" — a silent revert to a default is worse than a loud error.
+reads as "not configured" — a silent revert to a default is worse than a loud error. They answer
+`None` for text and errors as much as for a blank, so a caller that skips on `None` reads through
+`number_or_blank` to tell the two apart.
 
 `as_date` uses `to_ymd_hms_milli` rather than `as_datetime`, which needs calamine's `chrono` feature.
 

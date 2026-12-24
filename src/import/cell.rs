@@ -1,6 +1,7 @@
 use super::SheetRange;
 use crate::money::Cents;
 use crate::rate::{BasisPoints, Percent};
+use anyhow::{Result, bail};
 use calamine::Data;
 use chrono::NaiveDate;
 
@@ -64,6 +65,47 @@ pub fn as_text(value: &Data) -> Option<String> {
     }
 }
 
+/// A cell that may be blank but, filled, has to be the number `read` takes.
+///
+/// `read` alone answers `None` for a blank and for `"30%"` typed as text, and
+/// a caller that skips on `None` would drop the second without a word. `name`
+/// is the cell as the sheet names it, for the refusal.
+pub fn number_or_blank<T>(
+    value: &Data,
+    name: &str,
+    read: fn(&Data) -> Option<T>,
+) -> Result<Option<T>> {
+    let number = read(value);
+    if number.is_none() && !is_blank(value) {
+        bail!("{name} is not a number: {}", shown(value));
+    }
+    Ok(number)
+}
+
+/// Whether a cell holds nothing a reader of the sheet would see: a formula
+/// returning `""` is as blank as a cell never typed in.
+fn is_blank(value: &Data) -> bool {
+    match value {
+        Data::Empty => true,
+        Data::String(_) => as_text(value).is_none(),
+        _ => false,
+    }
+}
+
+/// What a cell holds, for a refusal to quote. Text is in quotes, so `"30"`
+/// does not read as the number it is refused for not being, and a date is
+/// spelled out, because calamine prints its serial number.
+fn shown(value: &Data) -> String {
+    match value {
+        Data::String(text) => format!("{text:?}"),
+        Data::Bool(b) => b.to_string().to_uppercase(),
+        _ => match as_date(value) {
+            Some(date) => format!("the date {date}"),
+            None => value.to_string(),
+        },
+    }
+}
+
 /// A fraction cell expressed as whole percent: `0.35` becomes `35`.
 ///
 /// Accepts `Int` as well as `Float`, because a cell edited to a whole number
@@ -89,7 +131,7 @@ pub fn as_i64(value: &Data) -> Option<i64> {
 mod tests {
     use super::*;
     use crate::money::Cents;
-    use calamine::{Cell, Data, ExcelDateTime, ExcelDateTimeType, Range};
+    use calamine::{Cell, CellErrorType, Data, ExcelDateTime, ExcelDateTimeType, Range};
     use chrono::NaiveDate;
 
     #[test]
@@ -175,6 +217,34 @@ mod tests {
         );
         assert_eq!(as_text(&Data::String("   ".into())), None);
         assert_eq!(as_text(&Data::Empty), None);
+    }
+
+    #[test]
+    fn a_filled_cell_that_is_not_a_number_is_refused_showing_what_it_holds() {
+        let date = ExcelDateTime::new(46246.0, ExcelDateTimeType::DateTime, false);
+        for (value, shown) in [
+            (Data::String("30".into()), "\"30\""),
+            (Data::Error(CellErrorType::Div0), "#DIV/0!"),
+            (Data::Bool(true), "TRUE"),
+            (Data::DateTime(date), "the date 2026-08-12"),
+        ] {
+            let err = number_or_blank(&value, "Planning!D1", as_cents).unwrap_err();
+            assert_eq!(
+                err.to_string(),
+                format!("Planning!D1 is not a number: {shown}")
+            );
+        }
+    }
+
+    #[test]
+    fn a_number_is_read_and_a_blank_is_none_where_a_cell_may_be_either() {
+        let read = |value| number_or_blank(&value, "Planning!F19", as_rate_bp).unwrap();
+
+        assert_eq!(read(Data::Float(0.3)), Some(BasisPoints(3_000)));
+        assert_eq!(read(Data::Int(0)), Some(BasisPoints::ZERO));
+        assert_eq!(read(Data::Empty), None);
+        assert_eq!(read(Data::String("".into())), None);
+        assert_eq!(read(Data::String("  ".into())), None);
     }
 
     #[test]
