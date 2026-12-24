@@ -426,15 +426,17 @@ the code. The same rule governs each module `AGENTS.md` against the code beneath
 - **A goal ends; it never becomes its successor.** `goal::move_value` abandons or closes out, into
   the **same container** only (no cash moved between the accounts, so crossing would break both
   reconciliations). `goal::transfer_value` is the same move without the ending and shares its
-  refusals; it is one `Adhoc` batch so `U` reverses it, while an ending is deliberately no batch
-  because an undo could not reopen the goal. Its `Lower target` records the lowered base on the
+  refusals. Each is one `Adhoc` batch so `U` reverses it: an ending's batch names the goal it closed
+  (`batch.closed_goal_id`), which is what `delete_batch` reopens. A goal closed with no such batch
+  stays closed. The transfer's `Lower target` records the lowered base on the
   batch so `delete_batch` can restore it. `goal::close_back_to_checking` is the third ending, and
   the one that moves nothing when it is written.
 - **A goal closed back to checking keeps its balance, and that balance is a debt.**
   `goal.back_to_checking` marks it; a closed goal with a balance and no mark owes nothing. The money
   stays inside `container_excess` so no worksheet can place it again. `transfer::plan` nets it off
   the transfer into its container and `transfer::execute` alone clears it, as no batch, so `U`
-  cannot restore the debt under the smaller transfer. **A payday's allocations divide `Row::gross`,
+  cannot restore the debt under the smaller transfer; for the same reason the ending itself stops
+  being undoable once any of its debt is repaid. **A payday's allocations divide `Row::gross`,
   not `Row::cents`**, and `already_written` compares gross too, because the first run clears the
   debt a second would have netted. Deleting the payday's rows by hand does not bring the debt back.
 - **A container's goals are two blocks, and `goal.sort` orders only the first.** Undated goals lead
@@ -445,8 +447,8 @@ the code. The same rule governs each module `AGENTS.md` against the code beneath
   and the history modal must agree on what fits; the derivation is on the constant.
 - **One worksheet commit is one `batch`, and every row carries `BatchKind::note` as its
   description.** `U` undoes the most recent batch and **never an `Import` batch**, which holds every
-  opening balance. It refuses one that moved money for a goal closed since (`goal::ensure_undoable`).
-  No two kinds may share a note.
+  opening balance. It refuses one that moved money for a goal closed since, other than
+  the goal the batch itself closed (`goal::ensure_undoable`). No two kinds may share a note.
 - **An allocation never leaves the goal it was written against.** `goal::allocations`,
   `update_allocation` and `delete_allocation` are the only single-row readers and writers; editing
   is allowed whatever wrote the row, re-pointing is not.

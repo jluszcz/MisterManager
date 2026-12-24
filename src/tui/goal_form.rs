@@ -581,7 +581,7 @@ impl FormFields for GoalForm {
 /// abandon and back-to-checking. Once something is typed they rank behind
 /// every goal the needle matches and are chosen only when none does: their
 /// labels share letters with a great many goal names, and a needle typed
-/// towards one of them must not leave an ending nobody can undo standing
+/// towards one of them must not leave an ending nobody asked for standing
 /// under `Enter`.
 #[derive(Debug)]
 struct DestinationPick<T> {
@@ -2286,9 +2286,8 @@ mod tests {
         assert_eq!(form.commit().unwrap().to, Ending::Unallocated);
     }
 
-    /// An ending is no batch, so `U` cannot take back a close-out made into a
-    /// goal the owner could no longer see; a needle matching nothing refuses
-    /// rather than falling back to abandoning.
+    /// A needle matching nothing refuses rather than falling back to
+    /// abandoning, or to a goal the owner can no longer see.
     #[test]
     fn a_close_out_whose_needle_matches_nothing_refuses_to_commit() {
         let mut form = close_out();
@@ -2446,8 +2445,7 @@ mod tests {
     }
 
     /// Last rather than beside the default, so `→` still reaches the first
-    /// goal: neither ending can be undone, and the keys that move a balance
-    /// must not come to end it.
+    /// goal: the keys that move a balance must not come to send it away.
     #[test]
     fn back_to_checking_is_the_last_ending_and_one_left_of_the_default() {
         let mut form = close_out_offering_checking(vec![(GoalId(8), "Rug".to_string())]);

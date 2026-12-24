@@ -308,7 +308,7 @@ const SAVINGS: [Entry; 17] = [
     Entry {
         key: "U",
         label: Label::Own("undo"),
-        detail: "Undo the most recent batch by insert order. Never an Import batch: that one holds every opening balance in the database. Refused once a goal the batch moved money for has closed.",
+        detail: "Undo the most recent batch by insert order. Never an Import batch: that one holds every opening balance in the database. Closing a goal is a batch too, and undoing it reopens the goal with its value. Refused once a goal the batch moved money for has closed, or once a payday has repaid any of a goal sent back to checking.",
     },
     Entry {
         key: "n",
@@ -323,7 +323,7 @@ const SAVINGS: [Entry; 17] = [
     Entry {
         key: "c",
         label: Label::Shared("goal"),
-        detail: "End the selected goal: return its value to unallocated, move it to another goal in the same container, or send it back to checking, which moves nothing now and takes it off the next payday's transfer into the container. Type on To to narrow the choices by name. Crossing containers is refused.",
+        detail: "End the selected goal: return its value to unallocated, move it to another goal in the same container, or send it back to checking, which moves nothing now and takes it off the next payday's transfer into the container. 'U' reopens it. Type on To to narrow the choices by name. Crossing containers is refused.",
     },
     Entry {
         key: "f",

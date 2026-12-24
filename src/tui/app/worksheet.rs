@@ -13,7 +13,7 @@ use crate::tui::modal::{Confirm, Modal};
 use crate::tui::search::{self, Search};
 use crate::tui::worksheet::{self as worksheet_screen, Worksheet};
 use crate::tui::{cursor, text};
-use anyhow::Result;
+use anyhow::{Context, Result};
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
 
 impl App {
@@ -268,6 +268,28 @@ impl App {
         };
         goal::ensure_undoable(&self.db, batch.id)?;
         let shares = goal::batch_shares(&self.db, batch.id)?;
+        if let Some(id) = goal::closed_goal(&self.db, batch.id)? {
+            let goal = goal::get(&self.db, id)?.with_context(|| format!("no goal with id {id}"))?;
+            // What the goal reopens with: what it holds now, less what its
+            // ending wrote. An ending back to checking wrote only a zero and
+            // left the balance where it was.
+            let wrote: Cents = shares
+                .iter()
+                .filter(|(share, _)| *share == id)
+                .map(|(_, cents)| *cents)
+                .sum();
+            let reopened = goal::balance(&self.db, id)? - wrote;
+            self.modal = Some(Modal::Confirm {
+                action: Confirm::UndoBatch(batch.id),
+                label: format!(
+                    "reopen {} · closed {} · {}",
+                    crate::demo::text(&goal.name),
+                    batch.date,
+                    crate::demo::figure(reopened)
+                ),
+            });
+            return Ok(());
+        }
         // What landed, rather than the net. A goal transfer's two legs
         // cancel, so a net would offer "0.00" as the whole account of what is
         // about to be deleted -- and on the one batch whose rows are hardest
@@ -791,14 +813,17 @@ mod tests {
         let funded = app.savings.rows()[1].goal_id;
         press(&mut app, KeyCode::Char('A'));
         press(&mut app, KeyCode::Enter);
-        goal::move_value(&app.db, funded, None, today()).unwrap();
+        let balance = goal::balance(&app.db, funded).unwrap();
+        // The bare close, because an ending is a batch of its own and `U`
+        // would reach that first.
+        goal::close(&app.db, funded).unwrap();
         app.reload().unwrap();
 
         press(&mut app, KeyCode::Char('U'));
 
         assert!(app.modal.is_none(), "a confirmation opened");
         assert!(app.status.contains("has since closed"), "{}", app.status);
-        assert_eq!(goal::balance(&app.db, funded).unwrap(), Cents::ZERO);
+        assert_eq!(goal::balance(&app.db, funded).unwrap(), balance);
     }
 
     /// A goal transfer is the one batch whose legs cancel, so the net is

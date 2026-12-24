@@ -386,19 +386,17 @@ impl App {
         self.status = match ending.to {
             Ending::Unallocated => {
                 goal::move_value(&self.db, form.goal_id, None, ending.date)?;
-                "closed, value returned to unallocated · U undoes the last batch, not this"
-                    .to_string()
+                "closed, value returned to unallocated · U undoes it".to_string()
             }
             Ending::Goal(to) => {
                 goal::move_value(&self.db, form.goal_id, Some(to), ending.date)?;
-                "closed, value moved · U undoes the last batch, not this".to_string()
+                "closed, value moved · U undoes it".to_string()
             }
             Ending::BackToChecking => {
                 let owed = goal::balance(&self.db, form.goal_id)?;
                 goal::close_back_to_checking(&self.db, form.goal_id, ending.date)?;
                 format!(
-                    "closed, {} back to checking at the next payday · U undoes the last batch, \
-                     not this",
+                    "closed, {} back to checking at the next payday · U undoes it",
                     crate::demo::figure(owed)
                 )
             }
@@ -1024,6 +1022,46 @@ mod tests {
             "{}",
             app.status
         );
+    }
+
+    /// Each ending in turn: `steps` is how far `To` moves from its default.
+    #[test]
+    fn capital_u_then_y_undoes_every_ending() {
+        for steps in [None, Some(KeyCode::Right), Some(KeyCode::Left)] {
+            let mut app = app();
+            press(&mut app, KeyCode::Char('4'));
+            press(&mut app, KeyCode::Down);
+            let balances = |app: &App| -> Vec<(String, Cents)> {
+                app.savings
+                    .rows()
+                    .iter()
+                    .map(|row| (row.name.clone(), row.current))
+                    .collect()
+            };
+            let before = balances(&app);
+            let excess = app.savings.excess()[0].1;
+
+            press(&mut app, KeyCode::Char('c'));
+            if let Some(step) = steps {
+                press(&mut app, step);
+            }
+            press(&mut app, KeyCode::Enter);
+            assert_eq!(savings_names(&app), ["Couch"]);
+            assert!(app.status.ends_with("U undoes it"), "{}", app.status);
+
+            press(&mut app, KeyCode::Char('U'));
+            let Some(Modal::Confirm { label, .. }) = &app.modal else {
+                panic!("no confirmation is open: {}", app.status);
+            };
+            assert_eq!(
+                label,
+                "reopen Vacation 2027 · closed 2026-08-15 · 10,000.00"
+            );
+            press(&mut app, KeyCode::Char('y'));
+
+            assert_eq!(balances(&app), before);
+            assert_eq!(app.savings.excess()[0].1, excess);
+        }
     }
 
     #[test]

@@ -2,7 +2,7 @@ use super::date::{self, iso};
 use super::{AccountId, AllocationId, BatchId, Db, GoalId, RecurringGoalId};
 use crate::db::{account, txn};
 use crate::money::Cents;
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use chrono::NaiveDate;
 use jluszcz_finance_utils::text_enum;
 use rusqlite::{OptionalExtension, Row, params};
@@ -382,6 +382,9 @@ pub fn insert_batch(db: &Db, kind: BatchKind, date: NaiveDate) -> Result<BatchId
 /// than restored to a stored figure, so an edit made to the base since is
 /// kept.
 ///
+/// A batch that ended a goal reopens it, and takes back any debt to checking
+/// the ending left.
+///
 /// Refuses what [`ensure_undoable`] refuses, and then deletes nothing.
 pub fn delete_batch(db: &Db, batch_id: BatchId) -> Result<()> {
     db.transaction(|db| {
@@ -390,6 +393,12 @@ pub fn delete_batch(db: &Db, batch_id: BatchId) -> Result<()> {
             db.conn.execute(
                 "UPDATE goal SET base_cents = base_cents + ?2 WHERE id = ?1",
                 params![goal_id, cents.0],
+            )?;
+        }
+        if let Some(goal_id) = closed_goal(db, batch_id)? {
+            db.conn.execute(
+                "UPDATE goal SET closed = 0, back_to_checking = NULL WHERE id = ?1",
+                params![goal_id],
             )?;
         }
         db.conn.execute(
@@ -402,18 +411,47 @@ pub fn delete_batch(db: &Db, batch_id: BatchId) -> Result<()> {
     })
 }
 
-/// Refuse a batch that moved money for a goal closed since.
+/// Refuse a batch that moved money for a goal closed since, or that closed a
+/// goal back to checking and has had any of it repaid.
 ///
 /// The ending took the goal's whole balance, this batch's share included, so
 /// deleting the share would leave the difference on a goal no listing shows
 /// and count the same money twice wherever the ending sent it. A goal closed
 /// back to checking still holds its balance, and there deleting the share
-/// would change what checking is owed.
+/// would change what checking is owed. The goal the batch itself closed is no
+/// obstacle, since undoing the batch is what reopens it.
+///
+/// A repayment is the smaller transfer a payday already made, and undoing the
+/// ending would not make that transfer any larger: the goal would reopen short
+/// by what checking kept. It is a row noted [`REPAID_NOTE`] and written after
+/// the ending's own: the note alone is one a hand can type on an open goal.
 ///
 /// Public so the undo can be refused before it is offered; [`delete_batch`]
 /// asks again under its own write.
 pub fn ensure_undoable(db: &Db, batch_id: BatchId) -> Result<()> {
+    let ended = closed_goal(db, batch_id)?;
+    if let Some(goal_id) = ended {
+        let repaid: bool = db.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM goal g JOIN allocation a ON a.goal_id = g.id
+                             WHERE g.id = ?1 AND g.back_to_checking IS NOT NULL
+                               AND a.note = ?2
+                               AND a.id > COALESCE((SELECT MAX(id) FROM allocation
+                                                     WHERE batch_id = ?3), 0))",
+            params![goal_id, REPAID_NOTE, batch_id],
+            |r| r.get(0),
+        )?;
+        if repaid {
+            let goal = get(db, goal_id)?.with_context(|| format!("no goal with id {goal_id}"))?;
+            bail!(
+                "money from {:?} has already gone back to checking, so closing it cannot be undone",
+                crate::demo::text(&goal.name)
+            );
+        }
+    }
     for (goal_id, cents) in batch_shares(db, batch_id)? {
+        if ended == Some(goal_id) {
+            continue;
+        }
         let goal = get(db, goal_id)?.with_context(|| format!("no goal with id {goal_id}"))?;
         ensure!(
             !goal.closed || cents == Cents::ZERO,
@@ -653,6 +691,30 @@ pub fn lowered_base(db: &Db, batch_id: BatchId) -> Result<Option<(GoalId, Cents)
     })
 }
 
+/// The goal a batch ended -- what [`delete_batch`] reopens. `None` for every
+/// batch but [`move_value`]'s and [`close_back_to_checking`]'s.
+pub fn closed_goal(db: &Db, batch_id: BatchId) -> Result<Option<GoalId>> {
+    let found: Option<Option<GoalId>> = db
+        .conn
+        .query_row(
+            "SELECT closed_goal_id FROM batch WHERE id = ?1",
+            params![batch_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(found.flatten())
+}
+
+/// The batch an ending writes under, naming the goal it closes.
+fn insert_ending(db: &Db, goal: GoalId, date: NaiveDate) -> Result<BatchId> {
+    let batch = insert_batch(db, BatchKind::Adhoc, date)?;
+    db.conn.execute(
+        "UPDATE batch SET closed_goal_id = ?2 WHERE id = ?1",
+        params![batch, goal],
+    )?;
+    Ok(batch)
+}
+
 /// What one batch put into each goal, one row per goal.
 pub fn batch_shares(db: &Db, batch: BatchId) -> Result<Vec<(GoalId, Cents)>> {
     let mut stmt = db.conn.prepare(
@@ -707,6 +769,9 @@ pub fn update(db: &Db, id: GoalId, edit: &GoalEdit) -> Result<()> {
 
 /// Hide a goal from every listing. Its allocations stay, so
 /// `container_excess` does not move.
+///
+/// The column alone, and no batch: an ending `U` can take back is
+/// [`move_value`] or [`close_back_to_checking`].
 pub fn close(db: &Db, id: GoalId) -> Result<()> {
     let changed = db
         .conn
@@ -842,6 +907,9 @@ fn open_destination(db: &Db, source: &Goal, to: GoalId) -> Result<Goal> {
 /// Both goals must be open. A goal ends once, and value moved into a closed
 /// goal would be money hidden from every listing.
 ///
+/// One [`BatchKind::Adhoc`] batch, so `U` reopens the goal and puts its value
+/// back.
+///
 /// **Must be called at top level, not inside another [`Db::transaction`].**
 /// Nothing calls it from inside `import::import_all`'s transaction.
 pub fn move_value(db: &Db, from: GoalId, to: Option<GoalId>, date: NaiveDate) -> Result<()> {
@@ -857,9 +925,10 @@ pub fn move_value(db: &Db, from: GoalId, to: Option<GoalId>, date: NaiveDate) ->
     // reaching a write is the one thing a demo must never do.
     let note = format!("closed out of {}", source.name);
     db.transaction(|db| {
-        insert_allocation(db, from, date, -moved, Some("closed out"), None)?;
+        let batch = insert_ending(db, from, date)?;
+        insert_allocation(db, from, date, -moved, Some("closed out"), Some(batch))?;
         if let Some(to) = to {
-            insert_allocation(db, to, date, moved, Some(&note), None)?;
+            insert_allocation(db, to, date, moved, Some(&note), Some(batch))?;
         }
         close(db, from)
     })
@@ -871,14 +940,21 @@ pub const REPAID_NOTE: &str = "back to checking";
 
 /// End a goal by owing its whole balance to checking.
 ///
-/// The third ending beside [`move_value`]'s two, and the one that writes no
-/// allocation: the balance stays on the closed goal, where no listing offers
+/// The third ending beside [`move_value`]'s two, and the one that moves
+/// nothing: the balance stays on the closed goal, where no listing offers
 /// it and [`container_excess`] still counts it, so the money cannot be
 /// allocated a second time while it waits. `transfer::execute` is what takes
 /// it off, by moving that much less into the container.
 ///
 /// A balance at or below zero is refused, since it is checking that would
 /// owe the goal; so is a goal checking already holds.
+///
+/// Its batch exists for `U` to reopen the goal by, until a payday repays any
+/// of the debt. The one allocation in it is of zero, and marks where the
+/// goal's history stood at the close, which is how [`ensure_undoable`] tells a
+/// repayment from a row that was there before.
+///
+/// **Must be called at top level, not inside another [`Db::transaction`].**
 pub fn close_back_to_checking(db: &Db, id: GoalId, date: NaiveDate) -> Result<()> {
     let source = open_source(db, id)?;
     ensure!(
@@ -891,11 +967,22 @@ pub fn close_back_to_checking(db: &Db, id: GoalId, date: NaiveDate) -> Result<()
         "{:?} is already in checking",
         crate::demo::text(&source.name)
     );
-    db.conn.execute(
-        "UPDATE goal SET closed = 1, back_to_checking = ?2 WHERE id = ?1",
-        params![id, iso(date)],
-    )?;
-    Ok(())
+    db.transaction(|db| {
+        let batch = insert_ending(db, id, date)?;
+        insert_allocation(
+            db,
+            id,
+            date,
+            Cents::ZERO,
+            Some("closed back to checking"),
+            Some(batch),
+        )?;
+        db.conn.execute(
+            "UPDATE goal SET closed = 1, back_to_checking = ?2 WHERE id = ?1",
+            params![id, iso(date)],
+        )?;
+        Ok(())
+    })
 }
 
 /// What a container owes checking, one entry per goal closed that way and not
@@ -948,9 +1035,7 @@ pub fn repaid_on(db: &Db, container: AccountId, date: NaiveDate) -> Result<Cents
 ///
 /// The pair is one [`BatchKind::Adhoc`] batch, so `U` reverses a fumbled
 /// transfer whole -- the lowered base included, which the batch records for
-/// [`delete_batch`] to give back. An ending is deliberately no batch, because
-/// an undo could not reopen the goal it closed; a transfer closes nothing, so
-/// nothing here stands in the way.
+/// [`delete_batch`] to give back.
 ///
 /// **Must be called at top level, not inside another [`Db::transaction`].**
 pub fn transfer_value(
@@ -1785,6 +1870,132 @@ mod tests {
     }
 
     #[test]
+    fn undoing_an_abandoned_goal_reopens_it_with_its_balance() {
+        let (db, _, savings) = checking_and_savings();
+        let couch = held(&db, savings, "Couch", 15_000);
+        let excess = container_excess(&db, savings).unwrap();
+        move_value(&db, couch, None, day(2026, 8, 16)).unwrap();
+
+        let batch = most_recent_batch(&db).unwrap().expect("no batch to undo");
+        delete_batch(&db, batch.id).unwrap();
+
+        assert!(!get(&db, couch).unwrap().unwrap().closed);
+        assert_eq!(balance(&db, couch).unwrap(), Cents(15_000));
+        assert_eq!(container_excess(&db, savings).unwrap(), excess);
+        assert_eq!(most_recent_batch(&db).unwrap(), None);
+    }
+
+    #[test]
+    fn undoing_a_close_out_takes_the_value_back_from_the_other_goal() {
+        let (db, _, savings) = checking_and_savings();
+        let couch = held(&db, savings, "Couch", 15_000);
+        let rug = held(&db, savings, "Rug", 20_000);
+        move_value(&db, couch, Some(rug), day(2026, 8, 16)).unwrap();
+
+        let batch = most_recent_batch(&db).unwrap().expect("no batch to undo");
+        delete_batch(&db, batch.id).unwrap();
+
+        assert!(!get(&db, couch).unwrap().unwrap().closed);
+        assert_eq!(balance(&db, couch).unwrap(), Cents(15_000));
+        assert_eq!(balance(&db, rug).unwrap(), Cents(20_000));
+    }
+
+    #[test]
+    fn undoing_a_close_back_to_checking_reopens_the_goal_and_drops_the_debt() {
+        let (db, _, savings) = checking_and_savings();
+        let couch = held(&db, savings, "Couch", 15_000);
+        close_back_to_checking(&db, couch, day(2026, 8, 16)).unwrap();
+
+        let batch = most_recent_batch(&db).unwrap().expect("no batch to undo");
+        delete_batch(&db, batch.id).unwrap();
+
+        assert!(!get(&db, couch).unwrap().unwrap().closed);
+        assert_eq!(balance(&db, couch).unwrap(), Cents(15_000));
+        assert!(owed_to_checking(&db, savings).unwrap().is_empty());
+    }
+
+    /// The payday moved that much less on the strength of the debt, so a
+    /// reopened goal would be short by money checking has already kept.
+    #[test]
+    fn a_close_back_to_checking_is_not_undone_once_any_of_it_is_repaid() {
+        let (db, _, savings) = checking_and_savings();
+        let couch = held(&db, savings, "Couch", 15_000);
+        close_back_to_checking(&db, couch, day(2026, 8, 16)).unwrap();
+        let batch = most_recent_batch(&db).unwrap().expect("no batch to undo");
+        insert_allocation(
+            &db,
+            couch,
+            day(2026, 8, 18),
+            Cents(-5_000),
+            Some(REPAID_NOTE),
+            None,
+        )
+        .unwrap();
+
+        let refusal = delete_batch(&db, batch.id).unwrap_err().to_string();
+
+        assert!(
+            refusal.contains("already gone back to checking"),
+            "{refusal}"
+        );
+        assert!(get(&db, couch).unwrap().unwrap().closed);
+        assert_eq!(
+            owed_to_checking(&db, savings).unwrap(),
+            [(couch, Cents(10_000))]
+        );
+    }
+
+    /// The note is one a hand can type, and a row written before the close is
+    /// money that left the goal while it was open rather than a repayment.
+    #[test]
+    fn a_note_typed_before_the_close_does_not_read_as_a_repayment() {
+        let (db, _, savings) = checking_and_savings();
+        let couch = held(&db, savings, "Couch", 15_000);
+        insert_allocation(
+            &db,
+            couch,
+            day(2026, 8, 10),
+            Cents(-5_000),
+            Some(REPAID_NOTE),
+            None,
+        )
+        .unwrap();
+        close_back_to_checking(&db, couch, day(2026, 8, 16)).unwrap();
+
+        let batch = most_recent_batch(&db).unwrap().expect("no batch to undo");
+        delete_batch(&db, batch.id).unwrap();
+
+        assert!(!get(&db, couch).unwrap().unwrap().closed);
+        assert_eq!(balance(&db, couch).unwrap(), Cents(10_000));
+        assert_eq!(allocations(&db, couch).unwrap().len(), 2);
+    }
+
+    /// A payday entered before the close is refused while the close stands,
+    /// and is the next thing `U` reaches once it does not.
+    #[test]
+    fn undoing_a_close_lets_the_batch_before_it_be_undone() {
+        let (db, _, savings) = checking_and_savings();
+        let couch = held(&db, savings, "Couch", 15_000);
+        let payday = insert_allocations(
+            &db,
+            BatchKind::Paycheck,
+            day(2026, 8, 14),
+            &[(couch, Cents(10_000))],
+            None,
+        )
+        .unwrap();
+        move_value(&db, couch, None, day(2026, 8, 16)).unwrap();
+        assert!(delete_batch(&db, payday).is_err());
+
+        let close = most_recent_batch(&db).unwrap().unwrap();
+        assert_ne!(close.id, payday);
+        delete_batch(&db, close.id).unwrap();
+        delete_batch(&db, payday).unwrap();
+
+        assert_eq!(balance(&db, couch).unwrap(), Cents(15_000));
+    }
+
+    #[test]
     fn repayments_are_summed_by_container_and_date() {
         let (db, checking, savings) = checking_and_savings();
         let couch = held(&db, savings, "Couch", 15_000);
@@ -2608,7 +2819,10 @@ mod tests {
         assert!(refusal.contains("Couch"), "{refusal}");
         assert_eq!(balance(&db, couch).unwrap(), Cents::ZERO);
         assert_eq!(balance(&db, rug).unwrap(), Cents(20_000));
-        assert_eq!(most_recent_batch(&db).unwrap().unwrap().id, batch);
+        assert_eq!(
+            batch_shares(&db, batch).unwrap(),
+            [(couch, Cents(10_000)), (rug, Cents(20_000))]
+        );
     }
 
     #[test]
