@@ -118,11 +118,16 @@ impl App {
         let prefills = self.worksheet_prefills(date, &rows)?;
         transfer::execute(&self.db, from, date, &rows)?;
         let total: Cents = rows.iter().map(|r| r.cents()).sum();
-        self.status = format!(
-            "wrote {} transfers, {}",
-            rows.len(),
-            crate::demo::figure(total)
-        );
+        // One netted to nothing wrote no ledger row to count.
+        let written = rows.iter().filter(|r| r.cents() != Cents::ZERO).count();
+        self.status = format!("wrote {written} transfers, {}", crate::demo::figure(total));
+        let repaid: Cents = rows.iter().map(|r| r.repaid()).sum();
+        if repaid != Cents::ZERO {
+            self.status.push_str(&format!(
+                " · {} back to checking",
+                crate::demo::figure(repaid)
+            ));
+        }
         self.close_modal();
         self.reload()?;
         // Only stored once the reload has succeeded: a queue assigned before
@@ -155,10 +160,7 @@ impl App {
         let spread_container = spread.container(&self.db)?;
         let mut out = Vec::new();
         for row in rows {
-            let transfer::Row::Transfer {
-                to, cents, lines, ..
-            } = row
-            else {
+            let transfer::Row::Transfer { to, lines, .. } = row else {
                 continue;
             };
             let mut shares: Vec<(GoalId, Cents)> = Vec::new();
@@ -194,7 +196,9 @@ impl App {
             // worksheet to allocate; queuing one would open a container with
             // no goals and the whole pot sitting in `remaining`.
             if !shares.is_empty() {
-                out.push((*to, date, *cents, shares));
+                // Gross, because the repayment released its share of the pot
+                // in the container already.
+                out.push((*to, date, row.gross(), shares));
             }
         }
         Ok(out)
@@ -2771,6 +2775,64 @@ mod tests {
 
         let sheet = worksheet(&app);
         assert_eq!(sheet.remaining(), plan.lines.goals);
+    }
+
+    /// The container holds the money already, so the sheet has all of it to
+    /// place: a pot of only what crossed would open over-allocated.
+    #[test]
+    fn a_netted_paydays_worksheet_divides_the_amount_before_the_reduction() {
+        let mut app = planning_app();
+        app.screen = Screen::Planning;
+        let brokerage = account::by_code(&app.db, "BKR", Kind::Cash)
+            .unwrap()
+            .unwrap()
+            .id;
+        let couch = goal::insert(
+            &app.db,
+            &goal::NewGoal {
+                name: "Couch".to_string(),
+                container_account_id: brokerage,
+                base_cents: Cents::from_dollars(1_000),
+                goal_date: None,
+                recurring_goal_id: None,
+                interest_eligible: true,
+                sort: 0,
+                taxed: false,
+                floating: false,
+                note: None,
+            },
+        )
+        .unwrap();
+        goal::insert_allocation(&app.db, couch, today(), Cents(15_000), None, None).unwrap();
+        goal::close_back_to_checking(&app.db, couch, today()).unwrap();
+        app.reload().unwrap();
+
+        press(&mut app, KeyCode::Char('t'));
+        let row = plan_transfers(&app)
+            .rows()
+            .iter()
+            .find(|r| matches!(r, transfer::Row::Transfer { to, .. } if *to == brokerage))
+            .unwrap()
+            .clone();
+        assert_eq!(row.repaid(), Cents(15_000));
+        press(&mut app, KeyCode::Enter);
+        assert!(
+            app.status.contains("150.00 back to checking"),
+            "{}",
+            app.status
+        );
+
+        // Rainy Day's sheet is queued first; Brokerage's is the one whose pot
+        // is the row's whole amount.
+        let pot = |app: &App| worksheet(app).allocated() + worksheet(app).remaining();
+        walk_until!(pot(&app) == row.gross(), press(&mut app, KeyCode::Esc));
+        press(&mut app, KeyCode::Enter);
+        assert!(app.modal.is_none(), "{}", app.status);
+        assert!(
+            goal::owed_to_checking(&app.db, brokerage)
+                .unwrap()
+                .is_empty()
+        );
     }
 
     /// `worksheet_prefills` calls `spread_container` unconditionally, even

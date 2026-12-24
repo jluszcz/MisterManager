@@ -185,6 +185,7 @@ mod tests {
             color: None,
             cents: Cents(123_456),
             lines: Vec::new(),
+            repaid: Vec::new(),
         }];
         let text = drawn_confirm(&TransferConfirm::new(
             rows,
@@ -237,6 +238,7 @@ mod tests {
                 color: None,
                 cents: Cents(123_456),
                 lines: Vec::new(),
+                repaid: Vec::new(),
             },
             transfer::Row::Withdrawal {
                 line: Line::Retirement,

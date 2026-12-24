@@ -154,6 +154,7 @@ pub fn transfers(rows: &[transfer::Row]) -> Vec<Transfer> {
                 color,
                 cents,
                 lines,
+                ..
             } => Transfer {
                 to: Some(Account::held(*to, name.clone(), *color)),
                 label: name.clone(),

@@ -43,8 +43,12 @@ pub enum Row {
         /// same shade the Account column carries everywhere else. `plan` has
         /// the account row in hand and the screen does not.
         color: Option<AccountColor>,
+        /// What crosses between the accounts: the lines, less `repaid`.
         cents: Cents,
         lines: Vec<(Line, Cents)>,
+        /// What the container owed checking and this transfer settles by
+        /// moving that much less, per goal closed back to checking.
+        repaid: Vec<(GoalId, Cents)>,
     },
     /// Money leaving the tracked system. One row per line, not one lump:
     /// Retirement and Investment go to different places in the real world,
@@ -59,6 +63,19 @@ impl Row {
             Row::Transfer { cents, .. } => *cents,
             Row::Withdrawal { cents, .. } => *cents,
         }
+    }
+
+    /// How much less this row moves for what its container owed checking.
+    pub fn repaid(&self) -> Cents {
+        match self {
+            Row::Transfer { repaid, .. } => repaid.iter().map(|(_, cents)| *cents).sum(),
+            Row::Withdrawal { .. } => Cents::ZERO,
+        }
+    }
+
+    /// What the row's lines come to, whatever part of it stays in checking.
+    pub fn gross(&self) -> Cents {
+        self.cents() + self.repaid()
     }
 }
 
@@ -814,7 +831,33 @@ fn merge_transfer(
         color: account.color,
         cents,
         lines: vec![(line, cents)],
+        repaid: Vec::new(),
     });
+    Ok(())
+}
+
+/// Take what each container owes checking off the transfer into it.
+///
+/// Over the merged transfers rather than line by line: the debt is the
+/// container's, and one transfer is all that lands there. What a transfer
+/// cannot cover stays owed for the next payday.
+fn net_repayments(db: &Db, transfers: &mut [Row]) -> Result<()> {
+    for row in transfers {
+        let Row::Transfer {
+            to, cents, repaid, ..
+        } = row
+        else {
+            continue;
+        };
+        for (goal, owed) in goal::owed_to_checking(db, *to)? {
+            let taken = owed.min(*cents);
+            if taken <= Cents::ZERO {
+                break;
+            }
+            *cents = *cents - taken;
+            repaid.push((goal, taken));
+        }
+    }
     Ok(())
 }
 
@@ -916,6 +959,7 @@ pub fn plan(db: &Db, lines: &Lines, spread: Option<&Asks>) -> Result<Vec<Row>> {
         return Err(err);
     }
 
+    net_repayments(db, &mut transfers)?;
     transfers.append(&mut withdrawals);
     ensure!(!transfers.is_empty(), "{NOTHING_TO_TRANSFER}");
     Ok(transfers)
@@ -931,8 +975,8 @@ pub fn plan(db: &Db, lines: &Lines, spread: Option<&Asks>) -> Result<Vec<Row>> {
 /// is not reentrant.
 ///
 /// Expects `rows` to be [`plan`]'s output. An empty slice commits an empty
-/// transaction rather than erroring, and a hand-built zero-cent `Row` would
-/// write two zero rows to the ledger -- neither shape `plan` itself
+/// transaction rather than erroring, and a hand-built zero-cent withdrawal
+/// would write a zero row to the ledger -- neither shape `plan` itself
 /// produces, since it drops every zero-valued line before a `Row` is built.
 /// A `Row::Transfer` whose `to` equals `from` would likewise write a
 /// self-cancelling pair of legs; `plan` cannot construct one today, because
@@ -942,15 +986,35 @@ pub fn execute(db: &Db, from: AccountId, date: NaiveDate, rows: &[Row]) -> Resul
     db.transaction(|db| {
         for row in rows {
             match row {
-                Row::Transfer { to, cents, .. } => txn::write_transfer(
-                    db,
-                    from,
-                    *to,
-                    date,
-                    *cents,
-                    TRANSFER_DESCRIPTION,
-                    TRANSFER_DESCRIPTION,
-                )?,
+                Row::Transfer {
+                    to, cents, repaid, ..
+                } => {
+                    // A repayment can take the whole transfer, which leaves
+                    // nothing to move and still settles.
+                    if *cents != Cents::ZERO {
+                        txn::write_transfer(
+                            db,
+                            from,
+                            *to,
+                            date,
+                            *cents,
+                            TRANSFER_DESCRIPTION,
+                            TRANSFER_DESCRIPTION,
+                        )?;
+                    }
+                    // No batch, so `U` cannot bring the debt back while the
+                    // smaller transfer that settled it stands.
+                    for (goal, cents) in repaid {
+                        goal::insert_allocation(
+                            db,
+                            *goal,
+                            date,
+                            -*cents,
+                            Some(goal::REPAID_NOTE),
+                            None,
+                        )?;
+                    }
+                }
                 // A withdrawal is one signed row, not half a transfer: the
                 // money has left the tracked system, so there is no second
                 // leg to write. Negated unconditionally, which is the cash
@@ -1181,6 +1245,11 @@ pub fn next_payments(db: &Db, today: NaiveDate) -> Result<HashMap<AccountId, Nai
 /// carry, and for a transfer on both legs; nothing marks a row as
 /// plan-generated.
 ///
+/// A transfer is compared at its [`Row::gross`], with what was repaid to
+/// checking that day added back to the ledger's side. The first run clears
+/// the debt it nets, so a second plans the whole amount against a smaller
+/// row, and their net figures never meet.
+///
 /// Negates every row's amount unconditionally, which is the cash sign
 /// convention rather than the general per-kind one `txn::write_transfer`
 /// applies. `from` is a free parameter, but every real caller passes
@@ -1204,10 +1273,18 @@ pub fn already_written(
                 // Every transfer shares one description, so the source leg
                 // alone cannot tell a payday's transfer from a `t` of the same
                 // amount to another account; the destination leg can.
-                Row::Transfer { to, cents, .. } => {
-                    carries(&existing, TRANSFER_DESCRIPTION, -*cents) && {
-                        let (_, landed) = txn::transfer_legs(db, from, *to, *cents)?;
-                        carries(&txn::on_date(db, *to, *date)?, TRANSFER_DESCRIPTION, landed)
+                Row::Transfer { to, .. } => {
+                    let repaid = goal::repaid_on(db, *to, *date)?;
+                    let leg = row.gross() - repaid;
+                    if leg == Cents::ZERO {
+                        // Repayment took the whole transfer, so there is no
+                        // ledger row to find.
+                        repaid > Cents::ZERO
+                    } else {
+                        leg > Cents::ZERO && carries(&existing, TRANSFER_DESCRIPTION, -leg) && {
+                            let (_, landed) = txn::transfer_legs(db, from, *to, leg)?;
+                            carries(&txn::on_date(db, *to, *date)?, TRANSFER_DESCRIPTION, landed)
+                        }
                     }
                 }
                 Row::Withdrawal { line, cents } => carries(&existing, line.label(), -*cents),
@@ -2403,6 +2480,7 @@ mod tests {
             color: None,
             cents: Cents::from_dollars(100),
             lines: vec![(Line::Bills, Cents::from_dollars(100))],
+            repaid: Vec::new(),
         };
         let withdrawal = Row::Withdrawal {
             line: Line::Retirement,
@@ -2426,6 +2504,7 @@ mod tests {
                 color: None,
                 cents: Cents::from_dollars(8_069),
                 lines: vec![(Line::Bills, Cents::from_dollars(8_069))],
+                repaid: Vec::new(),
             },
             Row::Transfer {
                 to: AccountId(9_999),
@@ -2433,6 +2512,7 @@ mod tests {
                 color: None,
                 cents: Cents::from_dollars(100),
                 lines: vec![(Line::Gate(Gate::Roth), Cents::from_dollars(100))],
+                repaid: Vec::new(),
             },
         ];
 
@@ -2599,6 +2679,210 @@ mod tests {
         assert_eq!(
             already_written(&db, checking, &scanned, &rows).unwrap(),
             vec![day(2026, 8, 20), day(2026, 8, 24)]
+        );
+    }
+
+    /// A Goals line of $5,000 and nothing else, which lands in Rainy Day.
+    fn goals_only() -> Lines {
+        Lines {
+            goals: Cents::from_dollars(5_000),
+            ..Lines::default()
+        }
+    }
+
+    /// A goal closed back to checking on `closed` with `cents` in it.
+    fn owe(db: &db::Db, container: AccountId, cents: i64, closed: NaiveDate) -> GoalId {
+        let id = insert_goal(db, container, "Couch");
+        goal::insert_allocation(db, id, day(2026, 8, 1), Cents(cents), None, None).unwrap();
+        goal::close_back_to_checking(db, id, closed).unwrap();
+        id
+    }
+
+    /// The goals still get what Planning gave them: only what crosses between
+    /// the accounts falls, by money the container already holds.
+    #[test]
+    fn a_payday_moves_less_by_what_its_container_owes_checking() {
+        let (db, savings, _) = configured();
+        let couch = owe(&db, savings, 15_000, day(2026, 8, 10));
+
+        let rows = plan(&db, &goals_only(), None).unwrap();
+
+        let [
+            Row::Transfer {
+                to,
+                cents,
+                lines,
+                repaid,
+                ..
+            },
+        ] = rows.as_slice()
+        else {
+            panic!("not one transfer: {rows:?}");
+        };
+        assert_eq!(*to, savings);
+        assert_eq!(*cents, Cents::from_dollars(4_850));
+        assert_eq!(*lines, [(Line::Goals, Cents::from_dollars(5_000))]);
+        assert_eq!(*repaid, [(couch, Cents::from_dollars(150))]);
+        assert_eq!(rows[0].repaid(), Cents::from_dollars(150));
+        assert_eq!(rows[0].gross(), Cents::from_dollars(5_000));
+    }
+
+    /// The debt has to reach zero, so the transfer takes the cents.
+    #[test]
+    fn a_debt_with_cents_is_repaid_exactly() {
+        let (db, savings, _) = configured();
+        owe(&db, savings, 14_975, day(2026, 8, 10));
+        let rows = plan(&db, &goals_only(), None).unwrap();
+        assert_eq!(rows[0].cents(), Cents(485_025));
+    }
+
+    #[test]
+    fn a_debt_larger_than_the_transfer_leaves_the_rest_owed() {
+        let (db, savings, _) = configured();
+        let checking = source(&db).unwrap();
+        // The newer debt has the lower id, so only the date can order them.
+        let newer = owe(&db, savings, 200_000, day(2026, 8, 12));
+        let older = owe(&db, savings, 400_000, day(2026, 8, 10));
+
+        let rows = plan(&db, &goals_only(), None).unwrap();
+        let Row::Transfer { cents, repaid, .. } = &rows[0] else {
+            panic!("not a transfer: {rows:?}");
+        };
+        assert_eq!(*cents, Cents::ZERO);
+        assert_eq!(
+            *repaid,
+            [
+                (older, Cents::from_dollars(4_000)),
+                (newer, Cents::from_dollars(1_000))
+            ]
+        );
+
+        execute(&db, checking, day(2026, 8, 20), &rows).unwrap();
+        assert_eq!(
+            goal::owed_to_checking(&db, savings).unwrap(),
+            [(newer, Cents::from_dollars(1_000))]
+        );
+    }
+
+    #[test]
+    fn a_debt_in_a_container_with_no_transfer_is_left_alone() {
+        let (db, _, brokerage) = configured();
+        let checking = source(&db).unwrap();
+        let couch = owe(&db, brokerage, 15_000, day(2026, 8, 10));
+
+        let rows = plan(&db, &goals_only(), None).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].cents(), Cents::from_dollars(5_000));
+        assert_eq!(rows[0].repaid(), Cents::ZERO);
+        execute(&db, checking, day(2026, 8, 20), &rows).unwrap();
+
+        assert_eq!(
+            goal::owed_to_checking(&db, brokerage).unwrap(),
+            [(couch, Cents(15_000))]
+        );
+    }
+
+    /// What the worksheet has to place is the whole $5,000: $4,850 that
+    /// arrived and $150 that was already there and is owed to nobody now.
+    #[test]
+    fn executing_a_netted_payday_clears_the_debt_and_reconciles() {
+        let (db, savings, _) = configured();
+        let checking = source(&db).unwrap();
+        owe(&db, savings, 15_000, day(2026, 8, 10));
+        let excess = goal::container_excess(&db, savings).unwrap();
+        let held = txn::balance_all_time(&db, checking).unwrap();
+        let date = day(2026, 8, 20);
+
+        let rows = plan(&db, &goals_only(), None).unwrap();
+        execute(&db, checking, date, &rows).unwrap();
+
+        assert!(goal::owed_to_checking(&db, savings).unwrap().is_empty());
+        assert_eq!(
+            goal::container_excess(&db, savings).unwrap(),
+            excess + Cents::from_dollars(5_000)
+        );
+        assert_eq!(
+            txn::balance_all_time(&db, checking).unwrap(),
+            held - Cents::from_dollars(4_850)
+        );
+        assert_eq!(
+            goal::repaid_on(&db, savings, date).unwrap(),
+            Cents::from_dollars(150)
+        );
+        assert_eq!(goal::most_recent_batch(&db).unwrap(), None);
+    }
+
+    #[test]
+    fn a_transfer_netted_to_zero_writes_no_ledger_rows_and_still_repays() {
+        let (db, savings, _) = configured();
+        let checking = source(&db).unwrap();
+        owe(&db, savings, 500_000, day(2026, 8, 10));
+        let rows = plan(&db, &goals_only(), None).unwrap();
+        execute(&db, checking, day(2026, 8, 20), &rows).unwrap();
+        assert_eq!(txn::count(&db).unwrap(), 0);
+        assert!(goal::owed_to_checking(&db, savings).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_payday_that_fails_to_write_leaves_the_debt_owed() {
+        let (db, savings, _) = configured();
+        let checking = source(&db).unwrap();
+        let couch = owe(&db, savings, 15_000, day(2026, 8, 10));
+        let mut rows = plan(&db, &goals_only(), None).unwrap();
+        rows.push(Row::Transfer {
+            to: AccountId(9_999),
+            name: "Nowhere".to_string(),
+            color: None,
+            cents: Cents::from_dollars(100),
+            lines: vec![(Line::Bills, Cents::from_dollars(100))],
+            repaid: Vec::new(),
+        });
+
+        assert!(execute(&db, checking, day(2026, 8, 20), &rows).is_err());
+        assert_eq!(txn::count(&db).unwrap(), 0);
+        assert_eq!(
+            goal::owed_to_checking(&db, savings).unwrap(),
+            [(couch, Cents(15_000))]
+        );
+    }
+
+    /// The first run cleared the debt, so the second plans the full $5,000
+    /// against a ledger row of $4,850.
+    #[test]
+    fn a_second_run_is_recognised_after_the_first_cleared_the_debt() {
+        let (db, savings, _) = configured();
+        let checking = source(&db).unwrap();
+        owe(&db, savings, 15_000, day(2026, 8, 10));
+        let date = day(2026, 8, 20);
+        let first = plan(&db, &goals_only(), None).unwrap();
+        assert!(
+            already_written(&db, checking, &[date], &first)
+                .unwrap()
+                .is_empty()
+        );
+        execute(&db, checking, date, &first).unwrap();
+
+        let second = plan(&db, &goals_only(), None).unwrap();
+        assert_eq!(second[0].cents(), Cents::from_dollars(5_000));
+        assert_eq!(
+            already_written(&db, checking, &[date], &second).unwrap(),
+            [date]
+        );
+    }
+
+    #[test]
+    fn a_second_run_is_recognised_after_a_transfer_netted_to_zero() {
+        let (db, savings, _) = configured();
+        let checking = source(&db).unwrap();
+        owe(&db, savings, 500_000, day(2026, 8, 10));
+        let date = day(2026, 8, 20);
+        let first = plan(&db, &goals_only(), None).unwrap();
+        execute(&db, checking, date, &first).unwrap();
+
+        let second = plan(&db, &goals_only(), None).unwrap();
+        assert_eq!(
+            already_written(&db, checking, &[date], &second).unwrap(),
+            [date]
         );
     }
 
