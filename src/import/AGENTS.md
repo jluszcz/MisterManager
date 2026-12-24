@@ -26,7 +26,7 @@ The code reaches cells by zero-based index (`at(row, col)`); this is the A1 view
 |---|---|
 | `A2:A` | cash account codes |
 | `C2:C` | credit account codes |
-| `E2` | `key::TAX_RATE`, refused below zero |
+| `E2` | `key::TAX_RATE`, refused below zero and at 100% or more |
 | `G2` | `key::PAY_PERIODS_PER_YEAR`, checked by `plan::check_periods_per_year` |
 | `H2` | nothing — asserted against by `tests/import_constants.rs` only |
 | `J2` / `K2` | today / birth date |
@@ -99,7 +99,7 @@ every two years**, so it maps to `Cadence::Biennial`.
 | `E19` / `F19` | `key::BILL_PAYMENT_CAP` / `key::BILL_PAYMENT_PCT`, the second checked by `plan::check_share` |
 | `E20` | `key::MOM_AND_DAD_ANNUAL` |
 | `E24` | `key::GOALS_FLOOR` |
-| `F25:F27` | the split percentages, into the active split profile, checked by `plan::check_shares` |
+| `F25:F27` | the split percentages, into the active split profile, each checked by `plan::check_share` and the set by `plan::check_shares` |
 | `C7:D12` | the `bill` table — `C7:C8` Housing, `C9:C12` Other |
 | `J3:J4` | `key::INTL_EQUITY_SHARE` — `J3 / (J3 + J4)`; both cells required |
 
