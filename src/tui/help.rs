@@ -351,7 +351,7 @@ const PLANNING: [Entry; 10] = [
     Entry {
         key: "e",
         label: Label::Own("edit"),
-        detail: "Edit the selected row: a constant is typed into a field, a bill opens its full form, a destination is chosen from a list of goals, and the Split heading renames the split profile. A gate's goal and name are set in the Gates block. A figure typed into Excess (Used) pins it, in whole dollars. The three splits may not total over 100.",
+        detail: "Edit the selected row: a constant is typed into a field, a bill opens its full form, a destination is chosen from a list of goals, and the Split heading renames the split profile. A gate's goal and name are set in the Gates block. A figure typed into Excess (Used) pins it, in whole dollars and without what is owed back to checking, which is added on top. The three splits may not total over 100.",
     },
     Entry {
         key: "a",
@@ -366,7 +366,7 @@ const PLANNING: [Entry; 10] = [
     Entry {
         key: "p",
         label: Label::Own("pin"),
-        detail: "Freeze Excess (Actual) at its whole-dollar floor, so the waterfall holds still while a payday's legs are entered. Always pins, and replaces a pin already there rather than clearing it; the drift line under the plan is what says a pin has gone stale. This pins the figure it computed, where 'e' on the Excess (Used) row pins whatever is typed there.",
+        detail: "Freeze Excess (Actual) at its whole-dollar floor, so the waterfall holds still while a payday's legs are entered. Always pins, and replaces a pin already there rather than clearing it; the drift line under the plan is what says a pin has gone stale. 'e' on Excess (Used) pins whatever is typed there. What is owed back to checking is added on top of either.",
     },
     Entry {
         key: "P",

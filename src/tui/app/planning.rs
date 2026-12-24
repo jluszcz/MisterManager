@@ -2778,10 +2778,8 @@ mod tests {
         assert_eq!(sheet.remaining(), plan.lines.goals);
     }
 
-    /// The container holds the money already, so the sheet has all of it to
-    /// place: a pot of only what crossed would open over-allocated.
-    #[test]
-    fn a_netted_paydays_worksheet_divides_the_amount_before_the_reduction() {
+    /// [`planning_app`] on Planning, with $150 in Brokerage owed to checking.
+    fn owing_app() -> (App, AccountId) {
         let mut app = planning_app();
         app.screen = Screen::Planning;
         let brokerage = account::by_code(&app.db, "BKR", Kind::Cash)
@@ -2807,6 +2805,42 @@ mod tests {
         goal::insert_allocation(&app.db, couch, today(), Cents(15_000), None, None).unwrap();
         goal::close_back_to_checking(&app.db, couch, today()).unwrap();
         app.reload().unwrap();
+        (app, brokerage)
+    }
+
+    #[test]
+    fn entering_excess_used_unchanged_does_not_pin_what_is_owed() {
+        let (mut app, _) = owing_app();
+        // The last of the two rows so labelled: the first is the transfer's.
+        let added = app
+            .planning
+            .rows()
+            .iter()
+            .rfind(|r| r.label.trim() == transfer::BACK_TO_CHECKING)
+            .unwrap();
+        assert_eq!(added.value, "150");
+        let used = planning_row(&app, "Excess (Used)").value.clone();
+        walk_until!(
+            app.planning.selected_target() == Some(Target::PinnedExcess),
+            press(&mut app, KeyCode::Down)
+        );
+
+        press(&mut app, KeyCode::Char('e'));
+        press(&mut app, KeyCode::Enter);
+
+        assert!(app.modal.is_none(), "{}", app.status);
+        assert_eq!(
+            setting::get(&app.db, key::PINNED_EXCESS).unwrap(),
+            Some(app.planning.excess_actual().floor_to_dollar())
+        );
+        assert_eq!(planning_row(&app, "Excess (Used)").value, used);
+    }
+
+    /// The container holds the money already, so the sheet has all of it to
+    /// place: a pot of only what crossed would open over-allocated.
+    #[test]
+    fn a_netted_paydays_worksheet_divides_the_amount_before_the_reduction() {
+        let (mut app, brokerage) = owing_app();
 
         press(&mut app, KeyCode::Char('t'));
         let row = plan_transfers(&app)

@@ -132,7 +132,8 @@ workbook's split into the current profile and leaves the others alone.
 
 `p` pins the excess so the plan stops moving underneath a payday; pressing it again re-pins at
 whatever the excess reads now, and `P` unpins. `Excess (Used)` is an editable constant like any
-other, so a figure typed there pins that instead of the one `p` computed.
+other, so a figure typed there pins that instead of the one `p` computed. Neither includes money owed
+back to checking, which is added on top.
 
 `f` counts the selected row towards **biweekly expenses** — a bill at its biweekly figure, the
 bill-payment `Cap` at its own, the `Goals Floor` at the greater of itself and what the goals cost a
