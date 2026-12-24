@@ -1,7 +1,7 @@
 # calc — the spreadsheet's formulas
 
-Every function here but `tax` reproduces something the workbook computes: a named lambda, or a
-block of the `Planning` sheet. The workbook is the oracle, but no figure off it may be committed
+Every function here but `tax` and `compute_absorbing` reproduces something the workbook computes: a
+named lambda, or a block of the `Planning` sheet. The workbook is the oracle, but no figure off it may be committed
 here, so each `mod tests` carries *invented* inputs and the results recomputed from them by hand.
 Those tests record **what** the answer is; this file records the derivations they don't show — why a
 formula has the shape it has, and which of its edges are load-bearing.

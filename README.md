@@ -78,7 +78,7 @@ another goal in that container, or sending it back to checking. `U` reopens a go
 the value it held.
 
 A goal sent back to checking writes no transfer out. Its container owes the amount until the
-next payday moves that much less into it, which the Planning screen shows. Once any of it has been
+next payday plans the money and moves that much less into it, which the Planning screen shows. Once any of it has been
 repaid that way, `U` no longer reopens the goal.
 
 Goals with no date lead the list, in an order you set with `Shift`+`↑`/`↓`; goals with one follow,
@@ -149,8 +149,12 @@ the marks along with them.
 
 A transfer into a container that owes checking falls by what is owed, on a `Back to Checking` row
 under its lines (left out when it is under a dollar), and `t` clears the debt. The lines and the
-worksheet keep their full amounts, since the container already holds the difference; a debt larger
-than the transfer leaves the rest for the next payday.
+worksheet keep their full amounts, since the container already holds the difference.
+
+The same money is planned in that payday: it is added to the excess, on a `Back to Checking` row
+above `Excess (Used)`, and split by the waterfall like the rest. Only as much is added as the
+payday's transfers can repay, so they never take more out of checking than its own excess, and the
+rest stays owed for the next payday. A checking account below its target and buffer is filled first.
 
 **The transfers never total more than the excess.** On a payday too small for the fixed bills,
 housing is paid first and the line that gave way carries the gap beside it. The excess is the
