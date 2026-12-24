@@ -286,7 +286,7 @@ mod tests {
     fn the_confirmation_shows_the_reduction_and_the_exact_amount_to_move() {
         let text = drawn_confirm(&netted(485_025, 14_975));
         assert!(text.contains("4,850.25"), "{text}");
-        assert!(text.contains("Back to checking"), "{text}");
+        assert!(text.contains("Back to Checking"), "{text}");
         assert!(text.contains("-149.75"), "{text}");
     }
 
@@ -303,7 +303,7 @@ mod tests {
     fn a_demo_scrambles_the_reduction_and_keeps_its_label() {
         crate::demo::install_with_salt(7);
         let text = drawn_confirm(&netted(485_025, 14_975));
-        assert!(text.contains("Back to checking"), "{text}");
+        assert!(text.contains("Back to Checking"), "{text}");
         assert!(!text.contains("149.75"), "{text}");
         assert!(!text.contains("4,850.25"), "{text}");
     }

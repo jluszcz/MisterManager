@@ -361,7 +361,6 @@ pub(super) fn snapshot(rows: Vec<crate::savings::Row>, net: i64) -> Snapshot {
                 })
                 .collect(),
             excess: Cents(23),
-            owed: Cents::ZERO,
         }],
         planning: Planning::Resolved(Box::new(plan_view())),
         allocation: funds(targets()),
@@ -481,7 +480,6 @@ pub(super) fn long_names_snapshot() -> Snapshot {
             row: car,
         }],
         excess: Cents::from_dollars(-3),
-        owed: Cents::ZERO,
     });
     snapshot.cash.months[1].rows.insert(
         1,

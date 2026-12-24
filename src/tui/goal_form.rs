@@ -761,7 +761,7 @@ impl CloseForm {
         );
         if back_to_checking {
             endings.push(destinations.len());
-            destinations.push((Ending::BackToChecking, "— back to checking —".to_string()));
+            destinations.push((Ending::BackToChecking, "— Back to Checking —".to_string()));
         }
         CloseForm {
             goal_id,
@@ -2457,7 +2457,7 @@ mod tests {
 
         let mut form = close_out_offering_checking(siblings());
         form.choice(Step::PREVIOUS);
-        assert_eq!(drawn_close_destination(&form), "— back to checking —");
+        assert_eq!(drawn_close_destination(&form), "— Back to Checking —");
         assert_eq!(form.commit().unwrap().to, Ending::BackToChecking);
     }
 
@@ -2497,7 +2497,7 @@ mod tests {
         crate::demo::install_with_salt(7);
         let mut form = close_out_offering_checking(siblings());
         form.choice(Step::PREVIOUS);
-        assert_eq!(drawn_close_destination(&form), "— back to checking —");
+        assert_eq!(drawn_close_destination(&form), "— Back to Checking —");
     }
 
     fn transfer() -> GoalTransferForm {

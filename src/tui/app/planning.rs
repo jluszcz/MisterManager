@@ -124,8 +124,9 @@ impl App {
         let repaid: Cents = rows.iter().map(|r| r.repaid()).sum();
         if repaid != Cents::ZERO {
             self.status.push_str(&format!(
-                " · {} back to checking",
-                crate::demo::figure(repaid)
+                " · {} {}",
+                crate::demo::figure(repaid),
+                transfer::BACK_TO_CHECKING
             ));
         }
         self.close_modal();
@@ -2817,7 +2818,7 @@ mod tests {
         assert_eq!(row.repaid(), Cents(15_000));
         press(&mut app, KeyCode::Enter);
         assert!(
-            app.status.contains("150.00 back to checking"),
+            app.status.contains("150.00 Back to Checking"),
             "{}",
             app.status
         );
