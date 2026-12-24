@@ -263,6 +263,11 @@ pub fn regenerate_all(db: &Db, today: NaiveDate) -> Result<Regenerated> {
 /// `recurring_txn_id IS NULL` guard would refuse such a row anyway, and the
 /// refusal reads as "nothing to adopt" -- which ends in a duplicate insert for
 /// a date already accounted for.
+///
+/// Adoption is only for a leg this recurring transaction had no row for. Where
+/// the first step took one back, an unclaimed row matching the same leg stood
+/// beside it, and is a payment of the owner's own: adopting it in place of
+/// writing the leg again would lose one of the two.
 fn regenerate_within(
     db: &Db,
     recurring_txn: &RecurringTxn,
@@ -285,11 +290,13 @@ fn regenerate_within(
 
     let legs = legs(db, recurring_txn)?;
     let to = horizon(db, recurring_txn, today)?;
+    // Read out to the Monday when `to` is a weekend: a payment due on `to`
+    // lands past it, and a correction on that due date is still that payment.
     let mut occurrences = schedule::occurrences_due(
         recurring_txn.anchor_date,
         step(recurring_txn.cadence),
         today,
-        to,
+        business_day::on_or_after(to)?,
     )?;
     // An occurrence is accounted for by a row on either of its dates: where
     // it lands, or the weekend day it was due -- which is where a row adopted
@@ -297,10 +304,11 @@ fn regenerate_within(
     // only the landed date would release or skip that row and insert a second
     // payment beside it.
     //
-    // Read before the end drops any: a correction on a payment just past the
-    // end is still that payment, and released it would be paid a second time
-    // once the end is cleared.
+    // Read before the window and the end drop any: a correction on a payment
+    // just past either is still that payment, and released it would be paid a
+    // second time once the window reaches it or the end is cleared.
     let scheduled: HashSet<NaiveDate> = occurrences.iter().flat_map(|o| [o.due, o.lands]).collect();
+    occurrences.retain(|o| o.lands <= to);
     // `to` reaches the Monday after a weekend end, where a payment due over
     // that weekend but past the end would land too.
     if let Some(end) = recurring_txn.horizon {
@@ -332,7 +340,7 @@ fn regenerate_within(
     let released = recurring_txn::release_dates(db, recurring_txn.id, &stranded)?;
 
     let mut report = Regenerated {
-        removed,
+        removed: removed.len(),
         released,
         ..Regenerated::default()
     };
@@ -351,6 +359,16 @@ fn regenerate_within(
             //    A row on a weekend due date still ahead is moved to where the
             //    occurrence lands, since that is where the next run would
             //    write it. One dated today or earlier is history and stays.
+            //
+            //    A leg step 1 took a row back for is not adopted for. The row
+            //    has to be one `adopt` would match as the rule now stands: a
+            //    rule corrected to the name or account of rows already in the
+            //    ledger claims them, having owned nothing like them before.
+            let had_a_row = removed.iter().any(|row| {
+                (row.date == date || row.date == occurrence.due)
+                    && row.account_id == account_id
+                    && row.description == recurring_txn.description
+            });
             let adopt = |on| {
                 let onto = if on > today { date } else { on };
                 recurring_txn::adopt(
@@ -363,7 +381,8 @@ fn regenerate_within(
                     cents,
                 )
             };
-            let adopted = adopt(date)? || (occurrence.due != date && adopt(occurrence.due)?);
+            let adopted =
+                !had_a_row && (adopt(date)? || (occurrence.due != date && adopt(occurrence.due)?));
             if adopted {
                 report.adopted += 1;
             } else {
@@ -1836,6 +1855,105 @@ mod tests {
         );
     }
 
+    /// The 11-01 occurrence corrected onto the Sunday it was due while the
+    /// window reached the Monday, then regenerated with the window ending on
+    /// that Sunday. The row is still that payment; the correction leaves
+    /// nothing adoption would match, so released it would be paid again.
+    #[test]
+    fn a_correction_on_a_weekend_due_date_the_window_ends_on_stays_owned() {
+        let today = day(2026, 8, 1);
+        // The window ending on the Sunday as the rolling one, as an extension
+        // past it, and as the rolling one with the end on the same day.
+        let narrowings: [(&str, i64, Option<NaiveDate>, Option<NaiveDate>); 3] = [
+            ("rolling", 3, None, None),
+            ("extended", 1, Some(day(2026, 11, 1)), None),
+            ("ending", 3, None, Some(day(2026, 11, 1))),
+        ];
+        let corrections: [fn(&mut NewTxn, AccountId); 2] = [
+            |edit, _| edit.description = "Mortgage, confirmed".to_string(),
+            |edit, savings| edit.account_id = savings,
+        ];
+        for (name, months, through, end) in narrowings {
+            for correct in corrections {
+                let (db, checking, id) = fresh();
+                let savings =
+                    account::insert(&db, "SAV", "Rainy Day", Kind::Cash, 0, None).unwrap();
+                setting::set(&db, key::RECURRING_TXN_HORIZON_MONTHS, 4).unwrap();
+                regenerate(&db, id, today).unwrap();
+                let row = november_to_the_second(&db).remove(0);
+                assert_eq!(row.date, day(2026, 11, 2));
+                let row_id = row.id;
+                let mut edit = row.into_new();
+                edit.date = day(2026, 11, 1);
+                correct(&mut edit, savings);
+                txn::update(&db, row_id, &edit).unwrap();
+                let corrected = november_to_the_second(&db);
+
+                setting::set(&db, key::RECURRING_TXN_HORIZON_MONTHS, months).unwrap();
+                if let Some(through) = through {
+                    recurring_txn::set_generate_through(&db, id, through).unwrap();
+                }
+                let mut new = mortgage(checking);
+                new.horizon = end;
+                recurring_txn::update(&db, id, &new).unwrap();
+                regenerate_twice_on(&db, id, today);
+                assert_eq!(november_to_the_second(&db), corrected, "{name}, narrowed");
+
+                setting::set(&db, key::RECURRING_TXN_HORIZON_MONTHS, 4).unwrap();
+                regenerate_twice_on(&db, id, today);
+                assert_eq!(november_to_the_second(&db), corrected, "{name}, widened");
+            }
+        }
+    }
+
+    /// Ten years on from 2026-11-01 is a Saturday, and the payment due on it
+    /// lands on Monday 2036-11-03.
+    #[test]
+    fn a_correction_on_a_weekend_due_date_at_the_ten_year_ceiling_stays_owned() {
+        let (db, checking, id) = fresh();
+        let mut new = mortgage(checking);
+        new.horizon = None;
+        recurring_txn::update(&db, id, &new).unwrap();
+        setting::set(&db, key::RECURRING_TXN_HORIZON_MONTHS, 120).unwrap();
+        regenerate(&db, id, day(2026, 11, 3)).unwrap();
+        let row = rows(&db)
+            .into_iter()
+            .find(|t| t.date == day(2036, 11, 3))
+            .unwrap();
+        let row_id = row.id;
+        let mut edit = row.into_new();
+        edit.date = day(2036, 11, 1);
+        edit.description = "Mortgage, confirmed".to_string();
+        txn::update(&db, row_id, &edit).unwrap();
+
+        for today in [day(2026, 11, 1), day(2026, 11, 3)] {
+            regenerate_twice_on(&db, id, today);
+
+            let last: Vec<(NaiveDate, Option<RecurringTxnId>)> = rows(&db)
+                .iter()
+                .filter(|t| t.date >= day(2036, 11, 1))
+                .map(|t| (t.date, t.recurring_txn_id))
+                .collect();
+            assert_eq!(last, vec![(day(2036, 11, 1), Some(id))], "{today}");
+        }
+    }
+
+    #[test]
+    fn a_payment_due_on_a_weekend_the_window_ends_on_waits_until_it_reaches_the_monday() {
+        let (db, _, id) = fresh();
+
+        for (today, expected) in [
+            (day(2026, 8, 1), vec![]),
+            (day(2026, 8, 2), vec![day(2026, 11, 2)]),
+        ] {
+            regenerate_twice_on(&db, id, today);
+
+            let november: Vec<NaiveDate> =
+                november_to_the_second(&db).iter().map(|t| t.date).collect();
+            assert_eq!(november, expected, "{today}");
+        }
+    }
+
     /// One occurrence claims one row, and the one already on the Monday comes
     /// first. The Monday row is a correction so that it outlives the release.
     #[test]
@@ -1852,6 +1970,204 @@ mod tests {
                 (day(2026, 11, 1), checking, Cents(-120_000), false, None),
                 (day(2026, 11, 2), checking, Cents(-300_000), true, Some(id)),
             ]
+        );
+    }
+
+    /// Two identical rows for one occurrence are two payments: one is adopted
+    /// and the other is left alone, however often this runs. Compared by id
+    /// too, since the unclaimed row must be the same row throughout.
+    #[test]
+    fn an_identical_second_row_is_kept_unowned_however_often_a_rule_is_regenerated() {
+        let (sunday, monday) = (day(2026, 11, 1), day(2026, 11, 2));
+        for (first, second) in [
+            (monday, monday),
+            (sunday, monday),
+            (monday, sunday),
+            (sunday, sunday),
+        ] {
+            let (db, checking, id) = fresh();
+            write(&db, checking, first, -120_000, "Mortgage");
+            write(&db, checking, second, -120_000, "Mortgage");
+
+            let report = regenerate(&db, id, today()).unwrap();
+
+            assert_eq!(report.adopted, 1, "{first} {second}");
+            let once = sorted_contents(&db);
+            let extra = unowned(&db);
+            assert_eq!(extra.len(), 1);
+            assert_eq!(november_to_the_second(&db).len(), 2);
+            for _ in 0..2 {
+                let again = regenerate(&db, id, today()).unwrap();
+                assert_eq!(again.adopted, 0, "{first} {second}");
+                assert_eq!(sorted_contents(&db), once, "{first} {second}");
+                assert_eq!(unowned(&db), extra, "{first} {second}");
+            }
+        }
+    }
+
+    /// [`contents`] in an order of its own: the owned one of two identical rows
+    /// is written again under a new id, and the ledger breaks ties by id.
+    fn sorted_contents(
+        db: &Db,
+    ) -> Vec<(NaiveDate, AccountId, Cents, bool, Option<RecurringTxnId>)> {
+        let mut all = contents(db);
+        all.sort_by_key(|row| (row.0, row.1.0, row.2.0, row.3, row.4.map(|id| id.0)));
+        all
+    }
+
+    fn unowned(db: &Db) -> Vec<Txn> {
+        every_row(db)
+            .into_iter()
+            .filter(|t| t.recurring_txn_id.is_none())
+            .collect()
+    }
+
+    /// The extra row at an amount of its own would be adopted as a correction,
+    /// which no later run gives back.
+    #[test]
+    fn a_row_added_beside_one_a_rule_owns_is_kept_unowned() {
+        for date in [day(2026, 11, 1), day(2026, 11, 2)] {
+            for cents in [-120_000, -300_000] {
+                let (db, checking, id) = fresh();
+                regenerate(&db, id, today()).unwrap();
+                write(&db, checking, date, cents, "Mortgage");
+                let before = sorted_contents(&db);
+                let extra = unowned(&db);
+
+                for _ in 0..3 {
+                    regenerate(&db, id, today()).unwrap();
+                    assert_eq!(sorted_contents(&db), before, "{date} {cents}");
+                    assert_eq!(unowned(&db), extra, "{date} {cents}");
+                }
+            }
+        }
+    }
+
+    /// Run on the weekend itself and again on the Monday, where the row owned
+    /// on the Sunday is behind today.
+    #[test]
+    fn an_identical_second_row_is_kept_as_today_passes_over_the_weekend() {
+        let (sunday, monday) = (day(2026, 11, 1), day(2026, 11, 2));
+        for (first, second) in [
+            (monday, monday),
+            (sunday, monday),
+            (monday, sunday),
+            (sunday, sunday),
+        ] {
+            let (db, checking, id) = fresh();
+            write(&db, checking, first, -120_000, "Mortgage");
+            write(&db, checking, second, -120_000, "Mortgage");
+            regenerate(&db, id, day(2026, 10, 30)).unwrap();
+            let extra = unowned(&db);
+            assert_eq!(extra.len(), 1);
+
+            for today in [day(2026, 10, 31), sunday, monday, day(2026, 11, 3)] {
+                regenerate(&db, id, today).unwrap();
+                assert_eq!(unowned(&db), extra, "{first} {second} on {today}");
+                assert_eq!(november_to_the_second(&db).len(), 2, "{today}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_identical_second_row_for_one_leg_of_a_transfer_is_kept_unowned() {
+        for extra_on_the_card in [false, true] {
+            let db = db::open_in_memory().unwrap();
+            let (checking, card, id) = card_payment(&db);
+            let doubled = if extra_on_the_card { card } else { checking };
+            for account_id in [checking, card, doubled] {
+                write(&db, account_id, day(2026, 9, 1), -20_000, "Autopay");
+            }
+
+            assert_eq!(regenerate(&db, id, today()).unwrap().adopted, 2);
+            let once = sorted_contents(&db);
+            let extra = unowned(&db);
+            assert_eq!(extra.len(), 1);
+            assert_eq!(extra[0].account_id, doubled);
+            for _ in 0..2 {
+                regenerate(&db, id, today()).unwrap();
+                assert_eq!(sorted_contents(&db), once);
+                assert_eq!(unowned(&db), extra);
+            }
+        }
+    }
+
+    /// The leg is rewritten as the rule now stands; the extra row is the
+    /// owner's, and keeps what it said.
+    #[test]
+    fn changing_a_rules_amount_does_not_claim_the_second_row() {
+        let (db, checking, id) = fresh();
+        write(&db, checking, day(2026, 9, 1), -120_000, "Mortgage");
+        write(&db, checking, day(2026, 9, 1), -120_000, "Mortgage");
+        regenerate(&db, id, today()).unwrap();
+        let extra = unowned(&db);
+        let mut new = mortgage(checking);
+        new.cents = Cents(-130_000);
+        recurring_txn::update(&db, id, &new).unwrap();
+
+        for _ in 0..2 {
+            regenerate(&db, id, today()).unwrap();
+            assert_eq!(unowned(&db), extra);
+        }
+        assert_eq!(
+            september_legs(&db),
+            vec![(checking, Cents(-130_000)), (checking, Cents(-120_000))]
+        );
+    }
+
+    /// A rule set up under the wrong name or account writes its rows beside
+    /// the imported ones. Pointed at them, it claims them: what it owned was
+    /// never identical to them, so they are not extra payments.
+    #[test]
+    fn a_rule_corrected_to_match_rows_already_in_the_ledger_adopts_them() {
+        let mistakes: [fn(&mut NewRecurringTxn, AccountId); 2] = [
+            |new, _| new.description = "House".to_string(),
+            |new, savings| new.account_id = savings,
+        ];
+        for mistake in mistakes {
+            let (db, checking, id) = fresh();
+            let savings = account::insert(&db, "SAV", "Rainy Day", Kind::Cash, 0, None).unwrap();
+            for date in [day(2026, 9, 1), day(2026, 10, 1), day(2026, 11, 1)] {
+                write(&db, checking, date, -120_000, "Mortgage");
+            }
+            let mut wrong = mortgage(checking);
+            mistake(&mut wrong, savings);
+            recurring_txn::update(&db, id, &wrong).unwrap();
+            assert_eq!(regenerate(&db, id, today()).unwrap().inserted, 3);
+            recurring_txn::update(&db, id, &mortgage(checking)).unwrap();
+
+            assert_eq!(regenerate(&db, id, today()).unwrap().adopted, 3);
+
+            assert_eq!(rows(&db).len(), 3);
+            regenerate_twice(&db, id);
+            assert_eq!(rows(&db).len(), 3);
+        }
+    }
+
+    /// The new schedule's dates are ones the rule has written nothing on, so
+    /// it adopts there as a first run would.
+    #[test]
+    fn a_rule_moved_to_a_new_schedule_adopts_the_rows_already_on_it() {
+        let (db, checking, id) = fresh();
+        write(&db, checking, day(2026, 9, 1), -120_000, "Mortgage");
+        write(&db, checking, day(2026, 9, 1), -120_000, "Mortgage");
+        write(&db, checking, day(2026, 9, 15), -120_000, "Mortgage");
+        regenerate(&db, id, today()).unwrap();
+        let mut new = mortgage(checking);
+        new.anchor_date = day(2026, 9, 15);
+        recurring_txn::update(&db, id, &new).unwrap();
+
+        assert_eq!(regenerate(&db, id, today()).unwrap().adopted, 1);
+
+        regenerate_twice(&db, id);
+        let september: Vec<(NaiveDate, Option<RecurringTxnId>)> = rows(&db)
+            .iter()
+            .filter(|t| t.date < day(2026, 10, 1))
+            .map(|t| (t.date, t.recurring_txn_id))
+            .collect();
+        assert_eq!(
+            september,
+            vec![(day(2026, 9, 1), None), (day(2026, 9, 15), Some(id))]
         );
     }
 

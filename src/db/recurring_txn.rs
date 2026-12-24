@@ -325,17 +325,34 @@ pub fn next_owned_dates(db: &Db, from: NaiveDate) -> Result<HashMap<RecurringTxn
     Ok(rows.collect::<rusqlite::Result<HashMap<_, _>>>()?)
 }
 
+/// A row [`release_generated`] took back, as far as telling which leg of which
+/// occurrence it was needs: what [`adopt`] matches a row on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RemovedRow {
+    pub date: NaiveDate,
+    pub account_id: AccountId,
+    pub description: String,
+}
+
 /// Step 1 of regeneration: give back every row this recurring transaction owns
-/// from `from` onward that has not been hand-edited.
+/// from `from` onward that has not been hand-edited, and say which they were.
 ///
 /// History is never rewritten and a corrected row is never clobbered, which is
 /// exactly what the `date >= ?` and `edited = 0` halves buy.
-pub fn release_generated(db: &Db, id: RecurringTxnId, from: NaiveDate) -> Result<usize> {
-    let removed = db.conn.execute(
-        "DELETE FROM txn WHERE recurring_txn_id = ?1 AND edited = 0 AND date >= ?2",
-        params![id, iso(from)],
+pub fn release_generated(db: &Db, id: RecurringTxnId, from: NaiveDate) -> Result<Vec<RemovedRow>> {
+    let mut stmt = db.conn.prepare(
+        "DELETE FROM txn WHERE recurring_txn_id = ?1 AND edited = 0 AND date >= ?2
+         RETURNING date, account_id, description",
     )?;
-    Ok(removed)
+    let rows = stmt.query_map(params![id, iso(from)], |row| {
+        let raw: String = row.get(0)?;
+        Ok(RemovedRow {
+            date: date::parse(&raw, 0)?,
+            account_id: row.get(1)?,
+            description: row.get(2)?,
+        })
+    })?;
+    super::collect_rows(rows)
 }
 
 /// Step 1b of regeneration: give back every row this recurring transaction
@@ -703,7 +720,7 @@ mod tests {
 
         let removed = release_generated(&db, id, day(2026, 8, 16)).unwrap();
 
-        assert_eq!(removed, 1, "only the unedited future row");
+        assert_eq!(removed.len(), 1, "only the unedited future row");
         let left: Vec<NaiveDate> = txn::list(&db, &all_cash())
             .unwrap()
             .iter()
