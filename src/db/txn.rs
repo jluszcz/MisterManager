@@ -275,6 +275,15 @@ pub fn balance_at(db: &Db, account_id: AccountId, date: NaiveDate) -> Result<Cen
     Ok(Cents(sum))
 }
 
+/// How many rows an account has dated after `date`.
+pub fn count_after(db: &Db, account_id: AccountId, date: NaiveDate) -> Result<i64> {
+    Ok(db.conn.query_row(
+        "SELECT COUNT(*) FROM txn WHERE account_id = ?1 AND date > ?2",
+        params![account_id, iso(date)],
+        |r| r.get(0),
+    )?)
+}
+
 /// One account's rows on one date.
 pub fn on_date(db: &Db, account_id: AccountId, date: NaiveDate) -> Result<Vec<Txn>> {
     let mut stmt = db.conn.prepare(select_txn!(

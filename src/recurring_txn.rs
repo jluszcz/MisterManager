@@ -165,10 +165,19 @@ pub fn extend_default(db: &Db, today: NaiveDate) -> Result<NaiveDate> {
     Ok(add_months(furthest_reach, months)?.min(furthest(today)?))
 }
 
+/// Whether nothing is left of this recurring transaction to write: its end
+/// date, rolled to a business day, is behind today. On the Monday after a
+/// weekend end there may still be a final payment.
+pub fn has_ended(recurring_txn: &RecurringTxn, today: NaiveDate) -> Result<bool> {
+    let last_landing = recurring_txn
+        .horizon
+        .map(business_day::on_or_after)
+        .transpose()?;
+    Ok(last_landing.is_some_and(|date| date < today))
+}
+
 /// Push every recurring transaction that has not ended out to `until`, and
-/// regenerate each of them. One has ended when its end date, rolled to a
-/// business day, is behind today: on the Monday after a weekend end there may
-/// still be a final payment to write.
+/// regenerate each of them.
 ///
 /// `until` is written as each one's `generate_through` floor uncapped by its
 /// own end, so moving that end out later reaches further without a second
@@ -193,11 +202,7 @@ pub fn extend_all(db: &Db, until: NaiveDate, today: NaiveDate) -> Result<Extende
     db.transaction(|db| {
         let mut done = Extended::default();
         for recurring_txn in recurring_txns {
-            let last_landing = recurring_txn
-                .horizon
-                .map(business_day::on_or_after)
-                .transpose()?;
-            if last_landing.is_some_and(|date| date < today) {
+            if has_ended(&recurring_txn, today)? {
                 done.ended += 1;
                 continue;
             }
