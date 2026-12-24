@@ -186,14 +186,6 @@ pub fn containers_with_excess(db: &Db) -> Result<Vec<(AccountId, Cents)>> {
     Ok(out)
 }
 
-/// What `container` owes checking, over every goal closed back to it.
-pub fn owed_to_checking(db: &Db, container: AccountId) -> Result<Cents> {
-    Ok(goal::owed_to_checking(db, container)?
-        .into_iter()
-        .map(|(_, cents)| cents)
-        .sum())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

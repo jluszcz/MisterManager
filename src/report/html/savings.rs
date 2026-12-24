@@ -113,8 +113,8 @@ fn view_history(goal: &Goal) -> History {
     }
 }
 
-/// The Savings tab: per container a heading, what it owes checking and its
-/// Unallocated remainder, then its goals, each pointing at its history in
+/// The Savings tab: per container a heading, its Unallocated
+/// remainder, then its goals, each pointing at its history in
 /// `histories`. The remainder goes through [`unallocated`], the rule the
 /// screen's own footer reads, so the two sinks cannot quote different
 /// remainders.
@@ -128,12 +128,11 @@ pub(super) fn view(
         blocks.push(Block::Heading {
             text: acc.cell(&container.account),
         });
-        let mut rows = Vec::new();
         let blank = || Cell::Text(String::new());
-        let lead = |label: &str, figure: Cents| ViewRow {
+        let mut rows = vec![ViewRow {
             c: vec![
-                Cell::Text(label.to_string()),
-                whole(unallocated(figure)),
+                Cell::Text("Unallocated".to_string()),
+                whole(unallocated(container.excess)),
                 blank(),
                 blank(),
                 blank(),
@@ -142,12 +141,7 @@ pub(super) fn view(
             h: None,
             d: None,
             m: None,
-        };
-        // Whole dollars, as the row draws it: cents alone would read `0`.
-        if container.owed.trunc_to_dollar() != Cents::ZERO {
-            rows.push(lead(crate::transfer::BACK_TO_CHECKING, container.owed));
-        }
-        rows.push(lead("Unallocated", container.excess));
+        }];
         for goal in &container.rows {
             let r = &goal.row;
             let k = [(r.favorite, "fav"), (r.expired, "expired")]
@@ -332,31 +326,6 @@ mod tests {
         let first = &t["rows"][0];
         assert_eq!(first["k"], "unalloc");
         assert_eq!(first["c"], json!(["Unallocated", "0", "", "", ""]));
-    }
-
-    #[test]
-    fn a_container_owing_checking_says_so_above_its_unallocated_remainder() {
-        let mut s = snapshot(vec![row("Rainy Day", 500, 1_000)], 0);
-        s.containers[0].owed = Cents::from_dollars(150);
-        let (tab, _) = built(&s);
-        let rows = tab["blocks"][1]["rows"].as_array().unwrap();
-        assert_eq!(rows.len(), 3);
-        assert_eq!(rows[0]["c"], json!(["Back to Checking", "150", "", "", ""]));
-        assert_eq!(rows[1]["c"][0], "Unallocated");
-    }
-
-    #[test]
-    fn a_container_owing_nothing_draws_no_back_to_checking_row() {
-        let (tab, _) = built(&snapshot(vec![row("Rainy Day", 500, 1_000)], 0));
-        assert_eq!(tab["blocks"][1]["rows"].as_array().unwrap().len(), 2);
-    }
-
-    #[test]
-    fn a_container_owing_only_cents_draws_no_back_to_checking_row() {
-        let mut s = snapshot(vec![row("Rainy Day", 500, 1_000)], 0);
-        s.containers[0].owed = Cents(23);
-        let (tab, _) = built(&s);
-        assert_eq!(tab["blocks"][1]["rows"].as_array().unwrap().len(), 2);
     }
 
     /// Allocations summed into `Earlier` are still allocations: the history

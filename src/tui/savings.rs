@@ -24,9 +24,6 @@ pub struct Savings {
     /// `containers`, which `App` re-queries on every reload.
     container: Option<AccountId>,
     excess: Vec<(AccountId, Cents)>,
-    /// What each container owes checking, beside its remainder rather than
-    /// in it: that money is not there to allocate.
-    owed: Vec<(AccountId, Cents)>,
     all: Vec<Row>,
     /// The months `[` and `]` cycle through: every month the dated goals
     /// span, rebuilt whenever the goals are.
@@ -48,7 +45,6 @@ impl Savings {
             containers: Vec::new(),
             container: None,
             excess: Vec::new(),
-            owed: Vec::new(),
             all: Vec::new(),
             month: MonthCycle::new(Vec::new(), YearMonth::of(today)),
             favorites_only: false,
@@ -98,17 +94,6 @@ impl Savings {
 
     pub fn excess(&self) -> &[(AccountId, Cents)] {
         &self.excess
-    }
-
-    pub fn set_owed(&mut self, owed: Vec<(AccountId, Cents)>) {
-        self.owed = owed;
-    }
-
-    pub fn owed_by(&self, container: AccountId) -> Cents {
-        self.owed
-            .iter()
-            .find(|(id, _)| *id == container)
-            .map_or(Cents::ZERO, |(_, cents)| *cents)
     }
 
     /// A container as the `Unallocated` footer names it: colored, like every
@@ -484,15 +469,6 @@ pub(super) fn render(frame: &mut Frame, area: Rect, savings: &Savings) -> Viewpo
                 None => Style::default(),
             },
         ));
-        let owed = savings.owed_by(*id);
-        // Whole dollars, as the figure is drawn: cents alone would read `0`.
-        if owed.trunc_to_dollar() != Cents::ZERO {
-            spans.push(Span::raw(format!(
-                " ({} {})",
-                crate::demo::truncated_figure(owed),
-                crate::transfer::BACK_TO_CHECKING
-            )));
-        }
     }
     frame.render_widget(
         Paragraph::new(TextLine::from(spans)).block(Block::bordered().title("Unallocated")),
@@ -1440,36 +1416,6 @@ mod tests {
         savings.set_excess(vec![(AccountId(1), Cents(250_023))]);
         let text = drawn(&savings).join("\n");
         assert!(text.contains("Rainy Day 2,500"), "{text}");
-    }
-
-    #[test]
-    fn the_footer_names_what_a_container_owes_checking_only_when_it_owes_a_dollar() {
-        let mut savings = savings();
-        savings.set_owed(vec![
-            (AccountId(1), Cents(15_000)),
-            (AccountId(2), Cents(23)),
-        ]);
-        let text = drawn(&savings).join("\n");
-        assert!(
-            text.contains("Rainy Day 0 (150 Back to Checking)"),
-            "{text}"
-        );
-        assert_eq!(text.matches("Back to Checking").count(), 1, "{text}");
-    }
-
-    #[cfg(feature = "demo")]
-    #[test]
-    fn a_demo_scrambles_what_is_owed_and_keeps_the_words() {
-        crate::demo::install_with_salt(7);
-        let mut savings = savings();
-        savings.set_owed(vec![(AccountId(1), Cents(15_000))]);
-        let text = drawn(&savings).join("\n");
-        let masked = crate::demo::truncated_figure(Cents(15_000));
-        assert_ne!(masked, "150");
-        assert!(
-            text.contains(&format!("({masked} Back to Checking)")),
-            "{text}"
-        );
     }
 
     /// A marker saying "this container is within a dollar" would repeat the

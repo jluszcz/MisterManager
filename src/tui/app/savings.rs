@@ -80,11 +80,6 @@ impl App {
         )?;
         let excess = crate::savings::containers_with_excess(&self.db)?;
         let containers: Vec<AccountId> = excess.iter().map(|(id, _)| *id).collect();
-        let owed = containers
-            .iter()
-            .map(|id| Ok((*id, crate::savings::owed_to_checking(&self.db, *id)?)))
-            .collect::<Result<_>>()?;
-        self.savings.set_owed(owed);
         self.savings.set_containers(containers);
         self.savings.set_excess(excess);
         Ok(())
@@ -1062,17 +1057,6 @@ mod tests {
             assert_eq!(balances(&app), before);
             assert_eq!(app.savings.excess()[0].1, excess);
         }
-    }
-
-    #[test]
-    fn a_goal_closed_back_to_checking_reaches_the_savings_footer() {
-        let mut app = app();
-        let savings = app.savings.excess()[0].0;
-        let goal = app.savings.rows()[0].goal_id;
-        let owed = app.savings.rows()[0].current;
-        goal::close_back_to_checking(&app.db, goal, today()).unwrap();
-        app.reload().unwrap();
-        assert_eq!(app.savings.owed_by(savings), owed);
     }
 
     /// The far end of the close-out's cycle, which is where the offer is.

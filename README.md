@@ -77,10 +77,9 @@ and `U` restores both — and `c` ends it — returning its value to unallocated
 another goal in that container, or sending it back to checking. `U` reopens a goal just ended, with
 the value it held.
 
-A goal sent back to checking writes no transfer out. Its container owes the amount, shown beside the
-unallocated remainder, until the next payday moves that much less into the container. Once any of it
-has been repaid that way, `U` no longer reopens the goal. A debt under a dollar is still owed but not
-shown.
+A goal sent back to checking writes no transfer out. Its container owes the amount until the
+next payday moves that much less into it, which the Planning screen shows. Once any of it has been
+repaid that way, `U` no longer reopens the goal.
 
 Goals with no date lead the list, in an order you set with `Shift`+`↑`/`↓`; goals with one follow,
 soonest first, since a deadline decides a goal's place for it. `f` marks a goal for the eye, and
@@ -149,9 +148,9 @@ no money, and no figure above it moves when a mark does. An import that replaces
 the marks along with them.
 
 A transfer into a container that owes checking falls by what is owed, on a `Back to Checking` row
-under its lines, and `t` clears the debt. The lines and the worksheet keep their full amounts, since
-the container already holds the difference; a debt larger than the transfer leaves the rest for the
-next payday.
+under its lines (left out when it is under a dollar), and `t` clears the debt. The lines and the
+worksheet keep their full amounts, since the container already holds the difference; a debt larger
+than the transfer leaves the rest for the next payday.
 
 **The transfers never total more than the excess.** On a payday too small for the fixed bills,
 housing is paid first and the line that gave way carries the gap beside it. The excess is the
