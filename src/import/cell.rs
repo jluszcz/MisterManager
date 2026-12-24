@@ -15,6 +15,12 @@ pub fn at(range: &SheetRange, row: usize, col: usize) -> Data {
     range.get((row, col)).cloned().unwrap_or(Data::Empty)
 }
 
+/// A cell as the workbook names it: row 24 and column 5 of `Planning` is
+/// `Planning!F25`. Nothing is read past column `Z`, so one letter is enough.
+pub fn name(sheet: &str, row: usize, col: usize) -> String {
+    format!("{sheet}!{}{}", char::from(b'A' + col as u8), row + 1)
+}
+
 /// A monetary cell. Excel stores these as f64; every real amount in the
 /// workbook is exact to the cent, so rounding at 2dp is lossless here.
 pub fn as_cents(value: &Data) -> Option<Cents> {
@@ -75,16 +81,38 @@ pub fn number_or_blank<T>(
     name: &str,
     read: fn(&Data) -> Option<T>,
 ) -> Result<Option<T>> {
-    let number = read(value);
-    if number.is_none() && !is_blank(value) {
-        bail!("{name} is not a number: {}", shown(value));
+    filled_or_blank(value, name, "a number", read)
+}
+
+/// [`number_or_blank`] for a cell that has to be text: a name typed as a
+/// number, or an error where one belongs, is not a cell left out.
+pub fn text_or_blank(value: &Data, name: &str) -> Result<Option<String>> {
+    filled_or_blank(value, name, "text", as_text)
+}
+
+/// [`number_or_blank`] for a cell that has to be a date. A date typed as text
+/// is refused, and so is a bare serial number: calamine reads a date cell
+/// whose number format has been lost as an ordinary number.
+pub fn date_or_blank(value: &Data, name: &str) -> Result<Option<NaiveDate>> {
+    filled_or_blank(value, name, "a date", as_date)
+}
+
+fn filled_or_blank<T>(
+    value: &Data,
+    name: &str,
+    wanted: &str,
+    read: fn(&Data) -> Option<T>,
+) -> Result<Option<T>> {
+    let found = read(value);
+    if found.is_none() && !is_blank(value) {
+        bail!("{name} is not {wanted}: {}", shown(value));
     }
-    Ok(number)
+    Ok(found)
 }
 
 /// Whether a cell holds nothing a reader of the sheet would see: a formula
 /// returning `""` is as blank as a cell never typed in.
-fn is_blank(value: &Data) -> bool {
+pub fn is_blank(value: &Data) -> bool {
     match value {
         Data::Empty => true,
         Data::String(_) => as_text(value).is_none(),

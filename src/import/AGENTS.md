@@ -29,13 +29,15 @@ The code reaches cells by zero-based index (`at(row, col)`); this is the A1 view
 | `E2` | `key::TAX_RATE`, refused below zero and at 100% or more |
 | `G2` | `key::PAY_PERIODS_PER_YEAR`, checked by `plan::check_periods_per_year` |
 | `H2` | nothing — asserted against by `tests/import_constants.rs` only |
-| `J2` / `K2` | today / birth date |
+| `J2` / `K2` | today / birth date, each optional but refused when filled with anything but a date |
 
 **A code can appear in both columns** — a checking account and a card at the same bank — which is why
 accounts are keyed by `(code, kind)`. `account::by_code` folds case, so a code the owner typed on the
 Accounts screen meets the one the sheet spells rather than splitting one account across two rows. A
 code already present is skipped. Each new code becomes an account named after itself and nothing else
-(see the root file).
+(see the root file). **A filled cell in either column that is not text is a hard error naming it**
+(`cell::text_or_blank`), a code stored as a number included: it has already lost its leading zeros,
+so it is not converted.
 
 **`H2` is read by nothing.** The pay cadence is one fact stated twice — a count and a length — and two
 cells can disagree; `26` beside `15` is a cadence nobody works. Only the count is imported, and
@@ -50,8 +52,8 @@ point). Nothing is read at `Percent`; `as_percent` is for `tests/savings_from_wo
 normalized on the way in. Opening balances and future-dated rows arrive as ordinary rows.
 
 A row whose date won't parse is reported as skipped only when it carries an amount, a code or a
-description: trailing blank rows inside the used range are normal, but a real row with a bad date
-must never be dropped quietly.
+description, readable or not: trailing blank rows inside the used range are normal, but a real row
+with a bad date must never be dropped quietly.
 
 ### `Savings` → goals, buckets, and the recurring goals
 
@@ -73,6 +75,13 @@ That contiguity cuts the other way too: **half a bucket row is a hard error, not
 row inside the block is a bucket missing a figure, and dropping it would skew the unallocated
 remainder. The goal block cannot be strict, because text in `A` alone is indistinguishable from a
 heading.
+
+**A filled cell that cannot be read is refused in both blocks**, named with what it holds
+(`cell::number_or_blank`, `cell::text_or_blank`). Only a blank `I` ends the bucket scan. In the goal
+block the row has to be a goal first (`is_heading`): a readable figure or an error in `B` or `C`
+makes it one, while text in both is a repeated header row and is skipped. A named goal row with one
+figure and one blank is skipped too, being the shape of a total. `E` is read only once the row is a
+goal, since a header row carries its title there; blank, the goal is undated.
 
 Each imported balance becomes **one opening allocation** in a single `Import` batch — `Current` is
 derived from the allocation ledger, never stored — which is why `U` never undoes that batch.
@@ -113,6 +122,8 @@ every `Planning` constant above: the sheet states each as a positive claim on th
 or a `#REF!`, is not the owner leaving the cell out. A blank one, an empty or whitespace-only string
 included, writes nothing.
 
+A bill's label is held to the same rule through `cell::text_or_blank`.
+
 **Half a bill row is a hard error**, because a dropped bill inflates the excess the waterfall has to
 allocate. Blank in both columns is the end of the block.
 
@@ -146,9 +157,12 @@ The numeric readers accept `Int` as well as `Float`, because a cell hand-edited 
 round-trips as an integer; reading only `Float` would return `None`, which a caller with a default
 reads as "not configured" — a silent revert to a default is worse than a loud error. They answer
 `None` for text and errors as much as for a blank, so a caller that skips on `None` reads through
-`number_or_blank` to tell the two apart.
+`number_or_blank` to tell the two apart, and `date_or_blank` and `text_or_blank` do the same for the
+other two readers.
 
 `as_date` uses `to_ymd_hms_milli` rather than `as_datetime`, which needs calamine's `chrono` feature.
+**A date is a date only by its cell's number format**: one formatted as a plain number arrives as a
+`Float`, so `date_or_blank` refuses it, as it does a date typed as text.
 
 ## Parity is checked by tests, not a command
 

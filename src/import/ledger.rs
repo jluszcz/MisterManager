@@ -90,16 +90,19 @@ fn import_sheet(
 }
 
 /// Whether a row whose date failed to parse is nonetheless real: it carries
-/// an amount, an account code, or a description. A genuinely blank trailing
-/// row inside the table range carries none of the three, and is not
-/// reported.
+/// an amount, an account code, or a description, readable or not. A genuinely
+/// blank trailing row inside the table range carries none of the three, and is
+/// not reported.
 fn has_data_despite_bad_date(amount: &CellData, code: &CellData, description: &CellData) -> bool {
-    as_cents(amount).is_some() || as_text(code).is_some() || as_text(description).is_some()
+    [amount, code, description]
+        .iter()
+        .any(|c| !cell::is_blank(c))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use calamine::CellErrorType;
 
     #[test]
     fn a_bad_date_row_with_only_an_account_code_is_reported() {
@@ -117,5 +120,30 @@ mod tests {
             &CellData::Empty,
             &CellData::Empty,
         ));
+    }
+
+    #[test]
+    fn a_bad_date_row_is_reported_when_all_it_holds_is_a_cell_that_cannot_be_read() {
+        let text_amount = CellData::String("$100".to_string());
+        let error = CellData::Error(CellErrorType::Ref);
+        let blank = CellData::Empty;
+        for [amount, code, description] in [
+            [&text_amount, &blank, &blank],
+            [&error, &blank, &blank],
+            [&blank, &CellData::Float(7.0), &blank],
+            [&blank, &blank, &error],
+        ] {
+            assert!(
+                has_data_despite_bad_date(amount, code, description),
+                "{amount:?}, {code:?}, {description:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_row_of_empty_and_whitespace_strings_is_not_reported() {
+        for blank in ["", "  "].map(|s| CellData::String(s.to_string())) {
+            assert!(!has_data_despite_bad_date(&blank, &blank, &blank));
+        }
     }
 }

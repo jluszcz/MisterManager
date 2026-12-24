@@ -10,6 +10,7 @@ use crate::money::Cents;
 use crate::plan_line::Line;
 use crate::savings_block::Block;
 use anyhow::{Context, Result, bail};
+use calamine::Data;
 use chrono::{Datelike, NaiveDate};
 
 #[derive(Debug, Default)]
@@ -159,6 +160,18 @@ impl GoalMatch {
     }
 }
 
+/// Whether a named row of the goal block is a heading rather than a goal,
+/// going by its `Current` and `Goal` cells.
+///
+/// The block has headings among its goals, and a repeated header row carries
+/// text in all three columns, so text alone never makes a goal of a row. A
+/// readable figure does, and so does an error, which no heading holds.
+fn is_heading(current: &Data, target: &Data) -> bool {
+    [current, target]
+        .iter()
+        .all(|c| as_cents(c).is_none() && !matches!(c, Data::Error(_)))
+}
+
 /// A raw bucket row, scanned but not yet inserted.
 #[derive(Debug)]
 struct BucketRow {
@@ -182,20 +195,26 @@ struct BucketRow {
 /// Skipping it would drop the bucket's balance from the container's
 /// allocations and leave the unallocated remainder wrong by that much -- the
 /// way half a bill is an error rather than a skip.
+///
+/// Only a blank name ends the scan. One that is filled but is not text is a
+/// bucket whose name cannot be read, and ending on it would drop every bucket
+/// below.
 fn bucket_rows(range: &SheetRange) -> Result<Vec<BucketRow>> {
     let at = |row: usize, col: usize| cell::at(range, row, col);
     let mut rows = Vec::new();
     for row in 5..range.height() {
-        let Some(name) = as_text(&at(row, 8)) else {
+        let Some(name) = cell::text_or_blank(&at(row, 8), &cell::name("Savings", row, 8))? else {
             break;
         };
-        let current = as_cents(&at(row, 9)).with_context(|| {
+        let cents =
+            |col| cell::number_or_blank(&at(row, col), &cell::name("Savings", row, col), as_cents);
+        let current = cents(9)?.with_context(|| {
             format!(
                 "Savings row {} is half a bucket: {name:?} has no current value",
                 row + 1
             )
         })?;
-        let target = as_cents(&at(row, 10)).with_context(|| {
+        let target = cents(10)?.with_context(|| {
             format!(
                 "Savings row {} is half a bucket: {name:?} has no goal",
                 row + 1
@@ -226,8 +245,16 @@ pub fn import(
     today: NaiveDate,
     containers: &Containers,
 ) -> Result<Imported> {
-    let range = sheet(sheets, "Savings")?;
-    let at = |row: usize, col: usize| cell::at(&range, row, col);
+    import_range(db, &sheet(sheets, "Savings")?, today, containers)
+}
+
+fn import_range(
+    db: &Db,
+    range: &SheetRange,
+    today: NaiveDate,
+    containers: &Containers,
+) -> Result<Imported> {
+    let at = |row: usize, col: usize| cell::at(range, row, col);
 
     let batch = goal::insert_batch(db, goal::BatchKind::Import, today)?;
     let mut report = Imported::default();
@@ -257,19 +284,25 @@ pub fn import(
         let Some(name) = as_text(&at(row, 0)) else {
             continue;
         };
-        let Some(current) = as_cents(&at(row, 1)) else {
+        if is_heading(&at(row, 1), &at(row, 2)) {
+            continue;
+        }
+        let cents =
+            |col| cell::number_or_blank(&at(row, col), &cell::name("Savings", row, col), as_cents);
+        // One figure beside a blank is a row left unfinished, or a total.
+        let (Some(current), Some(target)) = (cents(1)?, cents(2)?) else {
             continue;
         };
-        let Some(target) = as_cents(&at(row, 2)) else {
-            continue;
-        };
+        // Only once the row is known to be a goal: a header row carries the
+        // column's title here.
+        let goal_date = cell::date_or_blank(&at(row, 4), &cell::name("Savings", row, 4))?;
         let id = goal::insert(
             db,
             &NewGoal {
                 name: name.clone(),
                 container_account_id: containers.goals.id,
                 base_cents: target,
-                goal_date: as_date(&at(row, 4)),
+                goal_date,
                 recurring_goal_id: None,
                 interest_eligible: true,
                 sort: report.goals as i64,
@@ -298,7 +331,7 @@ pub fn import(
     }
 
     // --- The bucket block: I=name, J=current, K=goal, row 6 on ---
-    for b in bucket_rows(&range)? {
+    for b in bucket_rows(range)? {
         let eligible = !b.name.contains(INTEREST_INELIGIBLE_SUBSTRING);
         let id = goal::insert(
             db,
@@ -377,7 +410,7 @@ pub fn import(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use calamine::{Cell, Data, Range};
+    use calamine::{Cell, CellErrorType, ExcelDateTime, ExcelDateTimeType, Range};
 
     fn cell(row: u32, col: u32, value: Data) -> Cell<Data> {
         Cell::new((row, col), value)
@@ -580,5 +613,251 @@ mod tests {
         let text = err.to_string();
         assert!(text.contains("planning.goal.mom_and_dad_id"), "{text}");
         assert!(text.contains("Mom & Dad Travel"), "{text}");
+    }
+
+    /// `Savings` with `cells` in it, imported into `db`, which gains the two
+    /// container accounts it returns.
+    fn import_into(db: &Db, cells: Vec<(u32, u32, Data)>) -> Result<Containers> {
+        let container = |code, name, sort| {
+            let id = account::insert(db, code, name, account::Kind::Cash, sort, None).unwrap();
+            account::get(db, id).unwrap()
+        };
+        let containers = Containers {
+            goals: container("SAV", "Rainy Day", 0),
+            buckets: container("BKR", "Brokerage", 1),
+        };
+        let mut sheet = Range::new((0, 0), (12, 16));
+        for (row, col, value) in cells {
+            sheet.set_value((row, col), value);
+        }
+        let today = NaiveDate::from_ymd_opt(2026, 8, 12).unwrap();
+
+        import_range(db, &sheet, today, &containers)?;
+        Ok(containers)
+    }
+
+    /// What each goal and bucket is called and holds, in the sheet's order,
+    /// once `cells` are imported into a fresh database.
+    fn import_cells(cells: Vec<(u32, u32, Data)>) -> Result<Vec<(String, Cents)>> {
+        let db = crate::db::open_in_memory().unwrap();
+        let containers = import_into(&db, cells)?;
+
+        let mut held = Vec::new();
+        for container in [containers.goals.id, containers.buckets.id] {
+            let mut rows = goal::list_with_balances(&db, container).unwrap();
+            rows.sort_by_key(|g| g.goal.sort);
+            held.extend(rows.into_iter().map(|g| (g.goal.name, g.current)));
+        }
+        Ok(held)
+    }
+
+    fn text(s: &str) -> Data {
+        Data::String(s.into())
+    }
+
+    /// What a cell nobody filled in can hold: nothing, what a formula
+    /// returning `""` leaves, or a stray space.
+    fn blanks() -> [Data; 3] {
+        [Data::Empty, text(""), text("  ")]
+    }
+
+    /// The three cells of one row, from column `first` on.
+    fn row(row: u32, first: u32, values: [Data; 3]) -> Vec<(u32, u32, Data)> {
+        (first..)
+            .zip(values)
+            .map(|(col, v)| (row, col, v))
+            .collect()
+    }
+
+    fn refusal(cells: Vec<(u32, u32, Data)>) -> String {
+        match import_cells(cells) {
+            Err(err) => format!("{err:#}"),
+            Ok(held) => panic!("imported without a word, holding {held:?}"),
+        }
+    }
+
+    #[test]
+    fn a_goal_with_one_figure_beside_an_unreadable_one_is_refused_naming_the_cell() {
+        let ref_error = Data::Error(CellErrorType::Ref);
+        for (current, target, expected) in [
+            (
+                text("$100"),
+                Data::Float(200.0),
+                "Savings!B7 is not a number: \"$100\"",
+            ),
+            (
+                Data::Float(100.0),
+                text("TBD"),
+                "Savings!C7 is not a number: \"TBD\"",
+            ),
+            (
+                ref_error.clone(),
+                Data::Float(200.0),
+                "Savings!B7 is not a number: #REF!",
+            ),
+            (
+                Data::Float(100.0),
+                ref_error,
+                "Savings!C7 is not a number: #REF!",
+            ),
+        ] {
+            assert_eq!(
+                refusal(row(6, 0, [text("Alpha"), current, target])),
+                expected
+            );
+        }
+    }
+
+    /// No heading holds an error, so one is a broken goal whatever is beside
+    /// it.
+    #[test]
+    fn a_goal_with_an_error_and_no_readable_figure_is_refused_naming_the_cell() {
+        let error = || Data::Error(CellErrorType::Ref);
+        for (current, target, cell) in [
+            (error(), Data::Empty, "B7"),
+            (Data::Empty, error(), "C7"),
+            (error(), error(), "B7"),
+        ] {
+            assert_eq!(
+                refusal(row(6, 0, [text("Alpha"), current, target])),
+                format!("Savings!{cell} is not a number: #REF!")
+            );
+        }
+    }
+
+    #[test]
+    fn a_heading_in_the_goal_block_is_skipped_and_the_goals_around_it_still_import() {
+        let mut headings = vec![[text("Name"), text("Current"), text("Goal")]];
+        headings.extend(blanks().map(|b| [text("Someday"), b.clone(), b]));
+        for heading in headings {
+            let mut cells = row(5, 0, [text("Alpha"), Data::Float(100.0), Data::Int(200)]);
+            cells.extend(row(6, 0, heading));
+            cells.push((6, 4, text("Goal Date")));
+            cells.extend(row(8, 0, [text("Beta"), Data::Int(0), Data::Float(75.0)]));
+
+            assert_eq!(
+                import_cells(cells).unwrap(),
+                [
+                    ("Alpha".to_string(), Cents::from_dollars(100)),
+                    ("Beta".to_string(), Cents::ZERO),
+                ]
+            );
+        }
+    }
+
+    /// A total under the block is a name beside one figure, so the row is read
+    /// as unfinished rather than as a broken goal.
+    #[test]
+    fn a_named_row_with_one_figure_and_a_blank_is_skipped_in_the_goal_block() {
+        for blank in blanks() {
+            for (current, target) in [
+                (Data::Float(100.0), blank.clone()),
+                (blank, Data::Float(200.0)),
+            ] {
+                let cells = row(6, 0, [text("Alpha"), current, target]);
+                assert_eq!(import_cells(cells).unwrap(), []);
+            }
+        }
+    }
+
+    /// Read as blank, the name would end the scan and take every bucket below
+    /// it out of the import.
+    #[test]
+    fn a_bucket_name_that_is_filled_but_not_text_is_refused_naming_the_cell() {
+        for (name, shown) in [
+            (Data::Error(CellErrorType::Ref), "#REF!"),
+            (Data::Float(2027.0), "2027"),
+        ] {
+            let mut cells = row(5, 8, [text("Alpha"), Data::Int(100), Data::Int(200)]);
+            cells.extend(row(6, 8, [name, Data::Int(50), Data::Int(75)]));
+            cells.extend(row(7, 8, [text("Beta"), Data::Int(25), Data::Int(75)]));
+
+            assert_eq!(refusal(cells), format!("Savings!I7 is not text: {shown}"));
+        }
+    }
+
+    #[test]
+    fn a_bucket_figure_that_is_filled_but_not_a_number_is_refused_showing_what_it_holds() {
+        for (current, target, expected) in [
+            (
+                text("$100"),
+                Data::Int(200),
+                "Savings!J6 is not a number: \"$100\"",
+            ),
+            (
+                Data::Int(100),
+                Data::Error(CellErrorType::Ref),
+                "Savings!K6 is not a number: #REF!",
+            ),
+        ] {
+            assert_eq!(
+                refusal(row(5, 8, [text("Alpha"), current, target])),
+                expected
+            );
+        }
+    }
+
+    /// What lies past the end of the block is not part of it, so nothing there
+    /// is refused either.
+    #[test]
+    fn a_blank_bucket_name_ends_the_scan_before_anything_further_down_column_i() {
+        for blank in blanks() {
+            for stray in [
+                text("stray note"),
+                Data::Int(999),
+                Data::Error(CellErrorType::Ref),
+            ] {
+                let mut cells = row(5, 8, [text("Alpha"), Data::Int(100), Data::Int(200)]);
+                cells.push((6, 8, blank.clone()));
+                cells.push((8, 8, stray));
+
+                assert_eq!(
+                    import_cells(cells).unwrap(),
+                    [("Alpha".to_string(), Cents::from_dollars(100))]
+                );
+            }
+        }
+    }
+
+    fn goal_with_date(date: Data) -> Vec<(u32, u32, Data)> {
+        let mut cells = row(5, 0, [text("Alpha"), Data::Int(100), Data::Int(200)]);
+        cells.push((5, 4, date));
+        cells
+    }
+
+    /// The last is a real date in a cell that has lost its date format, which
+    /// reaches the import as a bare serial number.
+    #[test]
+    fn a_goal_date_that_is_filled_but_not_a_date_is_refused_naming_the_cell() {
+        for (date, shown) in [
+            (text("8/12/2027"), "\"8/12/2027\""),
+            (Data::Error(CellErrorType::Ref), "#REF!"),
+            (Data::Float(46611.0), "46611"),
+        ] {
+            assert_eq!(
+                refusal(goal_with_date(date)),
+                format!("Savings!E6 is not a date: {shown}")
+            );
+        }
+    }
+
+    #[test]
+    fn a_goal_with_a_blank_date_is_imported_undated_and_a_real_date_is_kept() {
+        let imported_date = |date| {
+            let db = crate::db::open_in_memory().unwrap();
+            import_into(&db, goal_with_date(date)).unwrap();
+            let goals = goal::all_with_balances(&db).unwrap();
+            assert_eq!(goals.len(), 1);
+            goals[0].goal.goal_date
+        };
+
+        for blank in blanks() {
+            assert_eq!(imported_date(blank), None);
+        }
+        let date = ExcelDateTime::new(46611.0, ExcelDateTimeType::DateTime, false);
+        assert_eq!(
+            imported_date(Data::DateTime(date)),
+            NaiveDate::from_ymd_opt(2027, 8, 12)
+        );
     }
 }

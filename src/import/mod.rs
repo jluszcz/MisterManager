@@ -222,12 +222,6 @@ fn splits(db: &Db, cells: [Option<BasisPoints>; 3]) -> Result<()> {
     split_profile::set_shares(db, profile.id, shares)
 }
 
-/// A `Planning` cell as the sheet names it: `(24, 5)` is `Planning!F25`.
-/// Nothing is read past column `Z`, so one letter is enough.
-fn planning_cell(row: usize, col: usize) -> String {
-    format!("Planning!{}{}", char::from(b'A' + col as u8), row + 1)
-}
-
 /// Sheet `Planning` -> settings and the `bill` table. Cell references are in
 /// the comments so the mapping can be checked against the workbook.
 fn planning(db: &Db, range: &SheetRange) -> Result<()> {
@@ -235,10 +229,9 @@ fn planning(db: &Db, range: &SheetRange) -> Result<()> {
     // Every cell but `J3:J4` may be blank, and none may be filled with
     // something else: skipped, it would leave its line reading as unconfigured
     // or its split as the profile's.
-    let cents =
-        |row, col| cell::number_or_blank(&at(row, col), &planning_cell(row, col), cell::as_cents);
-    let rate =
-        |row, col| cell::number_or_blank(&at(row, col), &planning_cell(row, col), cell::as_rate_bp);
+    let name = |row, col| cell::name("Planning", row, col);
+    let cents = |row, col| cell::number_or_blank(&at(row, col), &name(row, col), cell::as_cents);
+    let rate = |row, col| cell::number_or_blank(&at(row, col), &name(row, col), cell::as_rate_bp);
 
     for (row, col, cell, setting_key) in [
         (0, 3, "D1", key::PLANNING_TARGET),
@@ -262,7 +255,7 @@ fn planning(db: &Db, range: &SheetRange) -> Result<()> {
     ] {
         let mut sort = 0;
         for row in rows {
-            let label = cell::as_text(&at(row, 2));
+            let label = cell::text_or_blank(&at(row, 2), &name(row, 2))?;
             let amount = cents(row, 3)?;
             match (label, amount) {
                 (Some(label), Some(cents)) => {
@@ -683,6 +676,30 @@ mod tests {
                 planning_sheet(&[(6, 2, CellData::String("HOA".to_string())), (6, 3, blank)]);
             let err = planning(&db, &half).unwrap_err().to_string();
             assert!(err.contains("Planning row 7 is half a bill"), "{err}");
+        }
+    }
+
+    #[test]
+    fn a_bill_label_that_is_filled_but_not_text_is_refused_whatever_its_amount() {
+        for (row, cell) in (6..=11).zip(["C7", "C8", "C9", "C10", "C11", "C12"]) {
+            for (label, shown) in [
+                (CellData::Float(2026.0), "2026"),
+                (CellData::Error(CellErrorType::Ref), "#REF!"),
+            ] {
+                for amount in [CellData::Empty, CellData::Float(100.0)] {
+                    let db = db::open_in_memory().unwrap();
+                    let sheet = planning_sheet(&[(row, 2, label.clone()), (row, 3, amount)]);
+
+                    let Err(err) = planning(&db, &sheet) else {
+                        panic!("Planning!{cell} holding {shown} was skipped as though blank");
+                    };
+
+                    assert_eq!(
+                        format!("{err:#}"),
+                        format!("Planning!{cell} is not text: {shown}")
+                    );
+                }
+            }
         }
     }
 }
