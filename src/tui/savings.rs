@@ -485,10 +485,12 @@ pub(super) fn render(frame: &mut Frame, area: Rect, savings: &Savings) -> Viewpo
             },
         ));
         let owed = savings.owed_by(*id);
-        if owed != Cents::ZERO {
+        // Whole dollars, as the figure is drawn: cents alone would read `0`.
+        if owed.trunc_to_dollar() != Cents::ZERO {
             spans.push(Span::raw(format!(
-                " ({} back to checking)",
-                crate::demo::truncated_figure(owed)
+                " ({} {})",
+                crate::demo::truncated_figure(owed),
+                crate::transfer::BACK_TO_CHECKING
             )));
         }
     }
@@ -1441,18 +1443,18 @@ mod tests {
     }
 
     #[test]
-    fn the_footer_names_what_a_container_owes_checking_only_when_it_owes() {
+    fn the_footer_names_what_a_container_owes_checking_only_when_it_owes_a_dollar() {
         let mut savings = savings();
         savings.set_owed(vec![
             (AccountId(1), Cents(15_000)),
-            (AccountId(2), Cents::ZERO),
+            (AccountId(2), Cents(23)),
         ]);
         let text = drawn(&savings).join("\n");
         assert!(
-            text.contains("Rainy Day 0 (150 back to checking)"),
+            text.contains("Rainy Day 0 (150 Back to Checking)"),
             "{text}"
         );
-        assert_eq!(text.matches("back to checking").count(), 1, "{text}");
+        assert_eq!(text.matches("Back to Checking").count(), 1, "{text}");
     }
 
     #[cfg(feature = "demo")]
@@ -1465,7 +1467,7 @@ mod tests {
         let masked = crate::demo::truncated_figure(Cents(15_000));
         assert_ne!(masked, "150");
         assert!(
-            text.contains(&format!("({masked} back to checking)")),
+            text.contains(&format!("({masked} Back to Checking)")),
             "{text}"
         );
     }

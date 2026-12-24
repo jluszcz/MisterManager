@@ -79,7 +79,8 @@ the value it held.
 
 A goal sent back to checking writes no transfer out. Its container owes the amount, shown beside the
 unallocated remainder, until the next payday moves that much less into the container. Once any of it
-has been repaid that way, `U` no longer reopens the goal.
+has been repaid that way, `U` no longer reopens the goal. A debt under a dollar is still owed but not
+shown.
 
 Goals with no date lead the list, in an order you set with `Shift`+`↑`/`↓`; goals with one follow,
 soonest first, since a deadline decides a goal's place for it. `f` marks a goal for the eye, and
@@ -147,7 +148,7 @@ row says `goals unread`. The total is the owner's own reckoning and nothing read
 no money, and no figure above it moves when a mark does. An import that replaces the bills clears
 the marks along with them.
 
-A transfer into a container that owes checking falls by what is owed, on a `Back to checking` row
+A transfer into a container that owes checking falls by what is owed, on a `Back to Checking` row
 under its lines, and `t` clears the debt. The lines and the worksheet keep their full amounts, since
 the container already holds the difference; a debt larger than the transfer leaves the rest for the
 next payday.

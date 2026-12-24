@@ -464,7 +464,8 @@ pub fn rows(input: &Input) -> Vec<Row> {
                         ..Row::figure(&line.drawn(input.gate_names), *cents, 2)
                     });
                 }
-                if t.repaid != Cents::ZERO {
+                // Whole dollars, as both sinks draw it: cents alone would read `0`.
+                if t.repaid.trunc_to_dollar() != Cents::ZERO {
                     rows.push(Row::figure(transfer::BACK_TO_CHECKING, -t.repaid, 2));
                 }
             }
@@ -1013,7 +1014,7 @@ mod tests {
                 "Transfers",
                 "Rainy Day",
                 Line::Goals.label(),
-                "Back to checking"
+                "Back to Checking"
             ]
         );
         assert_eq!(rows[3].value, Value::Money(Cents::from_dollars(-150)));
@@ -1024,7 +1025,15 @@ mod tests {
     #[test]
     fn a_transfer_with_nothing_repaid_draws_no_reduction() {
         let rows = built(&into_rainy_day(5_000, 0), |_| {});
-        assert!(!labels(&rows).contains(&"Back to checking".to_string()));
+        assert!(!labels(&rows).contains(&"Back to Checking".to_string()));
+    }
+
+    #[test]
+    fn a_transfer_with_only_cents_repaid_draws_no_reduction() {
+        let mut transfers = into_rainy_day(5_000, 0);
+        transfers[0].repaid = Cents(23);
+        let rows = built(&transfers, |_| {});
+        assert!(!labels(&rows).contains(&"Back to Checking".to_string()));
     }
 
     /// A line that leaves as a withdrawal draws no gap beside itself: it is

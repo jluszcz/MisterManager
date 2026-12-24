@@ -143,7 +143,8 @@ pub(super) fn view(
             d: None,
             m: None,
         };
-        if container.owed != Cents::ZERO {
+        // Whole dollars, as the row draws it: cents alone would read `0`.
+        if container.owed.trunc_to_dollar() != Cents::ZERO {
             rows.push(lead(crate::transfer::BACK_TO_CHECKING, container.owed));
         }
         rows.push(lead("Unallocated", container.excess));
@@ -340,13 +341,21 @@ mod tests {
         let (tab, _) = built(&s);
         let rows = tab["blocks"][1]["rows"].as_array().unwrap();
         assert_eq!(rows.len(), 3);
-        assert_eq!(rows[0]["c"], json!(["Back to checking", "150", "", "", ""]));
+        assert_eq!(rows[0]["c"], json!(["Back to Checking", "150", "", "", ""]));
         assert_eq!(rows[1]["c"][0], "Unallocated");
     }
 
     #[test]
     fn a_container_owing_nothing_draws_no_back_to_checking_row() {
         let (tab, _) = built(&snapshot(vec![row("Rainy Day", 500, 1_000)], 0));
+        assert_eq!(tab["blocks"][1]["rows"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_container_owing_only_cents_draws_no_back_to_checking_row() {
+        let mut s = snapshot(vec![row("Rainy Day", 500, 1_000)], 0);
+        s.containers[0].owed = Cents(23);
+        let (tab, _) = built(&s);
         assert_eq!(tab["blocks"][1]["rows"].as_array().unwrap().len(), 2);
     }
 
