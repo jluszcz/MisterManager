@@ -127,11 +127,17 @@ impl Overview {
         // `kind` have come apart, which the schema constrains separately and
         // only `account::set_group` refuses.
         //
-        // An archived account is left out too, and moves no subtotal: it had
-        // to hold nothing to be archived, and nothing writes to it since.
+        // An archived account is left out only while it is empty in all three
+        // columns. It holds nothing from the day it was archived, but a scrub
+        // can reach a day before that, and Net has to carry what it held.
+        let empty = |id: AccountId| {
+            [&to_date, &adhoc, &month_end]
+                .iter()
+                .all(|c| c.get(&id).is_none_or(|held| *held == Cents::ZERO))
+        };
         let accounts: Vec<_> = account::list(db)?
             .into_iter()
-            .filter(|a| a.kind != Kind::Investment && !a.archived)
+            .filter(|a| a.kind != Kind::Investment && !(a.archived && empty(a.id)))
             .collect();
         let mut bands: Vec<Band> = Vec::new();
         for group in Group::ALL {
@@ -435,5 +441,29 @@ mod tests {
         assert_eq!(overview.net.to_date, Cents(100_000));
         assert_eq!(overview.net.adhoc, Cents(105_000));
         assert_eq!(overview.net.month_end, Cents(106_000));
+    }
+
+    /// The scrub reaches days before the account was emptied, and Net has to
+    /// carry what it held then.
+    #[test]
+    fn an_archived_account_is_drawn_on_a_date_it_still_held_money() {
+        let db = db::open_in_memory().unwrap();
+        let savings =
+            account::insert(&db, "SAV", "Rainy Day", account::Kind::Cash, 0, None).unwrap();
+        add(&db, savings, day(2026, 8, 1), 5_000);
+        add(&db, savings, day(2026, 8, 10), -5_000);
+        account::set_archived(&db, savings, true).unwrap();
+
+        let now = Overview::load(&db, dates()).unwrap();
+        assert!(now.cash.bands.is_empty());
+
+        let scrubbed = Dates {
+            adhoc: day(2026, 8, 5),
+            ..dates()
+        };
+        let then = Overview::load(&db, scrubbed).unwrap();
+        assert_eq!(then.cash.bands[0].lines.len(), 1);
+        assert_eq!(then.net.adhoc, Cents(5_000));
+        assert_eq!(then.net.to_date, Cents::ZERO);
     }
 }

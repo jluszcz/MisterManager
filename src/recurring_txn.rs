@@ -2347,4 +2347,39 @@ mod tests {
         recurring_txn::insert(&db, &mortgage(checking)).unwrap();
         assert_eq!(next_paycheck(&db, today()).unwrap(), None);
     }
+
+    /// A row dated today does not keep an account from being archived, and is
+    /// inside the span a regeneration rewrites. Both legs stay: taking back
+    /// the open one alone would leave half a transfer.
+    #[test]
+    fn regenerating_leaves_a_transfer_into_an_archived_account_whole() {
+        let db = db::open_in_memory().unwrap();
+        let monday = day(2026, 8, 17);
+        let checking = account::insert(&db, "CHK", "Everyday", Kind::Cash, 0, None).unwrap();
+        let savings = account::insert(&db, "SAV", "Rainy Day", Kind::Cash, 1, None).unwrap();
+        let rule = NewRecurringTxn {
+            description: "Save".to_string(),
+            cents: Cents(1_000),
+            account_id: checking,
+            to_account_id: Some(savings),
+            cadence: Cadence::Monthly,
+            anchor_date: monday,
+            horizon: Some(monday),
+        };
+        let id = recurring_txn::insert(&db, &rule).unwrap();
+        regenerate(&db, id, monday).unwrap();
+        let ended = NewRecurringTxn {
+            horizon: Some(day(2026, 8, 14)),
+            ..rule
+        };
+        recurring_txn::update(&db, id, &ended).unwrap();
+        txn::insert_transfer(&db, savings, checking, monday, Cents(1_000), "Out", "In").unwrap();
+        crate::archive::archive(&db, savings, monday).unwrap();
+
+        regenerate_all(&db, monday).unwrap();
+
+        assert_eq!(txn::balance_at(&db, savings, monday).unwrap(), Cents::ZERO);
+        assert_eq!(txn::balance_at(&db, checking, monday).unwrap(), Cents::ZERO);
+        assert_eq!(rows(&db).len(), 4);
+    }
 }

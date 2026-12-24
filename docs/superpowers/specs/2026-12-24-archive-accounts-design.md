@@ -42,12 +42,13 @@ Unarchiving is never refused.
 
 ## Behavior once archived
 
-- Gone from the Overview, the ledgers' `Tab` filter, the Savings containers, and every form that
+- Gone from the Overview (except when scrubbed back to a day it still held money), the ledgers' `Tab` filter, the Savings containers, and every form that
   picks an account.
 - Still named on past ledger rows, on ended recurring transactions, in the balance history and in
   the report's ledgers.
 - Still on Accounts, in its place, with `archived` in the `Band` column. `e` is refused until it is
   brought back.
+- `e` on an ended recurring transaction that names it is refused; `d` is not.
 - Editing or deleting one of its past rows is refused, as is a `U` that would touch a goal in it.
 - A card payment whose other leg is in an archived account is edited as a lone row.
 

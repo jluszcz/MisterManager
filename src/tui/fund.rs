@@ -156,8 +156,8 @@ impl Funds {
     /// the account column.
     ///
     /// The filter is an id, so nothing has to be carried across the way a
-    /// position would be -- an account the reload dropped simply narrows to
-    /// nothing until `Tab` or `Esc`-equivalent cycling moves off it.
+    /// position would be. One naming an account the reload dropped falls back to
+    /// All.
     pub fn set_accounts(&mut self, accounts: Vec<account::Account>) {
         self.accounts = accounts;
         self.account = self

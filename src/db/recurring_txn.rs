@@ -349,10 +349,14 @@ pub struct RemovedRow {
 /// from `from` onward that has not been hand-edited, and say which they were.
 ///
 /// History is never rewritten and a corrected row is never clobbered, which is
-/// exactly what the `date >= ?` and `edited = 0` halves buy.
+/// exactly what the `date >= ?` and `edited = 0` halves buy. Nor is a payment
+/// with a leg in an archived account, whose balance may not move: both legs
+/// stay, since taking back the other alone would leave half a transfer.
 pub fn release_generated(db: &Db, id: RecurringTxnId, from: NaiveDate) -> Result<Vec<RemovedRow>> {
     let mut stmt = db.conn.prepare(
         "DELETE FROM txn WHERE recurring_txn_id = ?1 AND edited = 0 AND date >= ?2
+            AND date NOT IN (SELECT o.date FROM txn o JOIN account a ON a.id = o.account_id
+                              WHERE o.recurring_txn_id = ?1 AND a.archived = 1)
          RETURNING date, account_id, description",
     )?;
     let rows = stmt.query_map(params![id, iso(from)], |row| {
