@@ -240,7 +240,7 @@ the code. The same rule governs each module `AGENTS.md` against the code beneath
   and names). `balance_snapshot` is cleared although the import never writes it, because every figure
   in it was read off the ledger the replace throws away; `mm import` re-takes it.
 - **`goal.favorite`, `goal.floating` and `goal.note` are the owner's, and a `--replace` loses all
-  three** with the goals themselves — goal names are not unique, so there is no key to re-attach
+  three**, along with what is owed to checking, with the goals themselves — goal names are not unique, so there is no key to re-attach
   them by. A lost `floating` flag is the one that moves money (the goal is back in the payday plug
   and behind its gates); a lost note is the one nothing else records.
 - **A column with no form field has its own one writer.** `goal::set_favorite`,
@@ -429,6 +429,13 @@ the code. The same rule governs each module `AGENTS.md` against the code beneath
   refusals; it is one `Adhoc` batch so `U` reverses it, while an ending is deliberately no batch
   because an undo could not reopen the goal. Its `Lower target` records the lowered base on the
   batch so `delete_batch` can restore it.
+- **A goal closed back to checking keeps its balance, and that balance is a debt.**
+  `goal.back_to_checking` marks it; a closed goal with a balance and no mark owes nothing. The money
+  stays inside `container_excess` so no worksheet can place it again. `transfer::plan` nets it off
+  the transfer into its container and `transfer::execute` alone clears it, as no batch, so `U`
+  cannot restore the debt under the smaller transfer. **A payday's allocations divide `Row::gross`,
+  not `Row::cents`**, and `already_written` compares gross too, because the first run clears the
+  debt a second would have netted. Deleting the payday's rows by hand does not bring the debt back.
 - **A container's goals are two blocks, and `goal.sort` orders only the first.** Undated goals lead
   by `sort`; dated goals follow soonest first, with `sort` only a tiebreak. `goal::list` and
   `all_with_balances` state it as one `ORDER BY`. `goal::reorder` refuses a dated goal;

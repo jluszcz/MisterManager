@@ -30,6 +30,9 @@ use std::collections::HashMap;
 /// the line a transfer carries is a Planning fact the ledger has no use for.
 pub const TRANSFER_DESCRIPTION: &str = "Transfer";
 
+/// The row every sink draws a transfer's repayment under.
+pub const BACK_TO_CHECKING: &str = "Back to checking";
+
 /// One row a payday writes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Row {

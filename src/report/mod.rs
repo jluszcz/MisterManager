@@ -32,11 +32,13 @@ use chrono::{DateTime, Local, NaiveDate};
 use std::collections::HashMap;
 use std::path::Path;
 
-/// One container's goals and its unallocated remainder.
+/// One container's goals, its unallocated remainder, and what it owes
+/// checking.
 pub struct Container {
     pub account: Account,
     pub rows: Vec<Goal>,
     pub excess: Cents,
+    pub owed: Cents,
 }
 
 /// One Savings row and the allocations its balance is the sum of -- what the
@@ -478,6 +480,7 @@ impl Snapshot {
                     account: Account::named(&accounts, id),
                     rows,
                     excess,
+                    owed: savings::owed_to_checking(db, id)?,
                 })
             })
             .collect::<Result<_>>()?;
@@ -1055,6 +1058,44 @@ mod tests {
             serde_json::json!(["75.00", 0]),
             "the U.S. stock segment lost its width: {bar}"
         );
+    }
+
+    /// The goal itself is closed and off the page, so the container's own
+    /// figure is the only place the money shows.
+    #[test]
+    fn what_a_container_owes_checking_is_loaded_with_it() {
+        let db = seeded();
+        let checking =
+            account::insert(&db, "NST", "Nest Egg", account::Kind::Cash, 2, None).unwrap();
+        for a in account::list_by_kind(&db, account::Kind::Cash).unwrap() {
+            account::set_group(&db, a.id, account::Group::Savings).unwrap();
+        }
+        account::set_group(&db, checking, account::Group::Checking).unwrap();
+        let container =
+            account::insert(&db, "SAV", "Rainy Day", account::Kind::Cash, 1, None).unwrap();
+        let couch = crate::db::goal::insert(
+            &db,
+            &crate::db::goal::NewGoal {
+                name: "Couch".to_string(),
+                container_account_id: container,
+                base_cents: Cents::from_dollars(1_000),
+                goal_date: None,
+                recurring_goal_id: None,
+                interest_eligible: true,
+                sort: 0,
+                taxed: false,
+                floating: false,
+                note: None,
+            },
+        )
+        .unwrap();
+        let held = Cents::from_dollars(150);
+        crate::db::goal::insert_allocation(&db, couch, today(), held, None, None).unwrap();
+        crate::db::goal::close_back_to_checking(&db, couch, today()).unwrap();
+
+        let snapshot = Snapshot::load(&db, today(), Local::now()).unwrap();
+        assert_eq!(snapshot.containers[0].owed, held);
+        assert!(snapshot.containers[0].rows.is_empty());
     }
 
     /// A goal's history is read off the database with the rest of the page,

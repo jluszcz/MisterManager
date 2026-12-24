@@ -361,7 +361,7 @@ const PLANNING: [Entry; 10] = [
     Entry {
         key: "t",
         label: Label::Own("transfers"),
-        detail: "Confirm the computed plan: writes its payday transfers, then opens the allocation worksheets prefilled.",
+        detail: "Confirm the computed plan: writes its payday transfers, each less what its container owes checking, then opens the allocation worksheets prefilled with the whole amount.",
     },
     Entry {
         key: "p",
