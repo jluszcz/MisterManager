@@ -406,7 +406,9 @@ pub fn delete_batch(db: &Db, batch_id: BatchId) -> Result<()> {
 ///
 /// The ending took the goal's whole balance, this batch's share included, so
 /// deleting the share would leave the difference on a goal no listing shows
-/// and count the same money twice wherever the ending sent it.
+/// and count the same money twice wherever the ending sent it. A goal closed
+/// back to checking still holds its balance, and there deleting the share
+/// would change what checking is owed.
 ///
 /// Public so the undo can be refused before it is offered; [`delete_batch`]
 /// asks again under its own write.
