@@ -544,6 +544,17 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         // Nothing to move: every goal closed so far returned its value.
         data: None,
     },
+    Migration {
+        version: 25,
+        // The goal an ending closed, so `U` can reopen it: `closed` is a
+        // column on `goal` rather than a row in a batch, and nothing in the
+        // batch's rows says which goal it ended. `NULL` is every batch that
+        // ended nothing.
+        sql: "ALTER TABLE batch ADD COLUMN closed_goal_id INTEGER REFERENCES goal(id)",
+        // Nothing to move: a goal already closed has no batch, and its rows do
+        // not say reliably which of them its ending wrote.
+        data: None,
+    },
 ];
 
 /// Arm 23's data half: the three stored splits become the one active

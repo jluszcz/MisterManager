@@ -1006,7 +1006,8 @@ pub fn execute(db: &Db, from: AccountId, date: NaiveDate, rows: &[Row]) -> Resul
                         )?;
                     }
                     // No batch, so `U` cannot bring the debt back while the
-                    // smaller transfer that settled it stands.
+                    // smaller transfer that settled it stands. The note is
+                    // what `goal::ensure_undoable` refuses the ending by.
                     for (goal, cents) in repaid {
                         goal::insert_allocation(
                             db,
@@ -2792,6 +2793,7 @@ mod tests {
         let (db, savings, _) = configured();
         let checking = source(&db).unwrap();
         owe(&db, savings, 15_000, day(2026, 8, 10));
+        let ending = goal::most_recent_batch(&db).unwrap().unwrap();
         let excess = goal::container_excess(&db, savings).unwrap();
         let held = txn::balance_all_time(&db, checking).unwrap();
         let date = day(2026, 8, 20);
@@ -2812,7 +2814,12 @@ mod tests {
             goal::repaid_on(&db, savings, date).unwrap(),
             Cents::from_dollars(150)
         );
-        assert_eq!(goal::most_recent_batch(&db).unwrap(), None);
+        assert_eq!(
+            goal::most_recent_batch(&db).unwrap().as_ref(),
+            Some(&ending),
+            "the repayment is no batch of its own"
+        );
+        assert!(goal::ensure_undoable(&db, ending.id).is_err());
     }
 
     #[test]

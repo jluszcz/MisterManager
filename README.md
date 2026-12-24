@@ -74,10 +74,12 @@ goal in the same container — typing on its `To` field narrows the goals offere
 optional note is recorded on both goals' histories; turning on `Lower target` says the money was
 spent towards the goal, so its target falls with its balance (a taxed goal's by the pre-tax part),
 and `U` restores both — and `c` ends it — returning its value to unallocated, moving it to
-another goal in that container, or sending it back to checking.
+another goal in that container, or sending it back to checking. `U` reopens a goal just ended, with
+the value it held.
 
 A goal sent back to checking writes no transfer out. Its container owes the amount, shown beside the
-unallocated remainder, until the next payday moves that much less into the container.
+unallocated remainder, until the next payday moves that much less into the container. Once any of it
+has been repaid that way, `U` no longer reopens the goal.
 
 Goals with no date lead the list, in an order you set with `Shift`+`↑`/`↓`; goals with one follow,
 soonest first, since a deadline decides a goal's place for it. `f` marks a goal for the eye, and
