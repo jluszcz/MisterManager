@@ -7,12 +7,14 @@
 
 use super::{Account, App, Move};
 use crate::db::setting::{self, key};
-use crate::db::{GoalId, account, goal};
+use crate::db::{AccountId, GoalId, account, goal};
 use crate::goal as goal_engine;
 use crate::money::Cents;
 use crate::reading::Reading;
 use crate::tui::cursor;
-use crate::tui::goal_form::{AllocationForm, CloseForm, GoalForm, GoalTarget, GoalTransferForm};
+use crate::tui::goal_form::{
+    AllocationForm, CloseForm, Ending, GoalForm, GoalTarget, GoalTransferForm,
+};
 use crate::tui::history::Mode;
 use crate::tui::modal::Modal;
 use crate::tui::search::{self, Search};
@@ -23,6 +25,7 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent};
 struct SelectedGoal {
     id: GoalId,
     name: String,
+    container: AccountId,
     balance: Cents,
     /// The container's other open goals, whatever the screen is filtered to.
     siblings: Vec<(GoalId, String)>,
@@ -289,6 +292,7 @@ impl App {
         Ok(Some(SelectedGoal {
             id,
             name,
+            container,
             balance,
             siblings,
         }))
@@ -354,11 +358,16 @@ impl App {
         let Some(goal) = self.selected_goal_with_siblings()? else {
             return Ok(());
         };
+        // No single current account is not an error here: the other endings
+        // stand without one, and Planning is where it is explained.
+        let back_to_checking = goal.balance > Cents::ZERO
+            && account::checking(&self.db).is_ok_and(|a| a.id != goal.container);
         self.modal = Some(Modal::CloseOut(CloseForm::new(
             goal.id,
             &goal.name,
             goal.balance,
             goal.siblings,
+            back_to_checking,
             self.today,
         )));
         Ok(())
@@ -369,11 +378,25 @@ impl App {
             return Ok(());
         };
         let ending = form.commit()?;
-        goal::move_value(&self.db, form.goal_id, ending.to, ending.date)?;
         self.status = match ending.to {
-            None => "closed, value returned to unallocated · U undoes the last batch, not this"
-                .to_string(),
-            Some(_) => "closed, value moved · U undoes the last batch, not this".to_string(),
+            Ending::Unallocated => {
+                goal::move_value(&self.db, form.goal_id, None, ending.date)?;
+                "closed, value returned to unallocated · U undoes the last batch, not this"
+                    .to_string()
+            }
+            Ending::Goal(to) => {
+                goal::move_value(&self.db, form.goal_id, Some(to), ending.date)?;
+                "closed, value moved · U undoes the last batch, not this".to_string()
+            }
+            Ending::BackToChecking => {
+                let owed = goal::balance(&self.db, form.goal_id)?;
+                goal::close_back_to_checking(&self.db, form.goal_id, ending.date)?;
+                format!(
+                    "closed, {} back to checking at the next payday · U undoes the last batch, \
+                     not this",
+                    crate::demo::figure(owed)
+                )
+            }
         };
         self.close_modal();
         self.reload()
@@ -970,6 +993,75 @@ mod tests {
         assert_eq!(rows[0].name, "Couch");
         assert_eq!(rows[0].current, Cents(1_025_000));
         assert_eq!(app.savings.excess()[0].1, before);
+    }
+
+    /// The money is owed rather than freed, so the remainder `A` and `i`
+    /// divide does not rise by it.
+    #[test]
+    fn c_back_to_checking_closes_the_goal_and_leaves_the_remainder_alone() {
+        let mut app = app();
+        press(&mut app, KeyCode::Char('4'));
+        press(&mut app, KeyCode::Down);
+        let (savings, before) = app.savings.excess()[0];
+
+        press(&mut app, KeyCode::Char('c'));
+        press(&mut app, KeyCode::Left);
+        press(&mut app, KeyCode::Enter);
+
+        assert!(app.modal.is_none());
+        assert_eq!(savings_names(&app), ["Couch"]);
+        assert_eq!(app.savings.excess()[0].1, before);
+        let owed = goal::owed_to_checking(&app.db, savings).unwrap();
+        assert_eq!(owed.len(), 1);
+        assert_eq!(owed[0].1, Cents(1_000_000));
+        assert!(
+            app.status.contains("10,000.00 back to checking"),
+            "{}",
+            app.status
+        );
+    }
+
+    /// The far end of the close-out's cycle, which is where the offer is.
+    fn last_ending(app: &mut App) -> String {
+        press(app, KeyCode::Char('c'));
+        press(app, KeyCode::Left);
+        let Some(Modal::CloseOut(form)) = &app.modal else {
+            panic!("no close-out open");
+        };
+        form.display(crate::tui::goal_form::CloseField::Destination)
+            .plain_text()
+    }
+
+    #[test]
+    fn a_goal_with_no_balance_is_not_offered_back_to_checking() {
+        let mut app = app();
+        press(&mut app, KeyCode::Char('4'));
+        let couch = app.savings.selected().unwrap().goal_id;
+        goal::insert_allocation(&app.db, couch, today(), Cents(-25_000), None, None).unwrap();
+        app.reload().unwrap();
+        assert_eq!(last_ending(&mut app), "Vacation 2027");
+    }
+
+    #[test]
+    fn no_goal_is_offered_back_to_checking_without_one_checking_account() {
+        let mut app = app();
+        let checking = account::checking(&app.db).unwrap().id;
+        account::set_group(&app.db, checking, account::Group::Savings).unwrap();
+        app.reload().unwrap();
+        press(&mut app, KeyCode::Char('4'));
+        assert_eq!(last_ending(&mut app), "Vacation 2027");
+    }
+
+    #[test]
+    fn a_goal_held_in_checking_is_not_offered_back_to_checking() {
+        let mut app = app();
+        let checking = account::checking(&app.db).unwrap().id;
+        let savings = app.savings.excess()[0].0;
+        account::set_group(&app.db, checking, account::Group::Savings).unwrap();
+        account::set_group(&app.db, savings, account::Group::Checking).unwrap();
+        app.reload().unwrap();
+        press(&mut app, KeyCode::Char('4'));
+        assert_eq!(last_ending(&mut app), "Vacation 2027");
     }
 
     /// The destinations come from the container, never from the rows on
