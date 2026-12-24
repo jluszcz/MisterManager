@@ -1143,7 +1143,7 @@ mod tests {
         let payload = html::payload(&std::fs::read_to_string(&written.path).unwrap());
         let savings = &payload["tabs"][3];
         assert_eq!(savings["id"], "savings");
-        let goal = &savings["blocks"][1]["rows"][0];
+        let goal = &savings["blocks"][1]["rows"][1];
         assert_eq!(goal["c"][0], "Couch");
         let history = &payload["histories"][goal["h"].as_u64().unwrap() as usize];
         assert_eq!(history["name"], "Couch", "the name opens another history");
