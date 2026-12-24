@@ -253,6 +253,7 @@ pub fn compute_from_db(
         other_bills_monthly: bill::amounts(db, bill::Category::Other)?,
         gates,
         gate_order: setting::get_or(db, gate::PRIORITY, Priority::default())?.indices(),
+        back_to_checking: Cents::ZERO,
     };
 
     planning::compute(settings, &inputs)

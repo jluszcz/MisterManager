@@ -171,6 +171,7 @@ pub(super) fn view(pinned: Option<Cents>, pinned_at: Option<NaiveDate>) -> View 
             target: Cents::ZERO,
         }); crate::calc::planning::GATES],
         gate_order: [0, 1],
+        back_to_checking: Cents::ZERO,
     };
     let plan = compute(&settings, &inputs).unwrap();
     let transfers = transfers(&plan);

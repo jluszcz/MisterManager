@@ -57,8 +57,11 @@ dividends and can overflow near `i64::MAX`; it takes the `div_euclid` route inst
 `planning::compute` reproduces `Planning!C1:G41`. The order is the derivation:
 
 ```
-excess_actual   = max(0, checking@adhoc − target − buffer)
-excess_used     = pinned excess, else excess_actual floored to the dollar
+surplus         = checking@adhoc − target − buffer
+excess_actual   = max(0, surplus)
+pinnable        = pinned excess, else excess_actual floored to the dollar
+excess_used     = pinned excess + back to checking,
+                  else max(0, surplus + back to checking) floored to the dollar
 
 − housing_biweekly       Biweekly() over the bill table's Housing rows
 − other_bills_biweekly   Biweekly() over the rest
@@ -116,6 +119,18 @@ waterfall would move underneath you mid-payday.
 `Excess (Used)` writes the same key by hand. Whole dollars, never below zero, held at both writers
 (`tui::planning::parse_pinned_excess`, `plan::check_pinned_excess`). The screen shows drift since
 the pin, and the answer to a stale pin is a fresh one, not a cleared one.
+
+A pin holds the real excess, never what is owed back to checking: that is added on top, so a pin
+carrying it would count it twice.
+
+### What goes back to checking is planned, up to what the payday repays
+
+The sheet has no such thing. A container that owes checking gets a smaller transfer, so checking
+keeps money this payday could have placed; `compute_absorbing` adds it to the excess instead. The
+bound is **`lines.total() − repaid <= pinnable`**: only lines landing in the owing container shrink a
+transfer, and anything added beyond that would leave checking through the other lines out of the
+target and buffer. It joins the *signed* surplus, because a checking account already short of those is
+owed the difference first. Whole dollars, so the lines stay whole; the repayment itself is exact.
 
 ### The transfers never total more than the excess
 

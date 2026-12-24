@@ -770,6 +770,7 @@ mod tests {
                     target: Cents::ZERO,
                 }); crate::calc::planning::GATES],
                 gate_order: [0, 1],
+                back_to_checking: Cents::ZERO,
             },
         )
         .unwrap()
