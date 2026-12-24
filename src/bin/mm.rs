@@ -280,4 +280,7 @@ fn print_full(report: &import::Full) {
     for line in report.ledger.skipped.iter().chain(&report.savings.skipped) {
         eprintln!("skipped: {line}");
     }
+    for line in &report.ledger.undescribed {
+        eprintln!("imported without a description: {line}");
+    }
 }

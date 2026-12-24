@@ -78,6 +78,20 @@ pub fn as_text(value: &Data) -> Option<String> {
     }
 }
 
+/// A ledger description: [`as_text`], or what a cell holding a number, a date
+/// or a boolean reads as. A date is spelled as the app spells one, because
+/// calamine prints its serial number.
+///
+/// Only a description is read this way. A name or an account code is matched
+/// against others later, and a code stored as a number has already lost its
+/// leading zeros; a description is prose, and the number is what was typed.
+pub fn as_description(value: &Data) -> Option<String> {
+    match value {
+        Data::Int(_) | Data::Float(_) | Data::Bool(_) => Some(shown(value)),
+        _ => as_text(value).or_else(|| as_date(value).map(|date| date.to_string())),
+    }
+}
+
 /// A cell that may be blank but, filled, has to be the number `read` takes.
 ///
 /// `read` alone answers `None` for a blank and for `"30%"` typed as text, and

@@ -56,6 +56,11 @@ description, readable or not: trailing blank rows inside the used range are norm
 with a bad date must never be dropped quietly. A code that is filled but not text is skipped too, and
 the report shows what it holds; only a blank one is a missing account.
 
+**A description never costs a row its import**, because the amount is in the balance whatever `D`
+says. A number, a date or a boolean becomes its text (`cell::as_description`); a cell with no text to
+take, an error above all, imports as an empty description and is listed in
+`ledger::Imported::undescribed`, which is printed apart from `skipped` because the row is there.
+
 ### `Savings` → goals, buckets, and the recurring goals
 
 Independent blocks, scanned from row 6:
