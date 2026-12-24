@@ -287,7 +287,8 @@ pub(super) fn render_popup(frame: &mut Frame, form_area: Rect, popup: &Autocompl
             TextLine::from(format!(
                 "{marker} {}   {}   ×{}",
                 crate::demo::text(&s.description),
-                crate::demo::figure(s.cents),
+                s.cents
+                    .map_or("—".to_string(), |c| crate::demo::figure(c).to_string()),
                 s.uses
             ))
         })
@@ -320,7 +321,7 @@ mod tests {
         Suggestion {
             description: description.to_string(),
             account_id,
-            cents: Cents(cents),
+            cents: Some(Cents(cents)),
             uses: 3,
         }
     }

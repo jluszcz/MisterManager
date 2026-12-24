@@ -297,8 +297,10 @@ impl FormFields for TxnForm {
     /// infuriating exactly once a month.
     fn apply_suggestion(&mut self, hit: &Suggestion) {
         self.description.fill(hit.description.clone());
-        if !self.amount.is_touched() {
-            self.amount.fill(hit.cents.to_string());
+        if let Some(cents) = hit.cents
+            && !self.amount.is_touched()
+        {
+            self.amount.fill(cents.to_string());
         }
         // The account holds in step, for the reason `cycle` gives.
         if !self.in_step() {
@@ -677,10 +679,12 @@ impl FormFields for TransferForm {
     /// transfer it belongs on.
     fn apply_suggestion(&mut self, hit: &Suggestion) {
         self.description.fill(hit.description.clone());
-        if !self.amount.is_touched() {
+        if let Some(cents) = hit.cents
+            && !self.amount.is_touched()
+        {
             // A transfer's amount is a magnitude; a suggestion off one leg of
             // a past one is signed by that leg's ledger.
-            self.amount.fill(Cents(hit.cents.0.abs()).to_string());
+            self.amount.fill(Cents(cents.0.abs()).to_string());
         }
     }
 }
@@ -865,7 +869,7 @@ mod tests {
         Suggestion {
             description: description.to_string(),
             account_id,
-            cents: Cents(cents),
+            cents: Some(Cents(cents)),
             uses: 4,
         }
     }

@@ -39,20 +39,33 @@ pub fn blockers(db: &Db, id: AccountId, today: NaiveDate) -> Result<Vec<String>>
         1 => found.push("it has 1 fund on Funds".to_string()),
         n => found.push(format!("it has {n} funds on Funds")),
     }
+    // Past one, goals and recurring transactions are counted, so that the
+    // list stays short enough for the panel that draws it.
+    let mut running = Vec::new();
     for recurring in recurring_txn::list(db)? {
         let named = recurring.account_id == id || recurring.to_account_id == Some(id);
         if named && !crate::recurring_txn::has_ended(&recurring, today)? {
-            found.push(format!(
-                "recurring transaction {:?} has not ended",
-                crate::demo::text(&recurring.description)
-            ));
+            running.push(recurring.description);
         }
     }
-    for goal in goal::list(db, id)? {
-        found.push(format!(
+    match running.as_slice() {
+        [] => {}
+        [one] => found.push(format!(
+            "recurring transaction {:?} has not ended",
+            crate::demo::text(one)
+        )),
+        many => found.push(format!(
+            "{} recurring transactions naming it have not ended",
+            many.len()
+        )),
+    }
+    match goal::list(db, id)?.as_slice() {
+        [] => {}
+        [one] => found.push(format!(
             "goal {:?} is open in it",
-            crate::demo::text(&goal.name)
-        ));
+            crate::demo::text(&one.name)
+        )),
+        many => found.push(format!("{} goals are open in it", many.len())),
     }
     if !goal::owed_to_checking(db, id)?.is_empty() {
         found.push("it still owes money back to checking".to_string());
@@ -225,10 +238,15 @@ mod tests {
     #[test]
     fn a_running_recurring_transaction_refuses_on_either_side() {
         let (db, everyday, rainy) = db();
-        recurring_txn::insert(&db, &rent(rainy, None, None)).unwrap();
-        recurring_txn::insert(&db, &rent(everyday, Some(rainy), Some(day(2027, 1, 1)))).unwrap();
         let expected = "recurring transaction \"Rent\" has not ended";
-        assert_eq!(blockers(&db, rainy, today()).unwrap(), [expected, expected]);
+        for rule in [
+            rent(rainy, None, None),
+            rent(everyday, Some(rainy), Some(day(2027, 1, 1))),
+        ] {
+            let id = recurring_txn::insert(&db, &rule).unwrap();
+            assert_eq!(blockers(&db, rainy, today()).unwrap(), [expected]);
+            recurring_txn::delete(&db, id).unwrap();
+        }
     }
 
     #[test]
@@ -310,6 +328,25 @@ mod tests {
             err,
             "Rainy Day cannot be archived: its balance is not zero; \
              goal \"Couch\" is open in it; it is the Default for transfer"
+        );
+    }
+
+    /// Counted past one, so the list always fits the panel that draws it.
+    #[test]
+    fn many_goals_or_recurring_transactions_are_one_reason_each() {
+        let (db, _, rainy) = db();
+        for name in ["Couch", "Vacation", "Bike"] {
+            goal(&db, rainy, name);
+        }
+        for _ in 0..2 {
+            recurring_txn::insert(&db, &rent(rainy, None, None)).unwrap();
+        }
+        assert_eq!(
+            blockers(&db, rainy, today()).unwrap(),
+            [
+                "2 recurring transactions naming it have not ended",
+                "3 goals are open in it",
+            ]
         );
     }
 }

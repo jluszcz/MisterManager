@@ -449,7 +449,7 @@ impl FormFields for RecurringTxnForm {
     /// an amount the user typed and then cleared is not.
     fn apply_suggestion(&mut self, hit: &Suggestion) {
         self.description.fill(hit.description.clone());
-        self.suggested = Some(hit.cents);
+        self.suggested = hit.cents;
         self.fill_amount();
         self.account.take(hit);
     }
@@ -1128,7 +1128,7 @@ mod tests {
         Suggestion {
             description: description.to_string(),
             account_id,
-            cents: Cents(cents),
+            cents: Some(Cents(cents)),
             uses: 4,
         }
     }

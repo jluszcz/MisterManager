@@ -1285,7 +1285,7 @@ mod tests {
         type_str(&mut app, "Inter");
 
         let hit = app.popup.selected().expect("\"Interest\" is a suggestion");
-        assert_eq!((hit.account_id, hit.cents), (card_two, Cents(-100)));
+        assert_eq!((hit.account_id, hit.cents), (card_two, Some(Cents(-100))));
     }
 
     #[test]
@@ -1302,7 +1302,7 @@ mod tests {
         type_str(&mut app, "Inter");
 
         let hit = app.popup.selected().expect("\"Interest\" is a suggestion");
-        assert_eq!((hit.account_id, hit.cents), (savings, Cents(1_200)));
+        assert_eq!((hit.account_id, hit.cents), (savings, Some(Cents(1_200))));
     }
 
     /// Without this the only way out of the popup is `Esc`, which discarded

@@ -109,7 +109,7 @@ mod tests {
         Suggestion {
             description: description.to_string(),
             account_id: AccountId(1),
-            cents: Cents(1_000),
+            cents: Some(Cents(1_000)),
             uses: 3,
         }
     }
