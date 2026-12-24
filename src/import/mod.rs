@@ -222,11 +222,23 @@ fn splits(db: &Db, cells: [Option<BasisPoints>; 3]) -> Result<()> {
     split_profile::set_shares(db, profile.id, shares)
 }
 
+/// A `Planning` cell as the sheet names it: `(24, 5)` is `Planning!F25`.
+/// Nothing is read past column `Z`, so one letter is enough.
+fn planning_cell(row: usize, col: usize) -> String {
+    format!("Planning!{}{}", char::from(b'A' + col as u8), row + 1)
+}
+
 /// Sheet `Planning` -> settings and the `bill` table. Cell references are in
 /// the comments so the mapping can be checked against the workbook.
 fn planning(db: &Db, range: &SheetRange) -> Result<()> {
     let at = |row: usize, col: usize| cell::at(range, row, col);
-    let cents = |row: usize, col: usize| cell::as_cents(&at(row, col));
+    // Every cell but `J3:J4` may be blank, and none may be filled with
+    // something else: skipped, it would leave its line reading as unconfigured
+    // or its split as the profile's.
+    let cents =
+        |row, col| cell::number_or_blank(&at(row, col), &planning_cell(row, col), cell::as_cents);
+    let rate =
+        |row, col| cell::number_or_blank(&at(row, col), &planning_cell(row, col), cell::as_rate_bp);
 
     for (row, col, cell, setting_key) in [
         (0, 3, "D1", key::PLANNING_TARGET),
@@ -235,7 +247,7 @@ fn planning(db: &Db, range: &SheetRange) -> Result<()> {
         (19, 4, "E20", key::MOM_AND_DAD_ANNUAL),
         (23, 4, "E24", key::GOALS_FLOOR),
     ] {
-        if let Some(v) = cents(row, col) {
+        if let Some(v) = cents(row, col)? {
             crate::plan::check_amount(&format!("Planning!{cell} ({setting_key})"), v)?;
             setting::set(db, setting_key, v)?;
         }
@@ -251,7 +263,7 @@ fn planning(db: &Db, range: &SheetRange) -> Result<()> {
         let mut sort = 0;
         for row in rows {
             let label = cell::as_text(&at(row, 2));
-            let amount = cents(row, 3);
+            let amount = cents(row, 3)?;
             match (label, amount) {
                 (Some(label), Some(cents)) => {
                     crate::plan::check_amount(&format!("Planning!D{} ({label})", row + 1), cents)?;
@@ -280,21 +292,18 @@ fn planning(db: &Db, range: &SheetRange) -> Result<()> {
     }
 
     // Fractions, stored as basis points: F19 as a setting.
-    if let Some(pct) = cell::as_rate_bp(&at(18, 5)) {
+    if let Some(pct) = rate(18, 5)? {
         crate::plan::check_share("Planning!F19", pct)?;
         setting::set(db, key::BILL_PAYMENT_PCT, pct)?;
     }
 
-    splits(
-        db,
-        [24, 25, 26].map(|row| cell::as_rate_bp(&at(row, 5))), // F25:F27
-    )?;
+    splits(db, [rate(24, 5)?, rate(25, 5)?, rate(26, 5)?])?; // F25:F27
 
     // And the pin, for the reason the splits are checked at all: `D3`, the
     // sheet's `Excess (Fixed)`, is a hand-typed cell, and what it writes is
     // the figure every line below it is measured against rather than one the
     // waterfall divides.
-    if let Some(pinned) = cents(2, 3) {
+    if let Some(pinned) = cents(2, 3)? {
         setting::set(db, key::PINNED_EXCESS, pinned)?;
         crate::plan::check_pinned_excess(db).context("Planning!D3")?;
     }
@@ -319,6 +328,7 @@ mod tests {
     use super::*;
     use crate::db::split_profile::Shares;
     use crate::money::Cents;
+    use calamine::CellErrorType;
 
     fn shares(fh: i64, rt: i64, inv: i64) -> Shares {
         Shares {
@@ -550,5 +560,129 @@ mod tests {
             bill::amounts(&db, bill::Category::Housing).unwrap(),
             [Cents::ZERO]
         );
+    }
+
+    /// Every `Planning` cell the import reads as a number and allows to be
+    /// blank, the bills' amounts aside.
+    const OPTIONAL_CELLS: [(u32, u32, &str); 10] = [
+        (0, 3, "D1"),
+        (2, 3, "D3"),
+        (10, 9, "J11"),
+        (18, 4, "E19"),
+        (18, 5, "F19"),
+        (19, 4, "E20"),
+        (23, 4, "E24"),
+        (24, 5, "F25"),
+        (25, 5, "F26"),
+        (26, 5, "F27"),
+    ];
+
+    /// What a cell can hold that is neither a number nor blank, beside how the
+    /// refusal shows it.
+    fn not_numbers() -> [(CellData, &'static str); 2] {
+        [
+            (CellData::String("30%".to_string()), "\"30%\""),
+            (CellData::Error(CellErrorType::Ref), "#REF!"),
+        ]
+    }
+
+    /// The last two are what a formula returning `""` and a stray space leave.
+    fn blanks() -> [CellData; 3] {
+        [
+            CellData::Empty,
+            CellData::String(String::new()),
+            CellData::String("  ".to_string()),
+        ]
+    }
+
+    #[test]
+    fn a_planning_cell_that_is_filled_but_not_a_number_is_refused_naming_it_and_what_it_holds() {
+        for (row, col, cell) in OPTIONAL_CELLS {
+            for (value, shown) in not_numbers() {
+                let db = db::open_in_memory().unwrap();
+
+                let Err(err) = planning(&db, &planning_sheet(&[(row, col, value)])) else {
+                    panic!("Planning!{cell} holding {shown} was skipped as though blank");
+                };
+
+                assert_eq!(
+                    format!("{err:#}"),
+                    format!("Planning!{cell} is not a number: {shown}")
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_blank_planning_cell_is_accepted_and_leaves_what_it_would_have_set_alone() {
+        for blank in blanks() {
+            let db = db::open_in_memory().unwrap();
+            let kept = split_profile::active(&db).unwrap().shares;
+            let cells = OPTIONAL_CELLS.map(|(row, col, _)| (row, col, blank.clone()));
+
+            planning(&db, &planning_sheet(&cells)).unwrap();
+
+            for key in [
+                key::PLANNING_TARGET,
+                key::PINNED_EXCESS,
+                key::PLANNING_BUFFER,
+                key::BILL_PAYMENT_CAP,
+                key::MOM_AND_DAD_ANNUAL,
+                key::GOALS_FLOOR,
+            ] {
+                assert_eq!(
+                    setting::get(&db, key).unwrap(),
+                    None,
+                    "{key} from {blank:?}"
+                );
+            }
+            assert_eq!(setting::get(&db, key::BILL_PAYMENT_PCT).unwrap(), None);
+            assert_eq!(split_profile::active(&db).unwrap().shares, kept);
+        }
+    }
+
+    /// With a label and without one: a row nobody labelled still states an
+    /// amount, and dropping it would inflate the excess just the same.
+    #[test]
+    fn a_bill_amount_that_is_not_a_number_is_refused_whether_or_not_its_row_has_a_label() {
+        for (row, cell) in (6..=11).zip(["D7", "D8", "D9", "D10", "D11", "D12"]) {
+            for label in [CellData::String("HOA".to_string()), CellData::Empty] {
+                for (value, shown) in not_numbers() {
+                    let db = db::open_in_memory().unwrap();
+                    let sheet = planning_sheet(&[(row, 2, label.clone()), (row, 3, value)]);
+
+                    let Err(err) = planning(&db, &sheet) else {
+                        panic!("Planning!{cell} holding {shown} beside {label:?} was skipped");
+                    };
+
+                    assert_eq!(
+                        format!("{err:#}"),
+                        format!("Planning!{cell} is not a number: {shown}")
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_bill_row_blank_in_both_columns_is_skipped_and_a_label_beside_a_blank_is_half_a_bill() {
+        for blank in blanks() {
+            let db = db::open_in_memory().unwrap();
+            planning(
+                &db,
+                &planning_sheet(&[(6, 2, blank.clone()), (6, 3, blank.clone())]),
+            )
+            .unwrap();
+            assert!(
+                bill::amounts(&db, bill::Category::Housing)
+                    .unwrap()
+                    .is_empty()
+            );
+
+            let half =
+                planning_sheet(&[(6, 2, CellData::String("HOA".to_string())), (6, 3, blank)]);
+            let err = planning(&db, &half).unwrap_err().to_string();
+            assert!(err.contains("Planning row 7 is half a bill"), "{err}");
+        }
     }
 }
