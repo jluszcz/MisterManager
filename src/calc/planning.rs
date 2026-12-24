@@ -246,29 +246,43 @@ fn draw(shares: &mut [Cents], need: Cents) -> Cents {
 /// Money added past it would leave checking in some other line with no
 /// smaller transfer to make up for it.
 ///
-/// Steps down from the whole debt by the overshoot. Each step drops at least
-/// a dollar, so it ends. It stops at the largest amount that fits, give or
-/// take the few dollars the lines' flooring moves between them -- except
-/// across the goals floor, where Goals' share falls as the excess rises and
-/// the answer can be a much smaller one. Either way it errs low.
+/// The whole debt is tried first, since it usually fits, and then bisected.
+/// Nothing added always fits, and every amount kept has been checked, so the
+/// answer never breaks the bound. It is the largest that fits, give or take
+/// the few dollars the lines' flooring moves between them.
 pub fn compute_absorbing(
     settings: &PlanSettings,
     inputs: &PlanInputs,
     owed: Cents,
     absorbed: impl Fn(&Lines) -> Cents,
 ) -> Result<Plan> {
-    let mut inputs = PlanInputs {
-        back_to_checking: max_zero(owed).floor_to_dollar(),
-        ..inputs.clone()
+    let adding = |dollars: i64| {
+        let inputs = PlanInputs {
+            back_to_checking: Cents::from_dollars(dollars),
+            ..inputs.clone()
+        };
+        compute(settings, &inputs)
     };
-    loop {
-        let plan = compute(settings, &inputs)?;
-        let over = plan.back_to_checking - absorbed(&plan.lines);
-        if over <= Cents::ZERO || inputs.back_to_checking == Cents::ZERO {
-            return Ok(plan);
-        }
-        inputs.back_to_checking = max_zero(inputs.back_to_checking - over).floor_to_dollar();
+    let fits = |plan: &Plan| plan.back_to_checking <= absorbed(&plan.lines);
+
+    let whole = max_zero(owed).0 / 100;
+    let plan = adding(whole)?;
+    if whole == 0 || fits(&plan) {
+        return Ok(plan);
     }
+    let mut best = adding(0)?;
+    let (mut fitting, mut over) = (0, whole);
+    while over - fitting > 1 {
+        let middle = fitting + (over - fitting) / 2;
+        let plan = adding(middle)?;
+        if fits(&plan) {
+            fitting = middle;
+            best = plan;
+        } else {
+            over = middle;
+        }
+    }
+    Ok(best)
 }
 
 pub fn compute(settings: &PlanSettings, inputs: &PlanInputs) -> Result<Plan> {
@@ -992,6 +1006,28 @@ mod tests {
         };
         assert_eq!(live.excess_used, d(600));
         assert_eq!(absorbing(&settings, &pinned, d(1_000)), live);
+    }
+
+    /// A dollar short of a bill that lands elsewhere, every amount overshoots
+    /// by exactly that dollar, so nothing about one says how far off the
+    /// answer is.
+    #[test]
+    fn sizing_a_large_debt_takes_a_handful_of_passes() {
+        let d = Cents::from_dollars;
+        let bill = biweekly(d(1_200), 26).unwrap();
+        let inputs = PlanInputs {
+            checking_at_adhoc: bill - d(1),
+            housing_monthly: vec![d(1_200)],
+            ..holding(0)
+        };
+        let passes = std::cell::Cell::new(0);
+        let plan = compute_absorbing(&split_only(0), &inputs, d(100_000), |l| {
+            passes.set(passes.get() + 1);
+            d(100_000).min(l.goals)
+        })
+        .unwrap();
+        assert_eq!(plan.back_to_checking, Cents::ZERO);
+        assert!(passes.get() <= 20, "{} passes", passes.get());
     }
 
     /// Swept rather than pinned to one case: the goals floor makes Goals'
