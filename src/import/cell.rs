@@ -104,7 +104,7 @@ pub fn text_or_blank(value: &Data, name: &str) -> Result<Option<String>> {
 /// A date cell holding zero is a blank here and not in [`is_blank`], because
 /// zero is a figure to the other readers.
 pub fn date_or_blank(value: &Data, name: &str) -> Result<Option<NaiveDate>> {
-    if is_zero_date(value) {
+    if is_blank_date(value) {
         return Ok(None);
     }
     filled_or_blank(value, name, "a date", as_date)
@@ -133,10 +133,10 @@ pub fn is_blank(value: &Data) -> bool {
     }
 }
 
-/// Whether a cell is formatted as a date and holds zero, which is what a
-/// formula pointing at an empty cell returns.
-fn is_zero_date(value: &Data) -> bool {
-    matches!(value, Data::DateTime(dt) if dt.as_f64() == 0.0)
+/// [`is_blank`] for a cell a date belongs in, where a date-formatted zero is
+/// blank too: it is what a formula pointing at an empty cell returns.
+pub fn is_blank_date(value: &Data) -> bool {
+    is_blank(value) || matches!(value, Data::DateTime(dt) if dt.as_f64() == 0.0)
 }
 
 /// What a cell holds, for a message to quote. Text is in quotes, so `"30"`
