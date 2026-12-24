@@ -113,10 +113,11 @@ fn view_history(goal: &Goal) -> History {
     }
 }
 
-/// The Savings tab: per container a heading and its goals, each goal
-/// pointing at its history in `histories`, and the Unallocated remainder
-/// below -- through [`unallocated`], the rule the screen's own footer reads,
-/// so the two sinks cannot quote different remainders.
+/// The Savings tab: per container a heading, what it owes checking and its
+/// Unallocated remainder, then its goals, each pointing at its history in
+/// `histories`. The remainder goes through [`unallocated`], the rule the
+/// screen's own footer reads, so the two sinks cannot quote different
+/// remainders.
 pub(super) fn view(
     containers: &[Container],
     acc: &mut Accounts,
@@ -128,6 +129,24 @@ pub(super) fn view(
             text: acc.cell(&container.account),
         });
         let mut rows = Vec::new();
+        let blank = || Cell::Text(String::new());
+        let lead = |label: &str, figure: Cents| ViewRow {
+            c: vec![
+                Cell::Text(label.to_string()),
+                whole(unallocated(figure)),
+                blank(),
+                blank(),
+                blank(),
+            ],
+            k: Some("unalloc".to_string()),
+            h: None,
+            d: None,
+            m: None,
+        };
+        if container.owed != Cents::ZERO {
+            rows.push(lead(crate::transfer::BACK_TO_CHECKING, container.owed));
+        }
+        rows.push(lead("Unallocated", container.excess));
         for goal in &container.rows {
             let r = &goal.row;
             let k = [(r.favorite, "fav"), (r.expired, "expired")]
@@ -155,24 +174,6 @@ pub(super) fn view(
                 m: r.percent.map(|p| p.0.clamp(0, 100) as u8),
             });
         }
-        let blank = || Cell::Text(String::new());
-        let footer = |label: &str, figure: Cents| ViewRow {
-            c: vec![
-                Cell::Text(label.to_string()),
-                whole(unallocated(figure)),
-                blank(),
-                blank(),
-                blank(),
-            ],
-            k: Some("unalloc".to_string()),
-            h: None,
-            d: None,
-            m: None,
-        };
-        if container.owed != Cents::ZERO {
-            rows.push(footer(crate::transfer::BACK_TO_CHECKING, container.owed));
-        }
-        rows.push(footer("Unallocated", container.excess));
         blocks.push(Block::Table {
             class: "sv",
             head: HEADER.map(str::to_string).to_vec(),
@@ -214,12 +215,12 @@ mod tests {
         let plain = row("Everyday", 500, 1_000);
         let (tab, _) = built(&snapshot(vec![fav, late, both, plain], 0));
         let rows = &tab["blocks"][1]["rows"];
-        assert_eq!(rows[0]["k"], "fav");
-        assert_eq!(rows[1]["k"], "expired");
-        assert_eq!(rows[2]["k"], "fav expired");
-        assert!(rows[3].get("k").is_none());
-        assert_eq!(rows[0]["h"], 0);
-        assert_eq!(rows[3]["h"], 3);
+        assert_eq!(rows[1]["k"], "fav");
+        assert_eq!(rows[2]["k"], "expired");
+        assert_eq!(rows[3]["k"], "fav expired");
+        assert!(rows[4].get("k").is_none());
+        assert_eq!(rows[1]["h"], 0);
+        assert_eq!(rows[4]["h"], 3);
     }
 
     #[test]
@@ -229,8 +230,8 @@ mod tests {
         late.expired = true;
         let (tab, _) = built(&snapshot(vec![plain, late], 0));
         let rows = &tab["blocks"][1]["rows"];
-        assert_eq!(rows[0]["c"][4], "2027-01-01");
-        assert_eq!(rows[1]["c"][4], json!(["2027-01-01", "neg"]));
+        assert_eq!(rows[1]["c"][4], "2027-01-01");
+        assert_eq!(rows[2]["c"][4], json!(["2027-01-01", "neg"]));
     }
 
     #[test]
@@ -290,7 +291,7 @@ mod tests {
         let mut r = row("Rainy Day", 400, 1_000);
         r.percent = Some(Percent(40));
         let (tab, _) = built(&snapshot(vec![r], 0));
-        let goal = &tab["blocks"][1]["rows"][0];
+        let goal = &tab["blocks"][1]["rows"][1];
         assert_eq!(
             goal["c"][3],
             json!(["40%", palette::hex(palette::percent(Percent(40)))])
@@ -303,7 +304,7 @@ mod tests {
         let mut r = row("Rainy Day", 400, 1_000);
         r.percent = None;
         let (tab, _) = built(&snapshot(vec![r], 0));
-        let goal = &tab["blocks"][1]["rows"][0];
+        let goal = &tab["blocks"][1]["rows"][1];
         assert_eq!(goal["c"][3], "--");
         assert!(goal.get("m").is_none());
     }
@@ -313,11 +314,11 @@ mod tests {
         let mut r = row("Rainy Day", 2_000, 1_000);
         r.percent = Some(Percent(200));
         let (tab, _) = built(&snapshot(vec![r], 0));
-        assert_eq!(tab["blocks"][1]["rows"][0]["m"], 100);
+        assert_eq!(tab["blocks"][1]["rows"][1]["m"], 100);
     }
 
     #[test]
-    fn unallocated_closes_each_container() {
+    fn unallocated_leads_each_container() {
         let (tab, _) = built(&snapshot(vec![row("Rainy Day", 500, 1_000)], 0));
         assert_eq!(tab["blocks"][0]["t"], "Heading");
         assert!(tab["blocks"][0]["text"].is_number());
@@ -327,9 +328,9 @@ mod tests {
             t["head"],
             json!(["Goal", "Current", "Goal", "%", "Goal Date"])
         );
-        let last = t["rows"].as_array().unwrap().last().unwrap().clone();
-        assert_eq!(last["k"], "unalloc");
-        assert_eq!(last["c"], json!(["Unallocated", "0", "", "", ""]));
+        let first = &t["rows"][0];
+        assert_eq!(first["k"], "unalloc");
+        assert_eq!(first["c"], json!(["Unallocated", "0", "", "", ""]));
     }
 
     #[test]
@@ -339,8 +340,8 @@ mod tests {
         let (tab, _) = built(&s);
         let rows = tab["blocks"][1]["rows"].as_array().unwrap();
         assert_eq!(rows.len(), 3);
-        assert_eq!(rows[1]["c"], json!(["Back to checking", "150", "", "", ""]));
-        assert_eq!(rows[2]["c"][0], "Unallocated");
+        assert_eq!(rows[0]["c"], json!(["Back to checking", "150", "", "", ""]));
+        assert_eq!(rows[1]["c"][0], "Unallocated");
     }
 
     #[test]
