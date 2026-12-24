@@ -1,6 +1,7 @@
 //! The confirmation modal behind `t`: the transfers a payday would write,
 //! and the date they would carry.
 
+use crate::money::Cents;
 use crate::transfer;
 use crate::tui::Label;
 use crate::tui::form::{Caret, DateField, Step};
@@ -82,9 +83,16 @@ impl TransferConfirm {
 /// demo installs.
 pub fn render_transfers(frame: &mut Frame, confirm: &TransferConfirm) {
     let rows = confirm.rows();
+    // A repayment to checking is exact, so a transfer carrying one can carry
+    // cents, and the amount read here is the one moved at the bank.
+    let exact = |cents: Cents| match cents == cents.trunc_to_dollar() {
+        true => crate::demo::whole_figure(cents),
+        false => crate::demo::figure(cents),
+    };
+    let line = |label: &str, figure: String| TextLine::from(format!("{label:<40}{figure:>20}"));
     let mut lines: Vec<TextLine> = rows
         .iter()
-        .map(|row| {
+        .flat_map(|row| {
             let (label, cents) = match row {
                 // The account's own name, which `transfer::plan` carries
                 // unmasked; the ledger rows themselves are written under
@@ -99,10 +107,14 @@ pub fn render_transfers(frame: &mut Frame, confirm: &TransferConfirm) {
                 // The app's own vocabulary, never masked.
                 transfer::Row::Withdrawal { line, cents } => (line.label().to_string(), *cents),
             };
-            TextLine::from(format!(
-                "{label:<40}{:>20}",
-                crate::demo::whole_figure(cents)
-            ))
+            let repaid = row.repaid();
+            if repaid == Cents::ZERO {
+                return vec![line(&label, crate::demo::whole_figure(cents))];
+            }
+            vec![
+                line(&label, exact(cents)),
+                line(&format!("  {}", transfer::BACK_TO_CHECKING), exact(-repaid)),
+            ]
         })
         .collect();
     // One field, so focus never leaves it: the resolution `display` would
@@ -121,7 +133,6 @@ pub fn render_transfers(frame: &mut Frame, confirm: &TransferConfirm) {
 mod tests {
     use super::*;
 
-    use crate::money::Cents;
     use crate::plan_line::Line;
 
     use crate::test_support::day;
@@ -185,6 +196,7 @@ mod tests {
             color: None,
             cents: Cents(123_456),
             lines: Vec::new(),
+            repaid: Vec::new(),
         }];
         let text = drawn_confirm(&TransferConfirm::new(
             rows,
@@ -237,6 +249,7 @@ mod tests {
                 color: None,
                 cents: Cents(123_456),
                 lines: Vec::new(),
+                repaid: Vec::new(),
             },
             transfer::Row::Withdrawal {
                 line: Line::Retirement,
@@ -253,6 +266,46 @@ mod tests {
         assert!(text.contains("1,979"), "{text}");
         assert!(!text.contains("1,234.56"), "{text}");
         assert!(!text.contains("1,979.00"), "{text}");
+    }
+
+    fn netted(cents: i64, repaid: i64) -> TransferConfirm {
+        let rows = vec![transfer::Row::Transfer {
+            to: crate::db::AccountId(1),
+            name: "Rainy Day".to_string(),
+            color: None,
+            cents: Cents(cents),
+            lines: vec![(Line::Goals, Cents(cents + repaid))],
+            repaid: vec![(crate::db::GoalId(1), Cents(repaid))],
+        }];
+        TransferConfirm::new(rows, day(2026, 8, 24), day(2026, 8, 24))
+    }
+
+    /// A repayment is the one thing that puts cents on a transfer, and the
+    /// amount read here is the amount typed at the bank.
+    #[test]
+    fn the_confirmation_shows_the_reduction_and_the_exact_amount_to_move() {
+        let text = drawn_confirm(&netted(485_025, 14_975));
+        assert!(text.contains("4,850.25"), "{text}");
+        assert!(text.contains("Back to checking"), "{text}");
+        assert!(text.contains("-149.75"), "{text}");
+    }
+
+    #[test]
+    fn the_confirmation_drops_the_cents_of_a_whole_dollar_transfer() {
+        let text = drawn_confirm(&netted(485_000, 15_000));
+        assert!(text.contains("4,850"), "{text}");
+        assert!(text.contains("-150"), "{text}");
+        assert!(!text.contains(".00"), "{text}");
+    }
+
+    #[cfg(feature = "demo")]
+    #[test]
+    fn a_demo_scrambles_the_reduction_and_keeps_its_label() {
+        crate::demo::install_with_salt(7);
+        let text = drawn_confirm(&netted(485_025, 14_975));
+        assert!(text.contains("Back to checking"), "{text}");
+        assert!(!text.contains("149.75"), "{text}");
+        assert!(!text.contains("4,850.25"), "{text}");
     }
 
     /// The date opens two business days out and is editable: an unparseable

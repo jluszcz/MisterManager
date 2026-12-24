@@ -80,6 +80,7 @@ pub(super) fn transfers(plan: &Plan) -> Vec<transfer::Row> {
                 (Line::Goals, l.goals),
                 (Line::Gate(Gate::Roth), l.gates[Gate::Roth.index()]),
             ],
+            repaid: Vec::new(),
         },
         transfer::Row::Transfer {
             to: crate::db::AccountId(2),
@@ -94,6 +95,7 @@ pub(super) fn transfers(plan: &Plan) -> Vec<transfer::Row> {
                     l.gates[Gate::EmergencyFund.index()],
                 ),
             ],
+            repaid: Vec::new(),
         },
         transfer::Row::Transfer {
             to: crate::db::AccountId(3),
@@ -104,6 +106,7 @@ pub(super) fn transfers(plan: &Plan) -> Vec<transfer::Row> {
                 (Line::Retirement, l.retirement),
                 (Line::Investment, l.investment),
             ],
+            repaid: Vec::new(),
         },
     ]
 }

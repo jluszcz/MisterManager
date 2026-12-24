@@ -462,7 +462,8 @@ or a result would expire on the frame it appeared in.
   key that silently declines is a key nobody trusts.
 - **A favorite is drawn as a band and moved nowhere**: filters and order never read the flag. The
   toggle re-reads the table rather than patching the row in hand.
-- **The `Unallocated` footer is a whole-dollar figure and nothing else**, through
+- **The `Unallocated` footer is a whole-dollar figure**, followed only by what the container owes
+  checking when it owes anything. The remainder goes through
   `savings::unallocated`, shared with the report. Truncated before colouring, so drift below zero is
   a plain `0`.
 - **The goal form's `bool`s are selectors**, so they cannot sit at a half-typed `no`. `Interest` is

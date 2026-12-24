@@ -73,8 +73,11 @@ date, `a` allocates against the selected goal, `e` edits it in its panel (below)
 goal in the same container — typing on its `To` field narrows the goals offered, and an
 optional note is recorded on both goals' histories; turning on `Lower target` says the money was
 spent towards the goal, so its target falls with its balance (a taxed goal's by the pre-tax part),
-and `U` restores both — and `c` ends it — returning its value to unallocated, or moving it to
-another goal in that container.
+and `U` restores both — and `c` ends it — returning its value to unallocated, moving it to
+another goal in that container, or sending it back to checking.
+
+A goal sent back to checking writes no transfer out. Its container owes the amount, shown beside the
+unallocated remainder, until the next payday moves that much less into the container.
 
 Goals with no date lead the list, in an order you set with `Shift`+`↑`/`↓`; goals with one follow,
 soonest first, since a deadline decides a goal's place for it. `f` marks a goal for the eye, and
@@ -141,6 +144,11 @@ it. If the goals cannot be read — a taxed one with no rate set — only the fl
 row says `goals unread`. The total is the owner's own reckoning and nothing reads it back: it moves
 no money, and no figure above it moves when a mark does. An import that replaces the bills clears
 the marks along with them.
+
+A transfer into a container that owes checking falls by what is owed, on a `Back to checking` row
+under its lines, and `t` clears the debt. The lines and the worksheet keep their full amounts, since
+the container already holds the difference; a debt larger than the transfer leaves the rest for the
+next payday.
 
 **The transfers never total more than the excess.** On a payday too small for the fixed bills,
 housing is paid first and the line that gave way carries the gap beside it. The excess is the

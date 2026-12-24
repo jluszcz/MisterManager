@@ -137,6 +137,9 @@ pub struct Transfer {
     /// matching a label back to the enum that produced it would be a name
     /// lookup where an identity is already in hand.
     pub lines: Vec<(Line, Cents)>,
+    /// How much of the lines stays in checking, for goals closed back to it.
+    /// `cents` is already less by this.
+    pub repaid: Cents,
 }
 
 /// [`transfer::Row`] as a sink reads it: the account resolved, and a
@@ -154,17 +157,20 @@ pub fn transfers(rows: &[transfer::Row]) -> Vec<Transfer> {
                 color,
                 cents,
                 lines,
+                repaid: _,
             } => Transfer {
                 to: Some(Account::held(*to, name.clone(), *color)),
                 label: name.clone(),
                 cents: *cents,
                 lines: lines.clone(),
+                repaid: row.repaid(),
             },
             transfer::Row::Withdrawal { line, cents } => Transfer {
                 to: None,
                 label: "Withdrawal".to_string(),
                 cents: *cents,
                 lines: vec![(*line, *cents)],
+                repaid: Cents::ZERO,
             },
         })
         .collect()
@@ -457,6 +463,9 @@ pub fn rows(input: &Input) -> Vec<Row> {
                         },
                         ..Row::figure(&line.drawn(input.gate_names), *cents, 2)
                     });
+                }
+                if t.repaid != Cents::ZERO {
+                    rows.push(Row::figure(transfer::BACK_TO_CHECKING, -t.repaid, 2));
                 }
             }
         }
@@ -957,12 +966,14 @@ mod tests {
                 label: "Rainy Day".to_string(),
                 cents: Cents::from_dollars(400),
                 lines: vec![(Line::Goals, Cents::from_dollars(400))],
+                repaid: Cents::ZERO,
             },
             Transfer {
                 to: None,
                 label: "Withdrawal".to_string(),
                 cents: Cents::from_dollars(100),
                 lines: vec![(Line::Retirement, Cents::from_dollars(100))],
+                repaid: Cents::ZERO,
             },
         ];
         let rows = built(&transfers, |_| {});
@@ -981,6 +992,41 @@ mod tests {
         );
     }
 
+    fn into_rainy_day(cents: i64, repaid: i64) -> Vec<Transfer> {
+        vec![Transfer {
+            to: Some(Account::held(AccountId(1), "Rainy Day", None)),
+            label: "Rainy Day".to_string(),
+            cents: Cents::from_dollars(cents),
+            lines: vec![(Line::Goals, Cents::from_dollars(cents + repaid))],
+            repaid: Cents::from_dollars(repaid),
+        }]
+    }
+
+    /// The lines keep their full figures, so without this row the block would
+    /// not foot to its own head.
+    #[test]
+    fn a_netted_transfer_draws_its_reduction_under_its_lines() {
+        let rows = built(&into_rainy_day(4_850, 150), |_| {});
+        assert_eq!(
+            labels(&rows)[..4],
+            [
+                "Transfers",
+                "Rainy Day",
+                Line::Goals.label(),
+                "Back to checking"
+            ]
+        );
+        assert_eq!(rows[3].value, Value::Money(Cents::from_dollars(-150)));
+        assert_eq!(rows[3].depth, 2);
+        assert_eq!(rows[3].target, None);
+    }
+
+    #[test]
+    fn a_transfer_with_nothing_repaid_draws_no_reduction() {
+        let rows = built(&into_rainy_day(5_000, 0), |_| {});
+        assert!(!labels(&rows).contains(&"Back to checking".to_string()));
+    }
+
     /// A line that leaves as a withdrawal draws no gap beside itself: it is
     /// one line under a head repeating its own figure, and what the excess
     /// cut from it is in the `Shortfall` footer either way.
@@ -996,12 +1042,14 @@ mod tests {
                 label: "Rainy Day".to_string(),
                 cents: Cents::from_dollars(400),
                 lines: vec![(Line::Bills, Cents::from_dollars(400))],
+                repaid: Cents::ZERO,
             },
             Transfer {
                 to: None,
                 label: "Withdrawal".to_string(),
                 cents: Cents::from_dollars(100),
                 lines: vec![(Line::Retirement, Cents::from_dollars(100))],
+                repaid: Cents::ZERO,
             },
         ];
         let rows = rows(&Input {

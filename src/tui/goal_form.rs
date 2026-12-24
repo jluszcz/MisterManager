@@ -577,18 +577,18 @@ impl FormFields for GoalForm {
 /// needle matches it. The needle is matched against the stored name, never
 /// the masked one a demo draws.
 ///
-/// A `fallback` is the entry a form opens on that is not a goal -- the
-/// close-out's abandon ending. Once something is typed it ranks behind every
-/// goal the needle matches and is chosen only when none does: its label
-/// shares letters with a great many goal names, and a needle typed towards
-/// one of them must not leave an ending nobody can undo standing under
-/// `Enter`.
+/// The `endings` are the entries that are not goals -- the close-out's
+/// abandon and back-to-checking. Once something is typed they rank behind
+/// every goal the needle matches and are chosen only when none does: their
+/// labels share letters with a great many goal names, and a needle typed
+/// towards one of them must not leave an ending nobody can undo standing
+/// under `Enter`.
 #[derive(Debug)]
 struct DestinationPick<T> {
     entries: Vec<(T, String)>,
     at: usize,
     needle: Field,
-    fallback: Option<usize>,
+    endings: Vec<usize>,
 }
 
 impl<T> DestinationPick<T> {
@@ -597,14 +597,15 @@ impl<T> DestinationPick<T> {
             entries,
             at: 0,
             needle: Field::default(),
-            fallback: None,
+            endings: Vec::new(),
         }
     }
 
-    /// Opens on `entries[0]`, which is the fallback.
-    fn with_fallback(entries: Vec<(T, String)>) -> DestinationPick<T> {
+    /// Opens on `entries[0]`, with the entries at `endings` ranked behind
+    /// the rest once something is typed.
+    fn with_endings(entries: Vec<(T, String)>, endings: Vec<usize>) -> DestinationPick<T> {
         DestinationPick {
-            fallback: Some(0),
+            endings,
             ..DestinationPick::new(entries)
         }
     }
@@ -614,19 +615,15 @@ impl<T> DestinationPick<T> {
     }
 
     /// The indices of the entries the needle leaves standing, in list order
-    /// -- every one of them while nothing is typed -- with the fallback moved
+    /// -- every one of them while nothing is typed -- with the endings moved
     /// behind the goals once something is.
     fn matches(&self) -> Vec<usize> {
         let matcher = Matcher::new(self.needle.value());
         let mut matches: Vec<usize> = (0..self.entries.len())
             .filter(|&i| matcher.matches(&self.entries[i].1, &[]))
             .collect();
-        if !self.needle.value().is_empty()
-            && let Some(fallback) = self.fallback
-            && let Some(at) = matches.iter().position(|&i| i == fallback)
-        {
-            matches.remove(at);
-            matches.push(fallback);
+        if !self.needle.value().is_empty() {
+            matches.sort_by_key(|i| self.endings.contains(i));
         }
         matches
     }
@@ -665,13 +662,16 @@ impl<T> DestinationPick<T> {
 
     /// The choice stays put while the needle still matches it, so typing more
     /// of the name already on screen never moves it; otherwise it lands on
-    /// the first match. The fallback alone does not hold the choice against a
+    /// the first match. An ending alone does not hold the choice against a
     /// goal the needle also matches. A needle matching nothing leaves it where
     /// it was, and the next `Backspace` that finds it again draws it again.
     fn refilter(&mut self) {
         let matches = self.matches();
+        // The endings sort last, so one leading the matches means no goal is
+        // among them.
+        let only_endings = matches.first().is_some_and(|i| self.endings.contains(i));
         let holds =
-            matches.contains(&self.at) && (Some(self.at) != self.fallback || matches.len() == 1);
+            matches.contains(&self.at) && (only_endings || !self.endings.contains(&self.at));
         if !holds && let Some(&first) = matches.first() {
             self.at = first;
         }
@@ -700,12 +700,22 @@ impl CloseField {
     }
 }
 
-/// A committed ending, ready for `goal::move_value`.
+/// Where a goal's value goes when it ends.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Ending {
+    /// The abandon ending: the value returns to unallocated.
+    Unallocated,
+    /// Into another goal of the same container.
+    Goal(GoalId),
+    /// Owed to checking, and taken off the next payday's transfer.
+    BackToChecking,
+}
+
+/// A committed ending, ready for the `db::goal` write it names.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CloseOut {
     pub date: NaiveDate,
-    /// `None` is the abandon ending: the value returns to unallocated.
-    pub to: Option<GoalId>,
+    pub to: Ending,
 }
 
 /// Ending a goal. Backs `c`.
@@ -723,24 +733,36 @@ pub struct CloseForm {
     goal_name: String,
     balance: Cents,
     date: DateField,
-    /// `None` is unallocated, and is always first: abandoning is the ending
-    /// that needs no second goal, so it is the safe default.
-    destination: DestinationPick<Option<GoalId>>,
+    /// Unallocated is always first: abandoning is the ending that needs no
+    /// second goal, so it is the safe default. Back to checking is last, so
+    /// `→` reaches a goal before it reaches an ending.
+    destination: DestinationPick<Ending>,
 }
 
 impl CloseForm {
     /// `siblings` are the *open goals of the same container*, minus this one.
     /// Crossing containers would break both reconciliations at once, since no
-    /// cash moved between the accounts.
+    /// cash moved between the accounts. `back_to_checking` is whether that
+    /// ending is offered, which is the caller's to know.
     pub fn new(
         goal_id: GoalId,
         goal_name: &str,
         balance: Cents,
         siblings: Vec<(GoalId, String)>,
+        back_to_checking: bool,
         today: NaiveDate,
     ) -> CloseForm {
-        let mut destinations = vec![(None, "— unallocated —".to_string())];
-        destinations.extend(siblings.into_iter().map(|(id, name)| (Some(id), name)));
+        let mut destinations = vec![(Ending::Unallocated, "— unallocated —".to_string())];
+        let mut endings = vec![0];
+        destinations.extend(
+            siblings
+                .into_iter()
+                .map(|(id, name)| (Ending::Goal(id), name)),
+        );
+        if back_to_checking {
+            endings.push(destinations.len());
+            destinations.push((Ending::BackToChecking, "— back to checking —".to_string()));
+        }
         CloseForm {
             goal_id,
             // The destination is the decision this form exists to make; the
@@ -749,7 +771,7 @@ impl CloseForm {
             goal_name: goal_name.to_string(),
             balance,
             date: DateField::today(today),
-            destination: DestinationPick::with_fallback(destinations),
+            destination: DestinationPick::with_endings(destinations, endings),
         }
     }
 
@@ -764,15 +786,14 @@ impl CloseForm {
     pub fn display(&self, field: CloseField) -> Label {
         Label::plain(match field {
             CloseField::Date => self.date.display(self.focus == CloseField::Date),
-            // The first destination is always `None` -- "— unallocated —",
-            // the app's own words, never masked -- and every other one names
-            // a sibling goal.
+            // The two endings are the app's own words, never masked; every
+            // other destination names a sibling goal.
             CloseField::Destination => self
                 .destination
                 .selected()
                 .map(|(id, label)| match id {
-                    Some(_) => crate::demo::text(label).into_owned(),
-                    None => label.clone(),
+                    Ending::Goal(_) => crate::demo::text(label).into_owned(),
+                    Ending::Unallocated | Ending::BackToChecking => label.clone(),
                 })
                 .unwrap_or_default(),
         })
@@ -2150,6 +2171,7 @@ mod tests {
             "Couch",
             Cents(60_000),
             siblings(),
+            false,
             day(2026, 8, 16),
         );
         assert_eq!(form.focus, CloseField::Destination);
@@ -2162,18 +2184,23 @@ mod tests {
             "Couch",
             Cents(60_000),
             siblings(),
+            false,
             day(2026, 8, 16),
         );
         assert_eq!(
             form.display(CloseField::Destination).plain_text(),
             "— unallocated —"
         );
-        assert_eq!(form.commit().unwrap().to, None, "the default is abandon");
+        assert_eq!(
+            form.commit().unwrap().to,
+            Ending::Unallocated,
+            "the default is abandon"
+        );
 
         walk_until!(form.focus == CloseField::Destination, form.next_field());
         form.choice(Step::NEXT);
         assert_eq!(form.display(CloseField::Destination).plain_text(), "Rug");
-        assert_eq!(form.commit().unwrap().to, Some(GoalId(8)));
+        assert_eq!(form.commit().unwrap().to, Ending::Goal(GoalId(8)));
 
         form.choice(Step::NEXT);
         assert_eq!(form.display(CloseField::Destination).plain_text(), "Lamp");
@@ -2191,6 +2218,7 @@ mod tests {
             "Couch",
             Cents(60_000),
             siblings(),
+            false,
             day(2026, 8, 16),
         )
     }
@@ -2214,7 +2242,7 @@ mod tests {
         typed_close(&mut form, CloseField::Destination, "lamp");
         assert_eq!(drawn_close_destination(&form), "Lamp");
         assert_eq!(form.destination_note(), "/lamp · 1 of 1");
-        assert_eq!(form.commit().unwrap().to, Some(GoalId(9)));
+        assert_eq!(form.commit().unwrap().to, Ending::Goal(GoalId(9)));
     }
 
     /// A goal whose name shares letters with "unallocated" is what the owner
@@ -2231,12 +2259,13 @@ mod tests {
                 (GoalId(8), "Rug".to_string()),
                 (GoalId(9), "Allowance".to_string()),
             ],
+            false,
             day(2026, 8, 16),
         );
         typed_close(&mut form, CloseField::Destination, "allo");
         assert_eq!(drawn_close_destination(&form), "Allowance");
         assert_eq!(form.destination_note(), "/allo · 1 of 2");
-        assert_eq!(form.commit().unwrap().to, Some(GoalId(9)));
+        assert_eq!(form.commit().unwrap().to, Ending::Goal(GoalId(9)));
 
         form.choice(Step::NEXT);
         assert_eq!(
@@ -2254,7 +2283,7 @@ mod tests {
         assert_eq!(drawn_close_destination(&form), "Rug");
         typed_close(&mut form, CloseField::Destination, "unal");
         assert_eq!(drawn_close_destination(&form), "— unallocated —");
-        assert_eq!(form.commit().unwrap().to, None);
+        assert_eq!(form.commit().unwrap().to, Ending::Unallocated);
     }
 
     /// An ending is no batch, so `U` cannot take back a close-out made into a
@@ -2272,7 +2301,7 @@ mod tests {
         for _ in 0..3 {
             form.edit(backspace_key());
         }
-        assert_eq!(form.commit().unwrap().to, None);
+        assert_eq!(form.commit().unwrap().to, Ending::Unallocated);
     }
 
     #[test]
@@ -2301,6 +2330,7 @@ mod tests {
             "Couch",
             Cents(60_000),
             siblings(),
+            false,
             day(2026, 8, 16),
         );
         assert!(form.title().contains("Couch"), "{}", form.title());
@@ -2343,6 +2373,7 @@ mod tests {
             "Couch",
             Cents(60_000),
             siblings(),
+            false,
             day(2026, 8, 16),
         );
         assert!(!form.title().contains("600.00"), "{}", form.title());
@@ -2372,6 +2403,7 @@ mod tests {
             "Couch",
             Cents(60_000),
             siblings(),
+            false,
             day(2026, 8, 16),
         );
         assert_eq!(
@@ -2385,7 +2417,7 @@ mod tests {
         assert_ne!(drawn, "Rug");
         assert_eq!(drawn, crate::demo::text("Rug"));
         // The buffer is untouched: the id, not the name, is what commits.
-        assert_eq!(form.commit().unwrap().to, Some(GoalId(8)));
+        assert_eq!(form.commit().unwrap().to, Ending::Goal(GoalId(8)));
     }
 
     /// A demo draws a sibling as a pseudoword, but the needle is matched
@@ -2399,7 +2431,75 @@ mod tests {
         let mut form = close_out();
         typed_close(&mut form, CloseField::Destination, "rug");
         assert_eq!(drawn_close_destination(&form), crate::demo::text("Rug"));
-        assert_eq!(form.commit().unwrap().to, Some(GoalId(8)));
+        assert_eq!(form.commit().unwrap().to, Ending::Goal(GoalId(8)));
+    }
+
+    fn close_out_offering_checking(siblings: Vec<(GoalId, String)>) -> CloseForm {
+        CloseForm::new(
+            GoalId(7),
+            "Couch",
+            Cents(60_000),
+            siblings,
+            true,
+            day(2026, 8, 16),
+        )
+    }
+
+    /// Last rather than beside the default, so `→` still reaches the first
+    /// goal: neither ending can be undone, and the keys that move a balance
+    /// must not come to end it.
+    #[test]
+    fn back_to_checking_is_the_last_ending_and_one_left_of_the_default() {
+        let mut form = close_out_offering_checking(vec![(GoalId(8), "Rug".to_string())]);
+        assert_eq!(form.commit().unwrap().to, Ending::Unallocated);
+        form.choice(Step::NEXT);
+        assert_eq!(form.commit().unwrap().to, Ending::Goal(GoalId(8)));
+        form.choice(Step::NEXT);
+        assert_eq!(form.commit().unwrap().to, Ending::BackToChecking);
+
+        let mut form = close_out_offering_checking(siblings());
+        form.choice(Step::PREVIOUS);
+        assert_eq!(drawn_close_destination(&form), "— back to checking —");
+        assert_eq!(form.commit().unwrap().to, Ending::BackToChecking);
+    }
+
+    #[test]
+    fn back_to_checking_is_absent_when_it_is_not_offered() {
+        let mut form = close_out();
+        form.choice(Step::PREVIOUS);
+        assert_eq!(drawn_close_destination(&form), "Lamp");
+        typed_close(&mut form, CloseField::Destination, "back to");
+        assert!(form.commit().is_err());
+    }
+
+    #[test]
+    fn typing_towards_a_goal_never_lands_on_back_to_checking() {
+        // From each ending, since a choice the needle still matches is
+        // otherwise held.
+        for step in [None, Some(Step::PREVIOUS)] {
+            let mut form = close_out_offering_checking(vec![(GoalId(8), "Checkup".to_string())]);
+            if let Some(step) = step {
+                form.choice(step);
+            }
+            typed_close(&mut form, CloseField::Destination, "check");
+            assert_eq!(form.commit().unwrap().to, Ending::Goal(GoalId(8)));
+        }
+    }
+
+    #[test]
+    fn typing_back_to_checking_finds_it_when_no_goal_matches() {
+        let mut form = close_out_offering_checking(siblings());
+        typed_close(&mut form, CloseField::Destination, "check");
+        assert_eq!(form.commit().unwrap().to, Ending::BackToChecking);
+    }
+
+    #[cfg(feature = "demo")]
+    #[test]
+    fn a_demo_leaves_back_to_checking_readable() {
+        crate::demo::install_with_salt(7);
+        let mut form = close_out_offering_checking(siblings());
+        form.choice(Step::PREVIOUS);
+        assert_eq!(drawn_close_destination(&form), "— back to checking —");
     }
 
     fn transfer() -> GoalTransferForm {
@@ -2776,6 +2876,7 @@ mod tests {
             "Couch",
             Cents(60_000),
             siblings(),
+            false,
             day(2026, 8, 16),
         );
         walk_until!(form.focus == CloseField::Date, form.next_field());
@@ -2796,6 +2897,7 @@ mod tests {
             "Couch",
             Cents(60_000),
             Vec::new(),
+            false,
             day(2026, 8, 16),
         );
         walk_until!(form.focus == CloseField::Destination, form.next_field());
@@ -2804,6 +2906,6 @@ mod tests {
             form.display(CloseField::Destination).plain_text(),
             "— unallocated —"
         );
-        assert_eq!(form.commit().unwrap().to, None);
+        assert_eq!(form.commit().unwrap().to, Ending::Unallocated);
     }
 }

@@ -323,7 +323,7 @@ const SAVINGS: [Entry; 17] = [
     Entry {
         key: "c",
         label: Label::Shared("goal"),
-        detail: "End the selected goal: return its value to unallocated, or move it to another goal in the same container. Type on To to narrow the goals by name, unallocated among them. Crossing containers is refused.",
+        detail: "End the selected goal: return its value to unallocated, move it to another goal in the same container, or send it back to checking, which moves nothing now and takes it off the next payday's transfer into the container. Type on To to narrow the choices by name. Crossing containers is refused.",
     },
     Entry {
         key: "f",
@@ -361,7 +361,7 @@ const PLANNING: [Entry; 10] = [
     Entry {
         key: "t",
         label: Label::Own("transfers"),
-        detail: "Confirm the computed plan: writes its payday transfers, then opens the allocation worksheets prefilled.",
+        detail: "Confirm the computed plan: writes its payday transfers, each less what its container owes checking, then opens the allocation worksheets prefilled with the whole amount.",
     },
     Entry {
         key: "p",

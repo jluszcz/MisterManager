@@ -1,6 +1,6 @@
 use super::date::{self, iso};
 use super::{AccountId, AllocationId, BatchId, Db, GoalId, RecurringGoalId};
-use crate::db::txn;
+use crate::db::{account, txn};
 use crate::money::Cents;
 use anyhow::{Context, Result, ensure};
 use chrono::NaiveDate;
@@ -406,7 +406,9 @@ pub fn delete_batch(db: &Db, batch_id: BatchId) -> Result<()> {
 ///
 /// The ending took the goal's whole balance, this batch's share included, so
 /// deleting the share would leave the difference on a goal no listing shows
-/// and count the same money twice wherever the ending sent it.
+/// and count the same money twice wherever the ending sent it. A goal closed
+/// back to checking still holds its balance, and there deleting the share
+/// would change what checking is owed.
 ///
 /// Public so the undo can be refused before it is offered; [`delete_batch`]
 /// asks again under its own write.
@@ -861,6 +863,66 @@ pub fn move_value(db: &Db, from: GoalId, to: Option<GoalId>, date: NaiveDate) ->
         }
         close(db, from)
     })
+}
+
+/// What a payday's repayment to checking is noted as, and what
+/// [`repaid_on`] finds one by.
+pub const REPAID_NOTE: &str = "back to checking";
+
+/// End a goal by owing its whole balance to checking.
+///
+/// The third ending beside [`move_value`]'s two, and the one that writes no
+/// allocation: the balance stays on the closed goal, where no listing offers
+/// it and [`container_excess`] still counts it, so the money cannot be
+/// allocated a second time while it waits. `transfer::execute` is what takes
+/// it off, by moving that much less into the container.
+///
+/// A balance at or below zero is refused, since it is checking that would
+/// owe the goal; so is a goal checking already holds.
+pub fn close_back_to_checking(db: &Db, id: GoalId, date: NaiveDate) -> Result<()> {
+    let source = open_source(db, id)?;
+    ensure!(
+        balance(db, id)? > Cents::ZERO,
+        "{:?} holds nothing to send back to checking",
+        crate::demo::text(&source.name)
+    );
+    ensure!(
+        account::checking(db)?.id != source.container_account_id,
+        "{:?} is already in checking",
+        crate::demo::text(&source.name)
+    );
+    db.conn.execute(
+        "UPDATE goal SET closed = 1, back_to_checking = ?2 WHERE id = ?1",
+        params![id, iso(date)],
+    )?;
+    Ok(())
+}
+
+/// What a container owes checking, one entry per goal closed that way and not
+/// yet repaid, in the order a payday repays them.
+pub fn owed_to_checking(db: &Db, container: AccountId) -> Result<Vec<(GoalId, Cents)>> {
+    let mut stmt = db.conn.prepare(
+        "SELECT g.id, SUM(a.cents)
+           FROM goal g JOIN allocation a ON a.goal_id = g.id
+          WHERE g.container_account_id = ?1 AND g.back_to_checking IS NOT NULL
+          GROUP BY g.id
+         HAVING SUM(a.cents) > 0
+          ORDER BY g.back_to_checking, g.id",
+    )?;
+    let rows = stmt.query_map(params![container], |r| Ok((r.get(0)?, Cents(r.get(1)?))))?;
+    super::collect_rows(rows)
+}
+
+/// How much of what a container owed checking was repaid on `date`.
+pub fn repaid_on(db: &Db, container: AccountId, date: NaiveDate) -> Result<Cents> {
+    Ok(Cents(db.conn.query_row(
+        "SELECT COALESCE(-SUM(a.cents), 0)
+           FROM allocation a JOIN goal g ON g.id = a.goal_id
+          WHERE g.container_account_id = ?1 AND g.back_to_checking IS NOT NULL
+            AND a.date = ?2 AND a.note = ?3",
+        params![container, iso(date), REPAID_NOTE],
+        |r| r.get(0),
+    )?))
 }
 
 /// Move part of a goal's value to another goal in the same container.
@@ -1628,6 +1690,122 @@ mod tests {
         assert!(get(&db, couch).unwrap().unwrap().closed);
         assert!(!get(&db, rug).unwrap().unwrap().closed);
         assert_eq!(container_excess(&db, savings).unwrap(), before);
+    }
+
+    /// A current account and one container, which is what an ending back to
+    /// checking is defined against.
+    fn checking_and_savings() -> (Db, AccountId, AccountId) {
+        let db = db::open_in_memory().unwrap();
+        let checking = account::insert(&db, "CHK", "Everyday", Kind::Cash, 0, None).unwrap();
+        account::set_group(&db, checking, account::Group::Checking).unwrap();
+        let savings = account::insert(&db, "SAV", "Rainy Day", Kind::Cash, 1, None).unwrap();
+        (db, checking, savings)
+    }
+
+    fn held(db: &Db, container: AccountId, name: &str, cents: i64) -> GoalId {
+        let id = insert(db, &new_goal(name, container, 1_000)).unwrap();
+        insert_allocation(db, id, day(2026, 1, 1), Cents(cents), None, None).unwrap();
+        id
+    }
+
+    /// The money is neither the goal's any more nor anyone's to place, so the
+    /// remainder every worksheet divides must not rise by it.
+    #[test]
+    fn closing_back_to_checking_keeps_the_balance_owed_and_the_excess_unmoved() {
+        let (db, _, savings) = checking_and_savings();
+        let couch = held(&db, savings, "Couch", 15_000);
+        let before = container_excess(&db, savings).unwrap();
+
+        close_back_to_checking(&db, couch, day(2026, 8, 16)).unwrap();
+
+        assert!(get(&db, couch).unwrap().unwrap().closed);
+        assert_eq!(balance(&db, couch).unwrap(), Cents(15_000));
+        assert_eq!(
+            owed_to_checking(&db, savings).unwrap(),
+            [(couch, Cents(15_000))]
+        );
+        assert_eq!(container_excess(&db, savings).unwrap(), before);
+    }
+
+    #[test]
+    fn what_a_container_owes_lists_the_oldest_close_first() {
+        let (db, _, savings) = checking_and_savings();
+        let couch = held(&db, savings, "Couch", 15_000);
+        let rug = held(&db, savings, "Rug", 20_000);
+        let lamp = held(&db, savings, "Lamp", 5_000);
+        close_back_to_checking(&db, lamp, day(2026, 8, 10)).unwrap();
+        close_back_to_checking(&db, couch, day(2026, 8, 10)).unwrap();
+        close_back_to_checking(&db, rug, day(2026, 8, 5)).unwrap();
+
+        let owed: Vec<GoalId> = owed_to_checking(&db, savings)
+            .unwrap()
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
+        assert_eq!(owed, [rug, couch, lamp]);
+    }
+
+    #[test]
+    fn a_goal_closed_to_unallocated_is_owed_nothing() {
+        let (db, _, savings) = checking_and_savings();
+        let couch = held(&db, savings, "Couch", 15_000);
+        move_value(&db, couch, None, day(2026, 8, 16)).unwrap();
+        // Money landing on it afterwards is still not a debt: the mark is
+        // what makes one, not being closed with a balance.
+        insert_allocation(&db, couch, day(2026, 8, 17), Cents(100), None, None).unwrap();
+        assert!(owed_to_checking(&db, savings).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_goal_with_nothing_in_it_cannot_go_back_to_checking() {
+        let (db, _, savings) = checking_and_savings();
+        for cents in [0, -500] {
+            let couch = held(&db, savings, "Couch", cents);
+            assert!(close_back_to_checking(&db, couch, day(2026, 8, 16)).is_err());
+            assert!(!get(&db, couch).unwrap().unwrap().closed);
+        }
+    }
+
+    #[test]
+    fn a_goal_held_in_checking_cannot_go_back_to_checking() {
+        let (db, checking, _) = checking_and_savings();
+        let couch = held(&db, checking, "Couch", 15_000);
+        let err = close_back_to_checking(&db, couch, day(2026, 8, 16)).unwrap_err();
+        assert!(err.to_string().contains("already in checking"), "{err}");
+        assert!(!get(&db, couch).unwrap().unwrap().closed);
+    }
+
+    #[test]
+    fn a_goal_already_closed_cannot_go_back_to_checking() {
+        let (db, _, savings) = checking_and_savings();
+        let couch = held(&db, savings, "Couch", 15_000);
+        close(&db, couch).unwrap();
+        let err = close_back_to_checking(&db, couch, day(2026, 8, 16)).unwrap_err();
+        assert!(err.to_string().contains("already closed"), "{err}");
+    }
+
+    #[test]
+    fn repayments_are_summed_by_container_and_date() {
+        let (db, checking, savings) = checking_and_savings();
+        let couch = held(&db, savings, "Couch", 15_000);
+        let rug = held(&db, savings, "Rug", 20_000);
+        for id in [couch, rug] {
+            close_back_to_checking(&db, id, day(2026, 8, 16)).unwrap();
+        }
+        let on = day(2026, 8, 18);
+        insert_allocation(&db, couch, on, Cents(-15_000), Some(REPAID_NOTE), None).unwrap();
+        insert_allocation(&db, rug, on, Cents(-5_000), Some(REPAID_NOTE), None).unwrap();
+
+        assert_eq!(repaid_on(&db, savings, on).unwrap(), Cents(20_000));
+        assert_eq!(
+            repaid_on(&db, savings, day(2026, 8, 19)).unwrap(),
+            Cents::ZERO
+        );
+        assert_eq!(repaid_on(&db, checking, on).unwrap(), Cents::ZERO);
+        assert_eq!(
+            owed_to_checking(&db, savings).unwrap(),
+            [(rug, Cents(15_000))]
+        );
     }
 
     /// Moving Rainy Day value into a Brokerage bucket would break both

@@ -175,12 +175,14 @@ pub(super) fn plan_view() -> PlanView {
                 label: "Rainy Day".into(),
                 cents: dollars(1_000),
                 lines: vec![(crate::plan_line::Line::Goals, dollars(1_000))],
+                repaid: Cents::ZERO,
             },
             Transfer {
                 to: None,
                 label: "Withdrawal".into(),
                 cents: dollars(500),
                 lines: vec![(crate::plan_line::Line::Retirement, dollars(500))],
+                repaid: Cents::ZERO,
             },
         ]),
         plan,
@@ -359,6 +361,7 @@ pub(super) fn snapshot(rows: Vec<crate::savings::Row>, net: i64) -> Snapshot {
                 })
                 .collect(),
             excess: Cents(23),
+            owed: Cents::ZERO,
         }],
         planning: Planning::Resolved(Box::new(plan_view())),
         allocation: funds(targets()),
@@ -478,6 +481,7 @@ pub(super) fn long_names_snapshot() -> Snapshot {
             row: car,
         }],
         excess: Cents::from_dollars(-3),
+        owed: Cents::ZERO,
     });
     snapshot.cash.months[1].rows.insert(
         1,
