@@ -18,7 +18,9 @@ so `has_imported_data` stays false and the second pass needs no flag.
 
 ## Sheet map
 
-The code reaches cells by zero-based index (`at(row, col)`); this is the A1 view of the same map.
+The code reaches cells by zero-based index (`at(row, col)`); this is the A1 view of the same map. The
+two line up because `import::sheet` makes every range start at A1, where calamine's own starts at the
+first used cell. **Read a sheet through it and nothing else.**
 
 ### `Constants` → accounts and settings
 
@@ -183,7 +185,8 @@ other two readers.
 `Float`, so `date_or_blank` refuses it, as it does a date typed as text. **A date cell holding zero is
 a blank date**, being what a formula pointing at an empty cell returns; calamine would read it as
 1899-12-31. That holds for the date readers alone (`as_date`, `date_or_blank`, `is_blank_date`):
-`is_blank` still calls the cell filled, because zero is a figure where a number belongs. A time with no day is refused.
+`is_blank` still calls the cell filled, because zero is a figure where a number belongs. A time with
+no day is refused.
 
 ## Parity is checked by tests, not a command
 
