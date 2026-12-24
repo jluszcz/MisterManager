@@ -238,6 +238,26 @@ fn draw(shares: &mut [Cents], need: Cents) -> Cents {
     taken
 }
 
+/// The fewest dollars the three shares split without a cent left over; every
+/// multiple of it splits evenly too.
+fn even_split(settings: &PlanSettings) -> i64 {
+    let gcd = |mut a: i64, mut b: i64| {
+        while b != 0 {
+            (a, b) = (b, a % b);
+        }
+        a.abs()
+    };
+    let whole = BasisPoints::ONE.0;
+    whole
+        / [
+            settings.future_housing_pct,
+            settings.retirement_pct,
+            settings.investment_pct,
+        ]
+        .into_iter()
+        .fold(whole, |common, share| gcd(common, share.0))
+}
+
 /// [`compute`] with as much of `owed` planned as the payday it produces can
 /// repay, whatever `inputs.back_to_checking` says.
 ///
@@ -249,13 +269,19 @@ fn draw(shares: &mut [Cents], need: Cents) -> Cents {
 /// The whole debt is tried first, since it usually fits, and then bisected.
 /// Nothing added always fits, and every amount kept has been checked, so the
 /// answer never breaks the bound. It is the largest that fits, give or take
-/// the few dollars the lines' flooring moves between them.
+/// what the lines' flooring moves between them.
 ///
-/// Bisecting needs every amount past one that fails to fail too, and the
-/// goals floor breaks that: the three shares jump from nothing to their full
-/// percentage a dollar past it, so a debt they repay can fit above the floor
-/// and not below. Hence the first amount past it is tried on its own, to
-/// settle which side to search.
+/// Bisecting needs every amount past one that fails to fail too, and two
+/// things break that:
+///
+/// - The goals floor. The three shares jump from nothing to their full
+///   percentage a dollar past it, so a debt they repay can fit above the floor
+///   and not below. Hence the first amount past it is tried on its own, to
+///   settle which side to search.
+/// - Flooring, where Goals has no share and every other one repays. The dollar
+///   it loses is then the whole overshoot, and comes and goes from one amount
+///   to the next. Hence a second search that prefers amounts the shares split
+///   evenly. Neither search always beats the other, so the larger answer wins.
 pub fn compute_absorbing(
     settings: &PlanSettings,
     inputs: &PlanInputs,
@@ -272,14 +298,15 @@ pub fn compute_absorbing(
     let fits = |plan: &Plan| plan.back_to_checking <= absorbed(&plan.lines);
 
     let whole = max_zero(owed).0 / 100;
-    let plan = adding(whole)?;
-    if whole == 0 || fits(&plan) {
-        return Ok(plan);
+    let all = adding(whole)?;
+    if whole == 0 || fits(&all) {
+        return Ok(all);
     }
+    let none = adding(0)?;
+
     let splits = |plan: &Plan| plan.remainder > settings.goals_floor;
-    let mut best = adding(0)?;
-    let (mut fitting, mut over) = (0, whole);
-    if splits(&plan) && !splits(&best) {
+    let mut past_floor = None;
+    if splits(&all) && !splits(&none) {
         let (mut below, mut first) = (0, whole);
         while first - below > 1 {
             let middle = below + (first - below) / 2;
@@ -289,25 +316,53 @@ pub fn compute_absorbing(
                 below = middle;
             }
         }
-        let plan = adding(first)?;
-        if fits(&plan) {
-            fitting = first;
-            best = plan;
-        } else {
-            over = first;
-        }
+        past_floor = Some(first);
     }
-    while over - fitting > 1 {
-        let middle = fitting + (over - fitting) / 2;
-        let plan = adding(middle)?;
-        if fits(&plan) {
-            fitting = middle;
-            best = plan;
-        } else {
-            over = middle;
+
+    // The largest that fits, probing amounts a multiple of `step` below
+    // `even` while there are any left to probe.
+    let even_step = even_split(settings);
+    let even = whole - (all.remainder.0 / 100) % even_step;
+    let search = |step: i64| -> Result<Plan> {
+        let mut best = none.clone();
+        let (mut fitting, mut over) = (0, whole);
+        if let Some(first) = past_floor {
+            let start = first + (even - first).rem_euclid(step);
+            let plan = adding(start)?;
+            if start < whole && fits(&plan) {
+                fitting = start;
+                best = plan;
+            } else {
+                over = first;
+            }
         }
+        while over - fitting > 1 {
+            let middle = fitting + (over - fitting) / 2;
+            let below = middle - (middle - even).rem_euclid(step);
+            let probe = [below, below + step]
+                .into_iter()
+                .find(|dollars| (fitting + 1..over).contains(dollars))
+                .unwrap_or(middle);
+            let plan = adding(probe)?;
+            if fits(&plan) {
+                fitting = probe;
+                best = plan;
+            } else {
+                over = probe;
+            }
+        }
+        Ok(best)
+    };
+    let best = search(1)?;
+    if even_step == 1 {
+        return Ok(best);
     }
-    Ok(best)
+    let evenly = search(even_step)?;
+    Ok(if evenly.back_to_checking > best.back_to_checking {
+        evenly
+    } else {
+        best
+    })
 }
 
 pub fn compute(settings: &PlanSettings, inputs: &PlanInputs) -> Result<Plan> {
@@ -1075,14 +1130,29 @@ mod tests {
         assert_eq!(plan.lines.future_housing, d(250));
     }
 
+    /// With nothing in checking to spare, a dollar the shares lose to
+    /// flooring is one that goes to Goals and leaves for good, so of a $601
+    /// debt split 60/40 only multiples of $5 fit.
+    #[test]
+    fn a_debt_every_share_repays_is_planned_where_none_is_floored() {
+        let d = Cents::from_dollars;
+        let settings = PlanSettings {
+            future_housing_pct: BasisPoints(6_000),
+            ..split_only(40)
+        };
+        let owed = d(601);
+        let plan = compute_absorbing(&settings, &holding(0), owed, |l| {
+            owed.min(l.future_housing + l.investment)
+        })
+        .unwrap();
+        assert_eq!(plan.back_to_checking, d(600));
+        assert_eq!(plan.lines.goals, Cents::ZERO);
+    }
+
     /// Checked against trying every amount, with the debt on either side of
     /// the goals floor's jump: Goals loses by crossing it, the shares gain.
     /// Ten dollars because each one added overshoots by as little as Goals'
     /// tenth of it, so a dollar lost to flooring is worth ten.
-    ///
-    /// Goals keeps a share throughout. With none, and every share repaying,
-    /// an amount fits only where no share loses cents to flooring, and
-    /// bisecting can step over all of those.
     #[test]
     fn what_is_added_is_within_ten_dollars_of_the_most_that_fits() {
         let d = Cents::from_dollars;
@@ -1093,7 +1163,9 @@ mod tests {
         ];
         for (which, lands) in repaid_by.into_iter().enumerate() {
             for checking in (0..=900).step_by(75) {
-                for (housing, investment) in [(50, 0), (33, 33), (10, 80), (60, 30)] {
+                for (housing, investment) in
+                    [(50, 0), (33, 33), (10, 80), (60, 30), (60, 40), (33, 67)]
+                {
                     for owed in [90, 350, 601, 1_000].map(d) {
                         let settings = PlanSettings {
                             target: d(200),
