@@ -410,6 +410,9 @@ pub struct Account {
     /// [`Account::tax_free_amount`] or [`tax_free_share`] rather than
     /// directly, which is where a `tax_free` treatment overrides it.
     pub tax_free: Option<TaxFreePart>,
+    /// Out of use: offered by no form, and written to by nothing. It holds
+    /// nothing either, which `crate::archive` is what makes true.
+    pub archived: bool,
 }
 
 /// A tax-free part as the owner stated it: a share of whatever the account
@@ -552,6 +555,7 @@ fn from_row(row: &Row<'_>) -> rusqlite::Result<Account> {
             (None, Some(c)) => Some(TaxFreePart::Amount(Cents(c))),
             (None, None) => None,
         },
+        archived: row.get(11)?,
     })
 }
 
@@ -561,7 +565,7 @@ macro_rules! select_account {
     ($tail:literal) => {
         concat!(
             "SELECT id, code, name, kind, sort, grp, color, tax_treatment, retirement, \
-             tax_free_bp, tax_free_cents FROM account ",
+             tax_free_bp, tax_free_cents, archived FROM account ",
             $tail
         )
     };
@@ -651,7 +655,7 @@ pub fn list(db: &Db) -> Result<Vec<Account>> {
     super::collect_rows(rows)
 }
 
-/// The accounts a ledger row may name.
+/// The accounts a new ledger row may name.
 ///
 /// No cash moves into or out of an investment account in the tracked ledger
 /// -- its balance is the sum of the holdings in it -- so offering one as a
@@ -668,7 +672,7 @@ pub fn list(db: &Db) -> Result<Vec<Account>> {
 /// what may be picked.
 pub fn list_ledger(db: &Db) -> Result<Vec<Account>> {
     let mut stmt = db.conn.prepare(select_account!(
-        "WHERE kind IN (?1, ?2) ORDER BY kind, sort, code"
+        "WHERE kind IN (?1, ?2) AND archived = 0 ORDER BY kind, sort, code"
     ))?;
     let rows = stmt.query_map(
         params![Kind::Cash.as_str(), Kind::Credit.as_str()],
@@ -685,6 +689,15 @@ pub fn list_by_kind(db: &Db, kind: Kind) -> Result<Vec<Account>> {
     super::collect_rows(rows)
 }
 
+/// The accounts of one kind a form may offer: [`list_by_kind`] without the
+/// archived ones. That one stays whole because it is what `sort` is counted
+/// over and what a past row is named off.
+pub fn list_open_by_kind(db: &Db, kind: Kind) -> Result<Vec<Account>> {
+    let mut accounts = list_by_kind(db, kind)?;
+    accounts.retain(|a| !a.archived);
+    Ok(accounts)
+}
+
 /// The ids of one kind's accounts in stored order: the block [`reorder`]
 /// renumbers, and so the list a position handed to it counts.
 pub fn ids_by_kind(db: &Db, kind: Kind) -> Result<Vec<AccountId>> {
@@ -699,6 +712,37 @@ pub fn get(db: &Db, id: AccountId) -> Result<Account> {
         .query_row(select_account!("WHERE id = ?1"), params![id], from_row)
         .optional()?
         .with_context(|| format!("no account with id {id}"))
+}
+
+/// Refuses an archived account, by name.
+///
+/// Every writer that would give an account a row, a goal or a holding asks
+/// this first. An archived account is drawn on no screen that sums balances,
+/// so one that could still be written to would move Net with nothing to show
+/// for it.
+pub fn ensure_open(db: &Db, id: AccountId) -> Result<()> {
+    let account = get(db, id)?;
+    ensure!(
+        !account.archived,
+        "{} is archived -- press 0 and bring it back first",
+        // Prose the status line puts up verbatim, for `set_tax_treatment`'s
+        // reason.
+        crate::demo::text(account.name.as_str())
+    );
+    Ok(())
+}
+
+/// The one writer of `account.archived`.
+///
+/// It asks nothing: whether an account *may* be archived turns on settings,
+/// goals and recurring transactions, and `crate::archive` is what answers.
+pub fn set_archived(db: &Db, id: AccountId, archived: bool) -> Result<()> {
+    let changed = db.conn.execute(
+        "UPDATE account SET archived = ?2 WHERE id = ?1",
+        params![id, archived],
+    )?;
+    ensure!(changed == 1, "no account with id {id}");
+    Ok(())
 }
 
 /// Moves an account into `group`.
@@ -1745,6 +1789,55 @@ mod tests {
         assert_eq!(
             by_code(&db, "CHK", Kind::Credit).unwrap().unwrap().name,
             "Everyday Card"
+        );
+    }
+
+    #[test]
+    fn an_account_starts_open_and_the_flag_round_trips() {
+        let db = db::open_in_memory().unwrap();
+        let id = insert(&db, "SAV", "Rainy Day", Kind::Cash, 0, None).unwrap();
+        assert!(!get(&db, id).unwrap().archived);
+
+        set_archived(&db, id, true).unwrap();
+        assert!(get(&db, id).unwrap().archived);
+
+        set_archived(&db, id, false).unwrap();
+        assert!(!get(&db, id).unwrap().archived);
+    }
+
+    #[test]
+    fn archiving_a_missing_account_is_an_error() {
+        let db = db::open_in_memory().unwrap();
+        assert!(set_archived(&db, AccountId(9), true).is_err());
+    }
+
+    #[test]
+    fn an_archived_account_is_in_no_list_a_form_picks_from() {
+        let db = db::open_in_memory().unwrap();
+        let everyday = insert(&db, "CHK", "Everyday", Kind::Cash, 0, None).unwrap();
+        let rainy = insert(&db, "SAV", "Rainy Day", Kind::Cash, 1, None).unwrap();
+        set_archived(&db, rainy, true).unwrap();
+
+        let ids = |accounts: Vec<Account>| accounts.iter().map(|a| a.id).collect::<Vec<_>>();
+        assert_eq!(ids(list_ledger(&db).unwrap()), [everyday]);
+        assert_eq!(ids(list_open_by_kind(&db, Kind::Cash).unwrap()), [everyday]);
+        assert_eq!(ids(list(&db).unwrap()), [everyday, rainy]);
+        assert_eq!(
+            ids(list_by_kind(&db, Kind::Cash).unwrap()),
+            [everyday, rainy]
+        );
+    }
+
+    #[test]
+    fn ensure_open_refuses_an_archived_account_by_name() {
+        let db = db::open_in_memory().unwrap();
+        let card = insert(&db, "CC1", "Card One", Kind::Credit, 0, None).unwrap();
+        ensure_open(&db, card).unwrap();
+
+        set_archived(&db, card, true).unwrap();
+        assert_eq!(
+            ensure_open(&db, card).unwrap_err().to_string(),
+            "Card One is archived -- press 0 and bring it back first"
         );
     }
 }

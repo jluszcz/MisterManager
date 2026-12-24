@@ -1035,6 +1035,7 @@ mod tests {
             tax_treatment: None,
             retirement: false,
             tax_free: None,
+            archived: false,
         }];
         Row {
             account: super::super::Account::named(&accounts, AccountId(id)),
@@ -1075,6 +1076,7 @@ mod tests {
             tax_treatment: None,
             retirement: false,
             tax_free: None,
+            archived: false,
         }
     }
 
@@ -2091,6 +2093,7 @@ mod savings_block_tests {
             tax_treatment: None,
             retirement: false,
             tax_free: None,
+            archived: false,
         }
     }
 

@@ -381,6 +381,7 @@ mod tests {
             tax_treatment: None,
             retirement: false,
             tax_free: None,
+            archived: false,
         }
     }
 
