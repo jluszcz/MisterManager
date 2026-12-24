@@ -8,6 +8,7 @@ use crate::goal as goal_engine;
 use crate::money::Cents;
 use crate::plan_rows::Target;
 use crate::rate::BasisPoints;
+use crate::transfer;
 use anyhow::{Context, Result};
 use chrono::NaiveDate;
 
@@ -232,10 +233,24 @@ pub fn check_pinned_excess(db: &Db) -> Result<()> {
 /// `settings` is supplied too, for a plainer reason: both sinks that draw the
 /// plan draw the constants beside it, so a waterfall reading them itself
 /// would read every key twice per screen.
+///
+/// What containers owe checking is planned with the excess, as far as the
+/// payday can repay it.
 pub fn compute_from_db(
     db: &Db,
     settings: &PlanSettings,
     adhoc: NaiveDate,
+) -> Result<planning::Plan> {
+    compute_restoring(db, settings, adhoc, None)
+}
+
+/// [`compute_from_db`] with what was repaid to checking on `restored` counted
+/// as still owed.
+pub fn compute_restoring(
+    db: &Db,
+    settings: &PlanSettings,
+    adhoc: NaiveDate,
+    restored: Option<NaiveDate>,
 ) -> Result<planning::Plan> {
     let checking = account::checking(db)?.id;
 
@@ -253,9 +268,48 @@ pub fn compute_from_db(
         other_bills_monthly: bill::amounts(db, bill::Category::Other)?,
         gates,
         gate_order: setting::get_or(db, gate::PRIORITY, Priority::default())?.indices(),
+        back_to_checking: Cents::ZERO,
     };
 
-    planning::compute(settings, &inputs)
+    let debts = transfer::debts(db, restored)?;
+    planning::compute_absorbing(settings, &inputs, debts.total(), |lines| {
+        debts.absorbed(lines)
+    })
+}
+
+/// Which of `dates` already carry this payday, in the order asked.
+///
+/// [`transfer::already_written`] over the rows the payday would have had. A
+/// first run clears the debt it planned, so off a pin a second plans less on
+/// every line that scales with the excess; a date carrying repayments is
+/// therefore asked about the plan with them still owed. `rows` answer for
+/// every other date, and for one whose plan no longer resolves.
+pub fn already_written(
+    db: &Db,
+    settings: &PlanSettings,
+    adhoc: NaiveDate,
+    dates: &[NaiveDate],
+    rows: &[transfer::Row],
+) -> Result<Vec<NaiveDate>> {
+    let from = transfer::source(db)?;
+    let containers = account::list_by_kind(db, account::Kind::Cash)?;
+    let mut clashing = Vec::new();
+    for date in dates {
+        let mut repaid = Cents::ZERO;
+        for container in &containers {
+            repaid += goal::repaid_on(db, container.id, *date)?;
+        }
+        let restored = match repaid > Cents::ZERO {
+            true => {
+                let plan = compute_restoring(db, settings, adhoc, Some(*date))?;
+                transfer::plan(db, &plan.lines, None).ok()
+            }
+            false => None,
+        };
+        let rows = restored.as_deref().unwrap_or(rows);
+        clashing.extend(transfer::already_written(db, from, &[*date], rows)?);
+    }
+    Ok(clashing)
 }
 
 #[cfg(test)]
@@ -266,6 +320,7 @@ mod tests {
     use crate::db::account::{Group, Kind};
     use crate::db::goal::NewGoal;
     use crate::plan_line::Line;
+    use crate::test_support::day;
 
     /// A goal the database does not have configured must leave its gate off,
     /// so a hand-built database -- or a workbook with no Roth row -- can
@@ -733,5 +788,142 @@ mod tests {
         setting::set(&db, key::PINNED_EXCESS, Cents::ZERO).unwrap();
 
         check_pinned_excess(&db).unwrap();
+    }
+
+    /// An excess of $4,000 split between Goals, which lands in Rainy Day, and
+    /// `investment` percent leaving as a withdrawal -- with $1,000 in Rainy
+    /// Day owed back to checking.
+    fn owing_a_thousand(investment: i64) -> (Db, NaiveDate) {
+        let d = Cents::from_dollars;
+        let db = db::open_in_memory().unwrap();
+        let today = day(2026, 8, 12);
+        let checking = account::insert(&db, "CHK", "Everyday", Kind::Cash, 0, None).unwrap();
+        account::set_group(&db, checking, Group::Checking).unwrap();
+        txn::insert(
+            &db,
+            &txn::NewTxn {
+                date: today,
+                cents: d(19_000),
+                account_id: checking,
+                description: "opening balance".to_string(),
+                recurring_txn_id: None,
+            },
+        )
+        .unwrap();
+        let savings = account::insert(&db, "SAV", "Rainy Day", Kind::Cash, 1, None).unwrap();
+        unclaimed_goal(&db, savings, "Lamp");
+        let couch = unclaimed_goal(&db, savings, "Couch");
+        goal::insert_allocation(&db, couch, today, d(1_000), None, None).unwrap();
+        goal::close_back_to_checking(&db, couch, today).unwrap();
+
+        setting::set(&db, key::BILL_PAYMENT_PCT, BasisPoints::ZERO).unwrap();
+        setting::set(&db, key::MOM_AND_DAD_ANNUAL, Cents::ZERO).unwrap();
+        setting::set(&db, key::GOALS_FLOOR, Cents::ZERO).unwrap();
+        let split = split_profile::active(&db).unwrap().id;
+        split_profile::set_shares(
+            &db,
+            split,
+            Shares {
+                future_housing: BasisPoints::ZERO,
+                retirement: BasisPoints::ZERO,
+                investment: BasisPoints(investment * 100),
+            },
+        )
+        .unwrap();
+        (db, today)
+    }
+
+    fn unclaimed_goal(db: &Db, container: db::AccountId, name: &str) -> GoalId {
+        goal::insert(
+            db,
+            &NewGoal {
+                name: name.to_string(),
+                container_account_id: container,
+                base_cents: Cents::from_dollars(20_000),
+                goal_date: None,
+                recurring_goal_id: None,
+                interest_eligible: true,
+                sort: 0,
+                taxed: false,
+                floating: false,
+                note: None,
+            },
+        )
+        .unwrap()
+    }
+
+    fn computed(db: &Db, adhoc: NaiveDate) -> planning::Plan {
+        compute_from_db(db, &settings_from_db(db).unwrap(), adhoc).unwrap()
+    }
+
+    /// The whole of the real excess leaves checking, and what was owed is
+    /// split with it rather than waiting there for the next payday.
+    #[test]
+    fn money_owed_to_checking_is_planned_in_the_payday_that_repays_it() {
+        let d = Cents::from_dollars;
+        let (db, today) = owing_a_thousand(30);
+
+        let plan = computed(&db, today);
+        assert_eq!(plan.excess_used, d(5_000));
+
+        let rows = transfer::plan(&db, &plan.lines, None).unwrap();
+        let moved: Vec<(Cents, Cents)> = rows.iter().map(|r| (r.cents(), r.repaid())).collect();
+        assert_eq!(moved, [(d(2_500), d(1_000)), (d(1_500), Cents::ZERO)]);
+    }
+
+    /// `transfer::plan` refuses this database and the screen has to go on
+    /// drawing it, so the debt is left out rather than failing the waterfall.
+    #[test]
+    fn a_plan_with_an_ambiguous_plug_still_computes_with_money_owed() {
+        let (db, today) = owing_a_thousand(30);
+        let brokerage = account::insert(&db, "BKR", "Brokerage", Kind::Cash, 2, None).unwrap();
+        unclaimed_goal(&db, brokerage, "Rug");
+
+        let plan = computed(&db, today);
+        assert_eq!(plan.back_to_checking, Cents::ZERO);
+        assert!(transfer::plan(&db, &plan.lines, None).is_err());
+    }
+
+    /// Write the payday `db` plans on `date` off a pin of its own excess, and
+    /// answer what planning it again finds already written on `asked`.
+    fn found_after_a_pinned_run(
+        db: &Db,
+        today: NaiveDate,
+        date: NaiveDate,
+        asked: NaiveDate,
+    ) -> Vec<NaiveDate> {
+        setting::set(db, key::PINNED_EXCESS, Cents::from_dollars(4_000)).unwrap();
+        let first = transfer::plan(db, &computed(db, today).lines, None).unwrap();
+        transfer::execute(db, transfer::source(db).unwrap(), date, &first).unwrap();
+
+        let second = transfer::plan(db, &computed(db, today).lines, None).unwrap();
+        assert_ne!(first, second);
+        let settings = settings_from_db(db).unwrap();
+        already_written(db, &settings, today, &[asked], &second).unwrap()
+    }
+
+    /// The first run cleared the debt it planned, so the second's every line
+    /// is smaller than the row it would duplicate.
+    #[test]
+    fn a_pinned_second_run_is_recognised_after_the_first_repaid_checking() {
+        let (db, today) = owing_a_thousand(30);
+        let date = day(2026, 8, 14);
+        assert_eq!(found_after_a_pinned_run(&db, today, date, date), [date]);
+    }
+
+    #[test]
+    fn a_partly_repaid_debt_is_restored_to_what_it_was() {
+        let (db, today) = owing_a_thousand(85);
+        let date = day(2026, 8, 14);
+        assert_eq!(found_after_a_pinned_run(&db, today, date, date), [date]);
+        assert!(transfer::debts(&db, None).unwrap().total() > Cents::ZERO);
+    }
+
+    #[test]
+    fn a_date_with_no_payday_on_it_is_not_reported() {
+        let (db, today) = owing_a_thousand(30);
+        let written = day(2026, 8, 14);
+        let found = found_after_a_pinned_run(&db, today, written, day(2026, 8, 17));
+        assert!(found.is_empty(), "{found:?}");
     }
 }

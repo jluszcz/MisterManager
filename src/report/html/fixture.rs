@@ -148,6 +148,7 @@ pub(super) fn plan_view() -> PlanView {
             target: Cents::ZERO,
         }); crate::calc::planning::GATES],
         gate_order: [0, 1],
+        back_to_checking: Cents::ZERO,
     };
     let plan = crate::calc::planning::compute(&settings, &inputs).unwrap();
     PlanView {

@@ -116,6 +116,9 @@ pub struct PlanInputs {
     pub gates: [GateState; GATES],
     /// The gate indices, each once, highest priority first.
     pub gate_order: [usize; GATES],
+    /// Whole dollars to plan on top of the excess, for money goals closed
+    /// back to checking owe it. [`compute_absorbing`] is what sizes it.
+    pub back_to_checking: Cents,
 }
 
 /// One `Cents` per Planning line: the nine amounts a payday moves.
@@ -163,6 +166,14 @@ impl Lines {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Plan {
     pub excess_actual: Cents,
+    /// The pin, or the floored actual a pin would freeze: what `excess_used`
+    /// is before anything owed to checking is added, and so the most the
+    /// payday may take out of checking.
+    pub pinnable: Cents,
+    /// How much what is owed to checking raised the excess: `excess_used`
+    /// less `pinnable`. Less than was added where checking is short of its
+    /// target and buffer, because that gap is filled first.
+    pub back_to_checking: Cents,
     pub excess_used: Cents,
     pub housing_biweekly: Cents,
     pub other_bills_biweekly: Cents,
@@ -227,11 +238,70 @@ fn draw(shares: &mut [Cents], need: Cents) -> Cents {
     taken
 }
 
+/// [`compute`] with as much of `owed` planned as the payday it produces can
+/// repay, whatever `inputs.back_to_checking` says.
+///
+/// `absorbed` is how much of the debt a set of lines settles, which is a
+/// question of which accounts they land in and so not one `calc` can answer.
+/// Money added past it would leave checking in some other line with no
+/// smaller transfer to make up for it.
+///
+/// The whole debt is tried first, since it usually fits, and then bisected.
+/// Nothing added always fits, and every amount kept has been checked, so the
+/// answer never breaks the bound. It is the largest that fits, give or take
+/// the few dollars the lines' flooring moves between them.
+pub fn compute_absorbing(
+    settings: &PlanSettings,
+    inputs: &PlanInputs,
+    owed: Cents,
+    absorbed: impl Fn(&Lines) -> Cents,
+) -> Result<Plan> {
+    let adding = |dollars: i64| {
+        let inputs = PlanInputs {
+            back_to_checking: Cents::from_dollars(dollars),
+            ..inputs.clone()
+        };
+        compute(settings, &inputs)
+    };
+    let fits = |plan: &Plan| plan.back_to_checking <= absorbed(&plan.lines);
+
+    let whole = max_zero(owed).0 / 100;
+    let plan = adding(whole)?;
+    if whole == 0 || fits(&plan) {
+        return Ok(plan);
+    }
+    let mut best = adding(0)?;
+    let (mut fitting, mut over) = (0, whole);
+    while over - fitting > 1 {
+        let middle = fitting + (over - fitting) / 2;
+        let plan = adding(middle)?;
+        if fits(&plan) {
+            fitting = middle;
+            best = plan;
+        } else {
+            over = middle;
+        }
+    }
+    Ok(best)
+}
+
 pub fn compute(settings: &PlanSettings, inputs: &PlanInputs) -> Result<Plan> {
-    let excess_actual = max_zero(inputs.checking_at_adhoc - settings.target - settings.buffer);
-    let excess_used = match inputs.pinned_excess {
-        Some(pinned) => pinned,
-        None => excess_actual.floor_to_dollar(),
+    // Signed, so that what is owed to checking fills a gap under the target
+    // and buffer before any line gets it.
+    let surplus = inputs.checking_at_adhoc - settings.target - settings.buffer;
+    let excess_actual = max_zero(surplus);
+    let (pinnable, excess_used) = match inputs.pinned_excess {
+        // A pin of nothing cannot say how far short checking is, so the gap
+        // is still read live: pinning must not move the plan it holds.
+        Some(Cents::ZERO) => (
+            Cents::ZERO,
+            max_zero(surplus.min(Cents::ZERO) + inputs.back_to_checking).floor_to_dollar(),
+        ),
+        Some(pinned) => (pinned, pinned + inputs.back_to_checking),
+        None => (
+            excess_actual.floor_to_dollar(),
+            max_zero(surplus + inputs.back_to_checking).floor_to_dollar(),
+        ),
     };
 
     // Never divide by a user-supplied zero: a nonsense pay-period count should
@@ -344,6 +414,8 @@ pub fn compute(settings: &PlanSettings, inputs: &PlanInputs) -> Result<Plan> {
 
     Ok(Plan {
         excess_actual,
+        pinnable,
+        back_to_checking: excess_used - pinnable,
         excess_used,
         housing_biweekly,
         other_bills_biweekly,
@@ -461,6 +533,7 @@ mod tests {
             other_bills_monthly: vec![d(90), d(60), d(25), d(1_000)],
             gates: Default::default(),
             gate_order: [FIRST, SECOND],
+            back_to_checking: Cents::ZERO,
         }
     }
 
@@ -822,5 +895,167 @@ mod tests {
         let mut settings = plan_settings();
         settings.periods_per_year = 0;
         assert!(compute(&settings, &plan_inputs()).is_ok());
+    }
+
+    /// A waterfall with nothing in it but the split: Investment takes
+    /// `investment` percent and Goals the rest.
+    fn split_only(investment: i64) -> PlanSettings {
+        PlanSettings {
+            target: Cents::ZERO,
+            buffer: Cents::ZERO,
+            periods_per_year: 26,
+            bill_payment_cap: Cents::ZERO,
+            bill_payment_pct: BasisPoints::ZERO,
+            mom_and_dad_annual: Cents::ZERO,
+            goals_floor: Cents::ZERO,
+            future_housing_pct: BasisPoints::ZERO,
+            retirement_pct: BasisPoints::ZERO,
+            investment_pct: BasisPoints(investment * 100),
+        }
+    }
+
+    fn holding(checking: i64) -> PlanInputs {
+        PlanInputs {
+            checking_at_adhoc: Cents::from_dollars(checking),
+            pinned_excess: None,
+            housing_monthly: Vec::new(),
+            other_bills_monthly: Vec::new(),
+            gates: Default::default(),
+            gate_order: [FIRST, SECOND],
+            back_to_checking: Cents::ZERO,
+        }
+    }
+
+    /// `owed` by the container the Goals line lands in, and nothing else.
+    fn absorbing(settings: &PlanSettings, inputs: &PlanInputs, owed: Cents) -> Plan {
+        compute_absorbing(settings, inputs, owed, |l| owed.min(l.goals)).unwrap()
+    }
+
+    #[test]
+    fn what_is_owed_is_split_by_the_waterfall() {
+        let d = Cents::from_dollars;
+        let plan = absorbing(&split_only(30), &holding(4_000), d(1_000));
+        assert_eq!(plan.excess_actual, d(4_000));
+        assert_eq!(plan.pinnable, d(4_000));
+        assert_eq!(plan.back_to_checking, d(1_000));
+        assert_eq!(plan.excess_used, d(5_000));
+        assert_eq!(plan.lines.goals, d(3_500));
+        assert_eq!(plan.lines.investment, d(1_500));
+    }
+
+    /// Goals gets a tenth, so adding the whole debt would send out money the
+    /// smaller transfer never gives back. A dollar past 445 adds 446 and
+    /// repays 445.
+    #[test]
+    fn only_what_the_payday_absorbs_is_added() {
+        let d = Cents::from_dollars;
+        let plan = absorbing(&split_only(90), &holding(4_000), d(1_000));
+        assert_eq!(plan.back_to_checking, d(445));
+        assert_eq!(plan.lines.goals, d(445));
+        assert_eq!(plan.lines.investment, d(4_000));
+    }
+
+    #[test]
+    fn cents_owed_are_not_added() {
+        let plan = absorbing(&split_only(30), &holding(4_000), Cents(15_050));
+        assert_eq!(plan.back_to_checking, Cents::from_dollars(150));
+        assert_eq!(plan.excess_used, Cents::from_dollars(4_150));
+    }
+
+    #[test]
+    fn what_is_owed_fills_a_checking_shortfall_first() {
+        let d = Cents::from_dollars;
+        let settings = PlanSettings {
+            target: d(1_000),
+            ..split_only(0)
+        };
+        let plan = absorbing(&settings, &holding(0), d(1_500));
+        assert_eq!(plan.excess_actual, Cents::ZERO);
+        assert_eq!(plan.back_to_checking, d(500));
+        assert_eq!(plan.excess_used, d(500));
+        assert_eq!(plan.lines.goals, d(500));
+    }
+
+    #[test]
+    fn what_is_owed_is_added_on_top_of_a_pin() {
+        let d = Cents::from_dollars;
+        let inputs = PlanInputs {
+            pinned_excess: Some(d(4_000)),
+            ..holding(4_300)
+        };
+        let plan = absorbing(&split_only(30), &inputs, d(1_000));
+        assert_eq!(plan.excess_actual, d(4_300));
+        assert_eq!(plan.pinnable, d(4_000));
+        assert_eq!(plan.excess_used, d(5_000));
+    }
+
+    /// A pin holds the plan still, and one taken while checking is short is a
+    /// pin of nothing: without the gap it would hand the goals money that is
+    /// checking's to keep.
+    #[test]
+    fn a_pin_of_nothing_still_fills_a_checking_shortfall_first() {
+        let d = Cents::from_dollars;
+        let settings = PlanSettings {
+            target: d(1_000),
+            ..split_only(0)
+        };
+        let live = absorbing(&settings, &holding(600), d(1_000));
+        let pinned = PlanInputs {
+            pinned_excess: Some(live.pinnable),
+            ..holding(600)
+        };
+        assert_eq!(live.excess_used, d(600));
+        assert_eq!(absorbing(&settings, &pinned, d(1_000)), live);
+    }
+
+    /// A dollar short of a bill that lands elsewhere, every amount overshoots
+    /// by exactly that dollar, so nothing about one says how far off the
+    /// answer is.
+    #[test]
+    fn sizing_a_large_debt_takes_a_handful_of_passes() {
+        let d = Cents::from_dollars;
+        let bill = biweekly(d(1_200), 26).unwrap();
+        let inputs = PlanInputs {
+            checking_at_adhoc: bill - d(1),
+            housing_monthly: vec![d(1_200)],
+            ..holding(0)
+        };
+        let passes = std::cell::Cell::new(0);
+        let plan = compute_absorbing(&split_only(0), &inputs, d(100_000), |l| {
+            passes.set(passes.get() + 1);
+            d(100_000).min(l.goals)
+        })
+        .unwrap();
+        assert_eq!(plan.back_to_checking, Cents::ZERO);
+        assert!(passes.get() <= 20, "{} passes", passes.get());
+    }
+
+    /// Swept rather than pinned to one case: the goals floor makes Goals'
+    /// share fall as the excess rises, and the bound has to hold across it.
+    /// The target puts the lower balances short of it.
+    #[test]
+    fn the_transfers_never_take_more_from_checking_than_the_real_excess() {
+        let d = Cents::from_dollars;
+        for checking in (0..=6_000).step_by(250) {
+            for investment in [0, 30, 90, 100] {
+                for floor in [0, 400] {
+                    for owed in [0, 137, 1_000, 9_000].map(d) {
+                        let settings = PlanSettings {
+                            target: d(1_000),
+                            goals_floor: d(floor),
+                            ..split_only(investment)
+                        };
+                        let plan = absorbing(&settings, &holding(checking), owed);
+                        let leaves = plan.lines.total() - owed.min(plan.lines.goals);
+                        assert!(
+                            leaves <= plan.pinnable,
+                            "{leaves} leaves {} at checking {checking}, investment \
+                             {investment}%, floor {floor}, owed {owed}",
+                            plan.pinnable
+                        );
+                    }
+                }
+            }
+        }
     }
 }

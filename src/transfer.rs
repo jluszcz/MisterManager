@@ -8,7 +8,7 @@
 use crate::calc::Paydays;
 use crate::calc::business_day;
 use crate::calc::planning::Lines;
-use crate::db::account::{self, AccountColor};
+use crate::db::account::{self, AccountColor, Kind};
 use crate::db::goal::Goal;
 use crate::db::setting::Key;
 use crate::db::txn::{self, NewTxn};
@@ -864,6 +864,88 @@ fn net_repayments(db: &Db, transfers: &mut [Row]) -> Result<()> {
     Ok(())
 }
 
+/// What containers owe checking, and which of them each line lands in.
+///
+/// What lets the waterfall plan the debt before there are rows to net it off:
+/// [`Debts::absorbed`] answers for any set of lines what [`plan`] would repay
+/// under them.
+#[derive(Debug, Default)]
+pub struct Debts {
+    owed: Vec<(AccountId, Cents)>,
+    landings: Vec<(Line, AccountId)>,
+}
+
+/// Read what every container owes checking, and where the lines land.
+///
+/// `restored` counts what was repaid on that date as still owed, which is how
+/// a payday already written is planned again as it was the first time.
+///
+/// The landings come off [`wiring`], so a line [`plan`] would refuse lands
+/// nowhere and its container's debt goes uncounted: the waterfall is still
+/// drawn over a database no payday can be written from.
+pub fn debts(db: &Db, restored: Option<NaiveDate>) -> Result<Debts> {
+    let mut owed = Vec::new();
+    for container in account::list_by_kind(db, Kind::Cash)? {
+        let mut cents: Cents = goal::owed_to_checking(db, container.id)?
+            .into_iter()
+            .map(|(_, cents)| cents)
+            .sum();
+        if let Some(date) = restored {
+            cents += goal::repaid_on(db, container.id, date)?;
+        }
+        if cents > Cents::ZERO {
+            owed.push((container.id, cents));
+        }
+    }
+    // The ordinary payday owes nothing, and has no use for the landings.
+    if owed.is_empty() {
+        return Ok(Debts::default());
+    }
+    let landings = wiring(db)?
+        .lines
+        .into_iter()
+        .filter_map(|w| match w.landing {
+            Landing::Goal { container, .. }
+            | Landing::Spread { container }
+            | Landing::Account { account: container } => Some((w.line, container.id)),
+            Landing::Ambiguous { .. }
+            | Landing::Nowhere
+            | Landing::Withdrawal
+            | Landing::Dangling { .. }
+            | Landing::Closed => None,
+        })
+        .collect();
+    Ok(Debts { owed, landings })
+}
+
+impl Debts {
+    /// What is owed by the containers some line lands in.
+    pub fn total(&self) -> Cents {
+        self.owed
+            .iter()
+            .filter(|(container, _)| self.landings.iter().any(|(_, to)| to == container))
+            .map(|(_, cents)| *cents)
+            .sum()
+    }
+
+    /// How much of the debt a payday of these lines repays: container by
+    /// container, what it owes or what lands there, whichever is less.
+    pub fn absorbed(&self, lines: &Lines) -> Cents {
+        self.owed
+            .iter()
+            .map(|(container, cents)| {
+                let landing: Cents = self
+                    .landings
+                    .iter()
+                    .filter(|(_, to)| to == container)
+                    .map(|(line, _)| line.amount(lines))
+                    .sum();
+                landing.min(*cents)
+            })
+            .sum()
+    }
+}
+
 /// What to do about a line naming a closed goal, shared by the refusal and the
 /// details panel.
 fn closed_line(line: &str) -> String {
@@ -1252,7 +1334,9 @@ pub fn next_payments(db: &Db, today: NaiveDate) -> Result<HashMap<AccountId, Nai
 /// A transfer is compared at its [`Row::gross`], with what was repaid to
 /// checking that day added back to the ledger's side. The first run clears
 /// the debt it nets, so a second plans the whole amount against a smaller
-/// row, and their net figures never meet.
+/// row, and their net figures never meet. The rows themselves have to be the
+/// ones that debt was planned into, which is `plan::already_written`'s to
+/// arrange and why callers go through it.
 ///
 /// Negates every row's amount unconditionally, which is the cash sign
 /// convention rather than the general per-kind one `txn::write_transfer`
@@ -1307,7 +1391,7 @@ pub fn already_written(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db::account::{Group, Kind};
+    use crate::db::account::Group;
     use crate::db::goal::NewGoal;
     use crate::db::setting::key;
     use crate::db::txn;
@@ -3289,5 +3373,35 @@ mod tests {
         .unwrap();
 
         assert_eq!(history(&db, bills)[1].2, day(2026, 8, 22));
+    }
+
+    /// The waterfall is sized off this and the payday written off [`plan`],
+    /// so the two have to agree about every debt.
+    #[test]
+    fn what_the_debts_absorb_is_what_the_plan_repays() {
+        for owed in [15_000, 600_000] {
+            let (db, savings, brokerage) = configured();
+            owe(&db, savings, owed, day(2026, 8, 10));
+            owe(&db, brokerage, 2_550, day(2026, 8, 11));
+
+            let repaid: Cents = plan(&db, &lines(), None)
+                .unwrap()
+                .iter()
+                .map(Row::repaid)
+                .sum();
+
+            let debts = debts(&db, None).unwrap();
+            assert_eq!(debts.total(), Cents(owed + 2_550));
+            assert_eq!(debts.absorbed(&lines()), repaid);
+            assert!(repaid > Cents::ZERO);
+        }
+    }
+
+    #[test]
+    fn a_debt_no_line_lands_beside_is_not_counted() {
+        let (db, _, _) = configured();
+        let other = account::insert(&db, "NST", "Nest Egg", Kind::Cash, 3, None).unwrap();
+        owe(&db, other, 15_000, day(2026, 8, 10));
+        assert_eq!(debts(&db, None).unwrap().total(), Cents::ZERO);
     }
 }

@@ -439,6 +439,11 @@ the code. The same rule governs each module `AGENTS.md` against the code beneath
   being undoable once any of its debt is repaid. **A payday's allocations divide `Row::gross`,
   not `Row::cents`**, and `already_written` compares gross too, because the first run clears the
   debt a second would have netted. Deleting the payday's rows by hand does not bring the debt back.
+- **What is owed to checking is planned in the payday that repays it, and only as far as it does.**
+  `plan::compute_from_db` adds it to the excess through `planning::compute_absorbing`, which stops
+  where `transfer::Debts::absorbed` does: past that, the other lines would spend the target and
+  buffer. So the lines total `excess_used`, but what leaves checking never passes `Plan::pinnable`.
+  A pin holds `pinnable` and never the debt, or the debt is counted twice.
 - **A container's goals are two blocks, and `goal.sort` orders only the first.** Undated goals lead
   by `sort`; dated goals follow soonest first, with `sort` only a tiebreak. `goal::list` and
   `all_with_balances` state it as one `ORDER BY`. `goal::reorder` refuses a dated goal;

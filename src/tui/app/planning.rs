@@ -80,14 +80,13 @@ impl App {
                 return Ok(());
             }
         };
-        let from = transfer::source(&self.db)?;
         let date = calc::business_day::add(self.today, 2)?;
         // Business days either side, not the one date the form opens on: the
         // date is editable before the write, so a run correcting a wrongly
         // dated first one steps off this default and onto the day that one
         // landed.
         let scanned = calc::business_day::window(date, DUPLICATE_SCAN_DAYS, DUPLICATE_SCAN_DAYS)?;
-        let clashing = transfer::already_written(&self.db, from, &scanned, &rows)?;
+        let clashing = plan::already_written(&self.db, &settings, self.adhoc, &scanned, &rows)?;
         if !clashing.is_empty() {
             // A warning, not a block: these are ordinary ledger rows and a
             // second run with a corrected date is a real case. The dates are
@@ -2778,10 +2777,8 @@ mod tests {
         assert_eq!(sheet.remaining(), plan.lines.goals);
     }
 
-    /// The container holds the money already, so the sheet has all of it to
-    /// place: a pot of only what crossed would open over-allocated.
-    #[test]
-    fn a_netted_paydays_worksheet_divides_the_amount_before_the_reduction() {
+    /// [`planning_app`] on Planning, with $150 in Brokerage owed to checking.
+    fn owing_app() -> (App, AccountId) {
         let mut app = planning_app();
         app.screen = Screen::Planning;
         let brokerage = account::by_code(&app.db, "BKR", Kind::Cash)
@@ -2807,6 +2804,93 @@ mod tests {
         goal::insert_allocation(&app.db, couch, today(), Cents(15_000), None, None).unwrap();
         goal::close_back_to_checking(&app.db, couch, today()).unwrap();
         app.reload().unwrap();
+        (app, brokerage)
+    }
+
+    /// The cap is lifted so that every line moves with the excess: one that
+    /// did not would match the first run's row whatever the debt did.
+    #[test]
+    fn a_second_t_on_a_pinned_payday_warns_after_checking_was_repaid() {
+        let (mut app, brokerage) = owing_app();
+        setting::set(
+            &app.db,
+            key::BILL_PAYMENT_CAP,
+            Cents::from_dollars(1_000_000),
+        )
+        .unwrap();
+        app.reload().unwrap();
+
+        press(&mut app, KeyCode::Char('p'));
+        press(&mut app, KeyCode::Char('t'));
+        press(&mut app, KeyCode::Enter);
+        walk_until!(app.modal.is_none(), press(&mut app, KeyCode::Esc));
+        assert!(
+            goal::owed_to_checking(&app.db, brokerage)
+                .unwrap()
+                .is_empty()
+        );
+
+        press(&mut app, KeyCode::Char('t'));
+        assert!(app.status.contains("matching rows"), "{}", app.status);
+    }
+
+    /// $100 short of the target and buffer, with $150 owed. No bills, which
+    /// would take the $50 to a container that owes nothing.
+    #[test]
+    fn pinning_a_short_checking_account_leaves_the_plan_where_it_was() {
+        let (mut app, _) = owing_app();
+        for category in [bill::Category::Housing, bill::Category::Other] {
+            for b in bill::list(&app.db, category).unwrap() {
+                bill::delete(&app.db, b.id).unwrap();
+            }
+        }
+        setting::set(&app.db, key::BILL_PAYMENT_PCT, BasisPoints::ZERO).unwrap();
+        let short = app.planning.excess_actual() + Cents::from_dollars(100);
+        let target = plan::settings_from_db(&app.db).unwrap().target;
+        setting::set(&app.db, key::PLANNING_TARGET, target + short).unwrap();
+        app.reload().unwrap();
+        assert_eq!(planning_row(&app, "Excess (Actual)").value, "0");
+        assert_eq!(planning_row(&app, "Excess (Used)").value, "50");
+
+        press(&mut app, KeyCode::Char('p'));
+
+        assert!(app.planning.is_pinned());
+        assert_eq!(planning_row(&app, "Excess (Used)").value, "50");
+    }
+
+    #[test]
+    fn entering_excess_used_unchanged_does_not_pin_what_is_owed() {
+        let (mut app, _) = owing_app();
+        // The last of the two rows so labelled: the first is the transfer's.
+        let added = app
+            .planning
+            .rows()
+            .iter()
+            .rfind(|r| r.label.trim() == transfer::BACK_TO_CHECKING)
+            .unwrap();
+        assert_eq!(added.value, "150");
+        let used = planning_row(&app, "Excess (Used)").value.clone();
+        walk_until!(
+            app.planning.selected_target() == Some(Target::PinnedExcess),
+            press(&mut app, KeyCode::Down)
+        );
+
+        press(&mut app, KeyCode::Char('e'));
+        press(&mut app, KeyCode::Enter);
+
+        assert!(app.modal.is_none(), "{}", app.status);
+        assert_eq!(
+            setting::get(&app.db, key::PINNED_EXCESS).unwrap(),
+            Some(app.planning.excess_actual().floor_to_dollar())
+        );
+        assert_eq!(planning_row(&app, "Excess (Used)").value, used);
+    }
+
+    /// The container holds the money already, so the sheet has all of it to
+    /// place: a pot of only what crossed would open over-allocated.
+    #[test]
+    fn a_netted_paydays_worksheet_divides_the_amount_before_the_reduction() {
+        let (mut app, brokerage) = owing_app();
 
         press(&mut app, KeyCode::Char('t'));
         let row = plan_transfers(&app)

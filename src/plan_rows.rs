@@ -534,14 +534,22 @@ pub fn rows(input: &Input) -> Vec<Row> {
         },
         ..Row::figure("Excess (Actual)", p.excess_actual, 1)
     });
+    if p.back_to_checking != Cents::ZERO {
+        rows.push(Row::figure(
+            transfer::BACK_TO_CHECKING,
+            p.back_to_checking,
+            1,
+        ));
+    }
     // Editable, and typing a figure here pins it: this is the sheet's
     // hand-typed `Excess (Fixed)` cell, which the pin key only ever fills
-    // with the floored actual. The prefill is `excess_used` in both states,
+    // with the floored actual. The prefill is `pinnable` in both states,
     // because that is the pin when there is one and the figure a first pin
-    // would freeze when there is not.
+    // would freeze when there is not -- and it leaves out what is owed to
+    // checking, which is added on top of a pin.
     rows.push(Row {
         target: Some(Target::PinnedExcess),
-        edit: p.excess_used.to_string(),
+        edit: p.pinnable.to_string(),
         ..Row::total("Excess (Used)", p.excess_used, 1)
     });
 
@@ -770,6 +778,7 @@ mod tests {
                     target: Cents::ZERO,
                 }); crate::calc::planning::GATES],
                 gate_order: [0, 1],
+                back_to_checking: Cents::ZERO,
             },
         )
         .unwrap()
@@ -1034,6 +1043,63 @@ mod tests {
         transfers[0].repaid = Cents(23);
         let rows = built(&transfers, |_| {});
         assert!(!labels(&rows).contains(&"Back to Checking".to_string()));
+    }
+
+    /// The excess rows of a plan whose goals owe checking `owed` dollars.
+    fn excess_rows(owed: i64) -> Vec<Row> {
+        let mut plan = plan();
+        plan.back_to_checking = Cents::from_dollars(owed);
+        plan.excess_used = plan.pinnable + plan.back_to_checking;
+        let settings = settings();
+        let rows = rows(&Input {
+            plan: &plan,
+            settings: &settings,
+            housing: &[],
+            other_bills: &[],
+            transfers: Ok(&[]),
+            spread_ask_total: Cents::ZERO,
+            goals_level: Some(Cents::ZERO),
+            scrubbed_adhoc: None,
+            expense_constants: &[],
+            split_profile: "Default",
+            gate_names: &Names::default(),
+        });
+        let start = labels(&rows)
+            .iter()
+            .position(|l| l == "Excess (Actual)")
+            .unwrap();
+        rows[start..start + 3].to_vec()
+    }
+
+    #[test]
+    fn what_is_owed_to_checking_is_drawn_between_the_two_excess_rows() {
+        let rows = excess_rows(1_000);
+        assert_eq!(
+            labels(&rows),
+            ["Excess (Actual)", "Back to Checking", "Excess (Used)"]
+        );
+        assert_eq!(rows[1].value, Value::Money(Cents::from_dollars(1_000)));
+        assert_eq!(rows[1].depth, 1);
+        assert_eq!(rows[1].target, None);
+    }
+
+    #[test]
+    fn an_excess_with_nothing_owed_draws_no_back_to_checking_row() {
+        assert_eq!(
+            labels(&excess_rows(0))[..2],
+            ["Excess (Actual)", "Excess (Used)"]
+        );
+    }
+
+    /// What is typed here is a pin, and the debt is added on top of one.
+    #[test]
+    fn the_excess_used_row_opens_on_the_figure_without_what_is_owed() {
+        let used = &excess_rows(1_000)[2];
+        assert_eq!(used.edit, plan().pinnable.to_string());
+        assert_eq!(
+            used.value,
+            Value::Money(plan().pinnable + Cents::from_dollars(1_000))
+        );
     }
 
     /// A line that leaves as a withdrawal draws no gap beside itself: it is
