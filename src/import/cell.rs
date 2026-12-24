@@ -78,6 +78,20 @@ pub fn as_text(value: &Data) -> Option<String> {
     }
 }
 
+/// A ledger description: [`as_text`], or what a cell holding a number, a date
+/// or a boolean reads as. A date is spelled as the app spells one, because
+/// calamine prints its serial number.
+///
+/// Only a description is read this way. A name or an account code is matched
+/// against others later, and a code stored as a number has already lost its
+/// leading zeros; a description is prose, and the number is what was typed.
+pub fn as_description(value: &Data) -> Option<String> {
+    match value {
+        Data::Int(_) | Data::Float(_) | Data::Bool(_) => Some(shown(value)),
+        _ => as_text(value).or_else(|| as_date(value).map(|date| date.to_string())),
+    }
+}
+
 /// A cell that may be blank but, filled, has to be the number `read` takes.
 ///
 /// `read` alone answers `None` for a blank and for `"30%"` typed as text, and
@@ -104,7 +118,7 @@ pub fn text_or_blank(value: &Data, name: &str) -> Result<Option<String>> {
 /// A date cell holding zero is a blank here and not in [`is_blank`], because
 /// zero is a figure to the other readers.
 pub fn date_or_blank(value: &Data, name: &str) -> Result<Option<NaiveDate>> {
-    if is_zero_date(value) {
+    if is_blank_date(value) {
         return Ok(None);
     }
     filled_or_blank(value, name, "a date", as_date)
@@ -133,10 +147,10 @@ pub fn is_blank(value: &Data) -> bool {
     }
 }
 
-/// Whether a cell is formatted as a date and holds zero, which is what a
-/// formula pointing at an empty cell returns.
-fn is_zero_date(value: &Data) -> bool {
-    matches!(value, Data::DateTime(dt) if dt.as_f64() == 0.0)
+/// [`is_blank`] for a cell a date belongs in, where a date-formatted zero is
+/// blank too: it is what a formula pointing at an empty cell returns.
+pub fn is_blank_date(value: &Data) -> bool {
+    is_blank(value) || matches!(value, Data::DateTime(dt) if dt.as_f64() == 0.0)
 }
 
 /// What a cell holds, for a message to quote. Text is in quotes, so `"30"`

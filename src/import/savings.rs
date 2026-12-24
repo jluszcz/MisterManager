@@ -175,6 +175,15 @@ fn is_heading(current: &Data, target: &Data) -> bool {
         .all(|c| as_cents(c).is_none() && !matches!(c, Data::Error(_)))
 }
 
+/// Why a row whose name cell is not text is skipped.
+fn unreadable_name(label: &Data) -> String {
+    if cell::is_blank(label) {
+        "missing name".to_string()
+    } else {
+        format!("name is not text: {}", cell::shown(label))
+    }
+}
+
 /// A raw bucket row, scanned but not yet inserted.
 #[derive(Debug)]
 struct BucketRow {
@@ -306,14 +315,7 @@ fn import_range(
             report.skipped.push(format!("{name}: {reason}"));
         };
         let Some(name) = as_text(&label) else {
-            skip(
-                0,
-                if cell::is_blank(&label) {
-                    "missing name".to_string()
-                } else {
-                    format!("name is not text: {}", cell::shown(&label))
-                },
-            );
+            skip(0, unreadable_name(&label));
             continue;
         };
         if is_heading(&current, &target) {
@@ -433,33 +435,55 @@ fn import_range(
                 continue;
             }
         }
-        let (Some(name), Some(cadence)) = (label, cadence) else {
+        let Some(cadence) = cadence else {
             continue;
         };
         let (due, amount) = (at(row, 15), at(row, 16));
+        // A name alone is a heading, and nothing at all is a gap.
+        if cell::is_blank_date(&due) && cell::is_blank(&amount) {
+            continue;
+        }
         let (due_cell, amount_cell) = (
             cell::name("Savings", row, 15),
             cell::name("Savings", row, 16),
         );
+        let mut skip = |cell: &str, reason: &str| report.skipped.push(format!("{cell}: {reason}"));
+        let Some(name) = label else {
+            skip(
+                &cell::name("Savings", row, 14),
+                &unreadable_name(&at(row, 14)),
+            );
+            continue;
+        };
         // Text with nothing readable beside it may be a title rather than an
         // entry, so it never stops the import.
         match (as_text(&due), as_text(&amount)) {
-            (Some(_), Some(_)) => {
-                report.skipped.push(format!(
-                    "{due_cell}: unreadable date: {}",
-                    cell::shown(&due)
-                ));
+            (Some(_), other) if other.is_some() || cell::is_blank(&amount) => {
+                skip(
+                    &due_cell,
+                    &format!("unreadable date: {}", cell::shown(&due)),
+                );
                 continue;
             }
-            (Some(_), None) if cell::is_blank(&amount) => continue,
-            (None, Some(_)) if cell::is_blank(&due) => continue,
+            (None, Some(_)) if cell::is_blank_date(&due) => {
+                skip(&due_cell, "missing date");
+                continue;
+            }
             _ => {}
         }
-        let (Some(date), Some(amount)) = (
+        let (date, amount) = match (
             cell::date_or_blank(&due, &due_cell)?,
             cell::number_or_blank(&amount, &amount_cell, as_cents)?,
-        ) else {
-            continue;
+        ) {
+            (Some(date), Some(amount)) => (date, amount),
+            (None, _) => {
+                skip(&due_cell, "missing date");
+                continue;
+            }
+            (_, None) => {
+                skip(&amount_cell, "missing amount");
+                continue;
+            }
         };
         recurring_goal::insert(
             db,
@@ -1167,20 +1191,114 @@ mod tests {
     #[test]
     fn a_recurring_goal_with_a_blank_date_or_amount_is_skipped() {
         for blank in blanks() {
-            for (due, amount) in [
-                (blank.clone(), blank.clone()),
-                (date(46246.0), blank.clone()),
-                (blank.clone(), Data::Int(50)),
-                (date(0.0), Data::Int(50)),
-                (text("Date"), blank.clone()),
-                (blank, text("Amount")),
+            for (due, amount, expected) in [
+                (blank.clone(), blank.clone(), None),
+                (date(0.0), blank.clone(), None),
+                (
+                    date(46246.0),
+                    blank.clone(),
+                    Some("Savings!Q3: missing amount"),
+                ),
+                (
+                    blank.clone(),
+                    Data::Int(50),
+                    Some("Savings!P3: missing date"),
+                ),
+                (date(0.0), Data::Int(50), Some("Savings!P3: missing date")),
+                (
+                    text("Date"),
+                    blank.clone(),
+                    Some("Savings!P3: unreadable date: \"Date\""),
+                ),
+                (blank, text("Amount"), Some("Savings!P3: missing date")),
+                (date(0.0), text("Amount"), Some("Savings!P3: missing date")),
             ] {
                 assert_eq!(
                     import_recurring([text("Gifts"), due, amount]).unwrap(),
-                    (vec!["Tires".to_string()], vec![])
+                    (
+                        vec!["Tires".to_string()],
+                        expected.into_iter().map(str::to_string).collect()
+                    )
                 );
             }
         }
+    }
+
+    /// The date or amount cannot be read either in the last two, where nothing
+    /// says the row is an entry, so it is listed rather than refused.
+    #[test]
+    fn a_recurring_goal_whose_name_is_not_text_is_listed_as_skipped_showing_what_it_holds() {
+        let error = || Data::Error(CellErrorType::Ref);
+        for (name, due, amount, shown) in [
+            (Data::Float(2027.0), date(46246.0), Data::Int(50), "2027"),
+            (error(), date(46246.0), Data::Int(50), "#REF!"),
+            (Data::Int(7), date(46246.0), Data::Empty, "7"),
+            (Data::Int(7), date(0.0), Data::Int(50), "7"),
+            (Data::Int(7), text("March"), text("$50"), "7"),
+            (error(), error(), Data::Int(50), "#REF!"),
+            (error(), Data::Empty, error(), "#REF!"),
+        ] {
+            assert_eq!(
+                import_recurring([name, due, amount]).unwrap(),
+                (
+                    vec!["Tires".to_string()],
+                    vec![format!("Savings!O3: name is not text: {shown}")]
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn a_recurring_goal_with_a_date_or_an_amount_and_a_blank_name_is_listed_as_skipped() {
+        for blank in blanks() {
+            for (due, amount) in [
+                (date(46246.0), Data::Int(50)),
+                (date(46246.0), Data::Empty),
+                (Data::Empty, Data::Int(50)),
+                (text("March"), Data::Empty),
+                (Data::Empty, Data::Error(CellErrorType::Ref)),
+            ] {
+                assert_eq!(
+                    import_recurring([blank.clone(), due, amount]).unwrap(),
+                    (
+                        vec!["Tires".to_string()],
+                        vec!["Savings!O3: missing name".to_string()]
+                    )
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_heading_or_a_blank_row_among_the_recurring_goals_is_not_listed_as_skipped() {
+        for blank in blanks() {
+            for name in [text("Someday"), Data::Int(2027), blank.clone()] {
+                for due in [blank.clone(), date(0.0)] {
+                    assert_eq!(
+                        import_recurring([name.clone(), due, blank.clone()]).unwrap(),
+                        (vec!["Tires".to_string()], vec![])
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn nothing_above_the_first_cadence_header_is_listed_as_skipped() {
+        let mut sheet = row(0, 14, [Data::Int(2027), date(46246.0), Data::Int(5)]);
+        sheet.extend(row(1, 14, [Data::Empty, text("Total"), Data::Int(5)]));
+        sheet.extend(row(2, 14, [text("Notes"), Data::Empty, Data::Int(5)]));
+        sheet.extend(row(
+            3,
+            14,
+            [text("Annual Goals"), Data::Empty, Data::Int(5)],
+        ));
+
+        let db = crate::db::open_in_memory().unwrap();
+        let (_, report) = import_into(&db, sheet).unwrap();
+
+        assert_eq!(report.recurring_goals, 0);
+        assert_eq!(report.skipped, [""; 0]);
     }
 
     /// Nothing above the first cadence header is part of the block, and a

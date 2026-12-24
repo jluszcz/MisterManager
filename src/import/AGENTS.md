@@ -56,6 +56,11 @@ description, readable or not: trailing blank rows inside the used range are norm
 with a bad date must never be dropped quietly. A code that is filled but not text is skipped too, and
 the report shows what it holds; only a blank one is a missing account.
 
+**A description never costs a row its import**, because the amount is in the balance whatever `D`
+says. A number, a date or a boolean becomes its text (`cell::as_description`); a cell with no text to
+take, an error above all, imports as an empty description and is listed in
+`ledger::Imported::undescribed`, which is printed apart from `skipped` because the row is there.
+
 ### `Savings` → goals, buckets, and the recurring goals
 
 Independent blocks, scanned from row 6:
@@ -103,9 +108,10 @@ watch", and collapsing them couples the day either needs to change.
 **Nothing here writes `account.interest_policy`** — it is a judgment about the account, not a sheet
 fact.
 
-**A recurring goal's `P` or `Q` that is filled but cannot be read is refused**, unless the row could
-be a title: text in both is listed as skipped, and text beside a blank is passed over. An entry with
-either cell blank is passed over too.
+**A row below a cadence header with anything in `P` or `Q` is a recurring goal or is listed as
+skipped**, by the goal block's rule: a name alone is a heading, and a name that is blank or cannot be
+read lists its row whatever is beside it. A named row's `P` or `Q` that is filled but cannot be read
+is refused, unless the row could be a title: text with only text or a blank beside it is listed.
 
 The recurring goals' cadence comes from header rows in column O, whose own `P` and `Q` are not read.
 **The workbook's "Biannual" means every two years**, so it maps to `Cadence::Biennial`.
@@ -176,8 +182,8 @@ other two readers.
 **A date is a date only by its cell's number format**: one formatted as a plain number arrives as a
 `Float`, so `date_or_blank` refuses it, as it does a date typed as text. **A date cell holding zero is
 a blank date**, being what a formula pointing at an empty cell returns; calamine would read it as
-1899-12-31. That holds for the date readers alone (`as_date`, `date_or_blank`): `is_blank` still calls
-the cell filled, because zero is a figure where a number belongs. A time with no day is refused.
+1899-12-31. That holds for the date readers alone (`as_date`, `date_or_blank`, `is_blank_date`):
+`is_blank` still calls the cell filled, because zero is a figure where a number belongs. A time with no day is refused.
 
 ## Parity is checked by tests, not a command
 
