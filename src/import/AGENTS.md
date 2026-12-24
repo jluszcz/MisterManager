@@ -35,7 +35,9 @@ The code reaches cells by zero-based index (`at(row, col)`); this is the A1 view
 accounts are keyed by `(code, kind)`. `account::by_code` folds case, so a code the owner typed on the
 Accounts screen meets the one the sheet spells rather than splitting one account across two rows. A
 code already present is skipped. Each new code becomes an account named after itself and nothing else
-(see the root file).
+(see the root file). **A filled cell in either column that is not text is a hard error naming it**
+(`cell::text_or_blank`), a code stored as a number included: it has already lost its leading zeros,
+so it is not converted.
 
 **`H2` is read by nothing.** The pay cadence is one fact stated twice — a count and a length — and two
 cells can disagree; `26` beside `15` is a cadence nobody works. Only the count is imported, and
@@ -50,8 +52,8 @@ point). Nothing is read at `Percent`; `as_percent` is for `tests/savings_from_wo
 normalized on the way in. Opening balances and future-dated rows arrive as ordinary rows.
 
 A row whose date won't parse is reported as skipped only when it carries an amount, a code or a
-description: trailing blank rows inside the used range are normal, but a real row with a bad date
-must never be dropped quietly.
+description, readable or not: trailing blank rows inside the used range are normal, but a real row
+with a bad date must never be dropped quietly.
 
 ### `Savings` → goals, buckets, and the recurring goals
 
@@ -119,6 +121,8 @@ every `Planning` constant above: the sheet states each as a positive claim on th
 (`cell::number_or_blank`), in the bills and in every optional constant above: `"30%"` typed as text,
 or a `#REF!`, is not the owner leaving the cell out. A blank one, an empty or whitespace-only string
 included, writes nothing.
+
+A bill's label is held to the same rule through `cell::text_or_blank`.
 
 **Half a bill row is a hard error**, because a dropped bill inflates the excess the waterfall has to
 allocate. Blank in both columns is the end of the block.

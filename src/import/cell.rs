@@ -112,7 +112,7 @@ fn filled_or_blank<T>(
 
 /// Whether a cell holds nothing a reader of the sheet would see: a formula
 /// returning `""` is as blank as a cell never typed in.
-fn is_blank(value: &Data) -> bool {
+pub fn is_blank(value: &Data) -> bool {
     match value {
         Data::Empty => true,
         Data::String(_) => as_text(value).is_none(),

@@ -255,7 +255,7 @@ fn planning(db: &Db, range: &SheetRange) -> Result<()> {
     ] {
         let mut sort = 0;
         for row in rows {
-            let label = cell::as_text(&at(row, 2));
+            let label = cell::text_or_blank(&at(row, 2), &name(row, 2))?;
             let amount = cents(row, 3)?;
             match (label, amount) {
                 (Some(label), Some(cents)) => {
@@ -676,6 +676,30 @@ mod tests {
                 planning_sheet(&[(6, 2, CellData::String("HOA".to_string())), (6, 3, blank)]);
             let err = planning(&db, &half).unwrap_err().to_string();
             assert!(err.contains("Planning row 7 is half a bill"), "{err}");
+        }
+    }
+
+    #[test]
+    fn a_bill_label_that_is_filled_but_not_text_is_refused_whatever_its_amount() {
+        for (row, cell) in (6..=11).zip(["C7", "C8", "C9", "C10", "C11", "C12"]) {
+            for (label, shown) in [
+                (CellData::Float(2026.0), "2026"),
+                (CellData::Error(CellErrorType::Ref), "#REF!"),
+            ] {
+                for amount in [CellData::Empty, CellData::Float(100.0)] {
+                    let db = db::open_in_memory().unwrap();
+                    let sheet = planning_sheet(&[(row, 2, label.clone()), (row, 3, amount)]);
+
+                    let Err(err) = planning(&db, &sheet) else {
+                        panic!("Planning!{cell} holding {shown} was skipped as though blank");
+                    };
+
+                    assert_eq!(
+                        format!("{err:#}"),
+                        format!("Planning!{cell} is not text: {shown}")
+                    );
+                }
+            }
         }
     }
 }

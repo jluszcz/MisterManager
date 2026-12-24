@@ -1,4 +1,4 @@
-use super::cell::{self, as_i64, as_rate_bp, as_text};
+use super::cell::{self, as_i64, as_rate_bp};
 use super::{SheetRange, Sheets, sheet};
 use crate::db::Db;
 use crate::db::account::{self, Kind};
@@ -34,7 +34,10 @@ fn import_range(db: &Db, range: &SheetRange) -> Result<()> {
     for (column, kind) in [(0usize, Kind::Cash), (2usize, Kind::Credit)] {
         let mut sort = account::list_by_kind(db, kind)?.len() as i64;
         for row in 1..range.height() {
-            let Some(code) = as_text(&at(row, column)) else {
+            // A code typed as digits is refused rather than converted: stored
+            // as a number, `007` is already `7`.
+            let name = cell::name("Constants", row, column);
+            let Some(code) = cell::text_or_blank(&at(row, column), &name)? else {
                 continue;
             };
             if account::by_code(db, &code, kind)?.is_some() {
@@ -222,5 +225,55 @@ mod tests {
             imported(Data::DateTime(date)),
             [NaiveDate::from_ymd_opt(2026, 8, 12); 2]
         );
+    }
+
+    #[test]
+    fn an_account_code_that_is_filled_but_not_text_is_refused_naming_its_cell() {
+        for (col, cell) in [(0, "A2"), (2, "C2")] {
+            for (value, shown) in [
+                (Data::Float(7.0), "7"),
+                (Data::Error(CellErrorType::Ref), "#REF!"),
+            ] {
+                let db = db::open_in_memory().unwrap();
+                let mut sheet = constants_sheet(Data::Float(0.0625), 26);
+                sheet.set_value((1, col), value);
+
+                let Err(err) = import_range(&db, &sheet) else {
+                    panic!("Constants!{cell} holding {shown} was skipped as though blank");
+                };
+
+                assert_eq!(
+                    format!("{err:#}"),
+                    format!("Constants!{cell} is not text: {shown}")
+                );
+            }
+        }
+    }
+
+    /// Neither the column's title in row 1 nor a gap in the list is a code, and
+    /// digits typed as text are one, zeros and all.
+    #[test]
+    fn account_codes_are_imported_around_a_title_and_blank_cells() {
+        for blank in blanks() {
+            let db = db::open_in_memory().unwrap();
+            let mut sheet = constants_sheet(Data::Float(0.0625), 26);
+            for (row, value) in [
+                (0, Data::Int(2026)),
+                (1, Data::String("CHK".into())),
+                (2, blank),
+                (3, Data::String("007".into())),
+            ] {
+                sheet.set_value((row, 0), value);
+            }
+
+            import_range(&db, &sheet).unwrap();
+
+            let codes: Vec<String> = account::list_by_kind(&db, Kind::Cash)
+                .unwrap()
+                .iter()
+                .map(|a| a.code.as_str().to_string())
+                .collect();
+            assert_eq!(codes, ["CHK", "007"]);
+        }
     }
 }
