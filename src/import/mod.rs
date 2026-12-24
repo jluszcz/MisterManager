@@ -222,12 +222,6 @@ fn splits(db: &Db, cells: [Option<BasisPoints>; 3]) -> Result<()> {
     split_profile::set_shares(db, profile.id, shares)
 }
 
-/// A `Planning` cell as the sheet names it: `(24, 5)` is `Planning!F25`.
-/// Nothing is read past column `Z`, so one letter is enough.
-fn planning_cell(row: usize, col: usize) -> String {
-    format!("Planning!{}{}", char::from(b'A' + col as u8), row + 1)
-}
-
 /// Sheet `Planning` -> settings and the `bill` table. Cell references are in
 /// the comments so the mapping can be checked against the workbook.
 fn planning(db: &Db, range: &SheetRange) -> Result<()> {
@@ -235,10 +229,9 @@ fn planning(db: &Db, range: &SheetRange) -> Result<()> {
     // Every cell but `J3:J4` may be blank, and none may be filled with
     // something else: skipped, it would leave its line reading as unconfigured
     // or its split as the profile's.
-    let cents =
-        |row, col| cell::number_or_blank(&at(row, col), &planning_cell(row, col), cell::as_cents);
-    let rate =
-        |row, col| cell::number_or_blank(&at(row, col), &planning_cell(row, col), cell::as_rate_bp);
+    let name = |row, col| cell::name("Planning", row, col);
+    let cents = |row, col| cell::number_or_blank(&at(row, col), &name(row, col), cell::as_cents);
+    let rate = |row, col| cell::number_or_blank(&at(row, col), &name(row, col), cell::as_rate_bp);
 
     for (row, col, cell, setting_key) in [
         (0, 3, "D1", key::PLANNING_TARGET),

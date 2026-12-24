@@ -74,6 +74,12 @@ row inside the block is a bucket missing a figure, and dropping it would skew th
 remainder. The goal block cannot be strict, because text in `A` alone is indistinguishable from a
 heading.
 
+**A filled cell that cannot be read is refused in both blocks**, named with what it holds
+(`cell::number_or_blank`, `cell::text_or_blank`). Only a blank `I` ends the bucket scan. In the goal
+block the row has to be a goal first (`is_heading`): a readable figure or an error in `B` or `C`
+makes it one, while text in both is a repeated header row and is skipped. A named goal row with one
+figure and one blank is skipped too, being the shape of a total.
+
 Each imported balance becomes **one opening allocation** in a single `Import` batch — `Current` is
 derived from the allocation ledger, never stored — which is why `U` never undoes that batch.
 
