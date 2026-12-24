@@ -476,10 +476,11 @@ the code. The same rule governs each module `AGENTS.md` against the code beneath
   `generate_through`) and the ten-year ceiling cap the date it *lands*. So a payment due on a weekend
   `End` is still written on the Monday, and the recurring transaction has not ended until that Monday
   is past. The setting is clamped because every occurrence inside the window is a row written in one
-  transaction. Rows beyond it are untouched, because regeneration only touches rows it owns. All
-  of them limit what is written, not which dates the schedule names, so a correction on a weekend due
-  date stays owned when its Monday is past the window, as does one on a payment just past a weekend
-  `End`.
+  transaction. The release has no upper bound, so regenerating after the window narrows removes the
+  unedited owned rows beyond it, unwritten until the window reaches them again; a correction there
+  stays owned, and an unowned row is untouched. The window, the ceiling and `End` limit what is
+  written, not which dates the schedule names, so a correction on a weekend due date stays owned when
+  its Monday is past the window, as does one on a payment just past a weekend `End`.
 - **A recurring transaction with `to_account_id` is a transfer, and `cents` is then a magnitude**,
   each leg signed by `txn::transfer_legs` — the table a typed `t` is signed by. An owned row
   accounts for at most one leg of the occurrence on its date, whichever account it has been moved

@@ -794,8 +794,8 @@ mod tests {
     }
 
     /// Step 1b is bounded by the run's own horizon, so shrinking the horizon
-    /// does not sweep up rows beyond it as a side effect. They are out of
-    /// this run's reach, not stranded.
+    /// does not sweep up corrections beyond it as a side effect. They are out
+    /// of this run's reach, not stranded.
     #[test]
     fn a_correction_beyond_a_shrunken_horizon_is_left_owned() {
         let (db, checking, id) = fresh();
@@ -813,6 +813,35 @@ mod tests {
             .unwrap();
         assert_eq!(beyond.recurring_txn_id, Some(id));
         assert!(beyond.edited);
+    }
+
+    /// The release has no upper bound, so an unedited row past the narrowed
+    /// window is taken back and not written again until the window reaches it.
+    /// The correction and the row no rule owns are left as they stand.
+    #[test]
+    fn narrowing_the_window_removes_only_the_unedited_rows_owned_beyond_it() {
+        let (db, checking, id) = fresh();
+        write(&db, checking, day(2026, 11, 2), -300_000, "Mortgage");
+        write(&db, checking, day(2026, 10, 1), -5_000, "Groceries");
+        regenerate(&db, id, today()).unwrap();
+        let wide = sorted_contents(&db);
+        let october = (day(2026, 10, 1), checking, Cents(-120_000), false, Some(id));
+        assert!(wide.contains(&october));
+        setting::set(&db, key::RECURRING_TXN_HORIZON_MONTHS, 1).unwrap();
+
+        regenerate(&db, id, today()).unwrap();
+
+        assert_eq!(
+            sorted_contents(&db),
+            vec![
+                (day(2026, 9, 1), checking, Cents(-120_000), false, Some(id)),
+                (day(2026, 10, 1), checking, Cents(-5_000), false, None),
+                (day(2026, 11, 2), checking, Cents(-300_000), true, Some(id)),
+            ]
+        );
+
+        regenerate(&db, id, day(2026, 9, 1)).unwrap();
+        assert_eq!(sorted_contents(&db), wide);
     }
 
     /// The workbook holds the 11-01 mortgage on the Sunday it was due. That
