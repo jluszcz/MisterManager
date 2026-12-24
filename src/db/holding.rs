@@ -85,6 +85,7 @@ fn next_sort(held: &[Holding]) -> i64 {
 /// the whole of the column's story, [`next_sort`] is the append, and
 /// [`update`] owes it the same when it moves a holding between accounts.
 pub fn insert(db: &Db, account_id: AccountId, ticker: &str, balance: Cents) -> Result<HoldingId> {
+    account::ensure_open(db, account_id)?;
     let owner = account::get(db, account_id)?;
     ensure!(
         owner.kind == Kind::Investment,
@@ -183,6 +184,7 @@ pub fn update(
     ticker: &str,
     balance: Cents,
 ) -> Result<()> {
+    account::ensure_open(db, account_id)?;
     let owner = account::get(db, account_id)?;
     ensure!(
         owner.kind == Kind::Investment,
@@ -657,5 +659,29 @@ mod tests {
         let db = crate::db::open_in_memory().unwrap();
         assert!(list(&db).unwrap().is_empty());
         assert!(tickers(&db).unwrap().is_empty());
+    }
+
+    #[test]
+    fn no_fund_goes_into_an_archived_account() {
+        let db = crate::db::open_in_memory().unwrap();
+        let archived = account(&db);
+        let open = account::insert(
+            &db,
+            "BRK",
+            "Holdings",
+            Kind::Investment,
+            1,
+            Some(TaxTreatment::Taxable),
+        )
+        .unwrap();
+        let held = insert(&db, open, "USM", Cents(100)).unwrap();
+        account::set_archived(&db, archived, true).unwrap();
+
+        for err in [
+            insert(&db, archived, "USB", Cents(100)).unwrap_err(),
+            update(&db, held, archived, "USM", Cents(100)).unwrap_err(),
+        ] {
+            assert!(err.to_string().contains("Long Haul is archived"), "{err}");
+        }
     }
 }

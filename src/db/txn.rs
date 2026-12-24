@@ -1,7 +1,7 @@
 use super::date::{self, iso};
 use super::{AccountId, Db, RecurringTxnId, TxnId};
 use crate::calc::Month;
-use crate::db::account::Kind;
+use crate::db::account::{self, Kind};
 use crate::money::Cents;
 use anyhow::{Context, Result, ensure};
 use chrono::NaiveDate;
@@ -192,7 +192,12 @@ impl Txn {
 /// regeneration either clobbers corrections or refuses to touch anything and
 /// stops being useful. Rows with a null `recurring_txn_id` are unaffected —
 /// nothing regenerates them.
+///
+/// Refused where either the row's account or the one it is moved to is
+/// archived: both balances change.
 pub fn update(db: &Db, id: TxnId, txn: &NewTxn) -> Result<()> {
+    account::ensure_open(db, get(db, id)?.account_id)?;
+    account::ensure_open(db, txn.account_id)?;
     let changed = db.conn.execute(
         "UPDATE txn
             SET date = ?2, cents = ?3, account_id = ?4, description = ?5,
@@ -211,6 +216,7 @@ pub fn update(db: &Db, id: TxnId, txn: &NewTxn) -> Result<()> {
 }
 
 pub fn delete(db: &Db, id: TxnId) -> Result<()> {
+    account::ensure_open(db, get(db, id)?.account_id)?;
     let removed = db
         .conn
         .execute("DELETE FROM txn WHERE id = ?1", params![id])?;
@@ -240,6 +246,7 @@ pub fn balances_at(db: &Db, date: NaiveDate) -> Result<Vec<(AccountId, Cents)>> 
 }
 
 pub fn insert(db: &Db, txn: &NewTxn) -> Result<TxnId> {
+    account::ensure_open(db, txn.account_id)?;
     db.conn.execute(
         "INSERT INTO txn (date, cents, account_id, description, recurring_txn_id)
          VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -1629,5 +1636,32 @@ mod tests {
                 .remove(0);
             assert_eq!(payment_counterpart(&db, &leg).unwrap(), None);
         }
+    }
+
+    #[test]
+    fn no_row_is_written_to_moved_or_deleted_from_an_archived_account() {
+        let (db, checking, savings, _) = fixture();
+        let row = |account_id| NewTxn {
+            date: day(2026, 8, 1),
+            cents: Cents(100),
+            account_id,
+            description: "row".to_string(),
+            recurring_txn_id: None,
+        };
+        let old = insert(&db, &row(savings)).unwrap();
+        let elsewhere = insert(&db, &row(checking)).unwrap();
+        account::set_archived(&db, savings, true).unwrap();
+
+        let refused = |r: Result<()>| {
+            let err = r.unwrap_err().to_string();
+            assert!(err.contains("Rainy Day is archived"), "{err}");
+        };
+        refused(insert(&db, &row(savings)).map(drop));
+        refused(update(&db, old, &row(savings)));
+        refused(update(&db, old, &row(checking)));
+        refused(update(&db, elsewhere, &row(savings)));
+        refused(delete(&db, old));
+        assert_eq!(get(&db, old).unwrap().account_id, savings);
+        assert_eq!(get(&db, elsewhere).unwrap().account_id, checking);
     }
 }
