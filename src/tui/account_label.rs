@@ -233,6 +233,12 @@ mod tests {
             // is uncolored regardless of a demo.
             ("tui/app/accounts.rs", "new.name.as_str()"),
             ("tui/app/accounts.rs", "edit.name.as_str()"),
+            // The two `c` reports, and the panel naming what it refused. Prose
+            // for the same reason, masked the same way.
+            (
+                "tui/app/accounts.rs",
+                "crate::demo::text(account.name.as_str())",
+            ),
             // Prefills a description with the card's code. Not a display of an
             // account: it seeds an editable field the owner then owns.
             ("tui/ledger_form.rs", "{} Payment"),

@@ -174,7 +174,7 @@ impl App {
     /// Opens on the account the screen is filtered to, or on the first
     /// investment account when the filter is All.
     fn open_add_holding(&mut self) -> Result<()> {
-        let accounts = account::list_by_kind(&self.db, Kind::Investment)?;
+        let accounts = account::list_open_by_kind(&self.db, Kind::Investment)?;
         let preselected = self.funds.filter_account();
         self.modal = Some(Modal::Holding(HoldingForm::add(accounts, preselected)?));
         Ok(())
@@ -184,7 +184,7 @@ impl App {
         let Some(row) = self.funds.selected().cloned() else {
             return self.nothing_selected();
         };
-        let accounts = account::list_by_kind(&self.db, Kind::Investment)?;
+        let accounts = account::list_open_by_kind(&self.db, Kind::Investment)?;
         self.modal = Some(Modal::Holding(HoldingForm::edit(accounts, &row)?));
         Ok(())
     }
@@ -243,7 +243,7 @@ impl App {
     }
 
     pub(super) fn reload_funds(&mut self) -> Result<()> {
-        let accounts = account::list_by_kind(&self.db, Kind::Investment)?;
+        let accounts = account::list_open_by_kind(&self.db, Kind::Investment)?;
         self.funds.set_accounts(accounts.clone());
         self.funds
             .set_targets(crate::fund::targets_from_db(&self.db, self.today)?);

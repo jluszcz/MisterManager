@@ -168,7 +168,7 @@ impl App {
     /// the filter is All, and on [`App::entry_date`] -- today, until a row
     /// has been added this session.
     fn open_add(&mut self) -> Result<()> {
-        let accounts = account::list_by_kind(&self.db, self.kind())?;
+        let accounts = account::list_open_by_kind(&self.db, self.kind())?;
         let preselected = self.ledger().selected_account();
         self.modal = Some(Modal::Txn(TxnForm::add(
             accounts,
@@ -182,7 +182,8 @@ impl App {
         let Some(row) = self.ledger().selected().cloned() else {
             return self.nothing_selected();
         };
-        let accounts = account::list_by_kind(&self.db, self.kind())?;
+        let accounts = account::list_open_by_kind(&self.db, self.kind())?;
+        account::ensure_open(&self.db, row.account_id)?;
         let mut form = TxnForm::edit(accounts, self.today, &row)?;
         // A payment's legs are edited together by default, so they cannot
         // disagree with each other or with the goal the payment was deducted

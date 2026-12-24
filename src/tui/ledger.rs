@@ -97,6 +97,8 @@ impl Window {
 /// database.
 pub struct Ledger {
     kind: Kind,
+    /// Every account of the kind, archived ones included: a past row is named
+    /// off this list. `Tab` steps over the archived ones.
     accounts: Vec<Account>,
     /// `None` is the All filter; `Some(i)` indexes `accounts`.
     account: Option<usize>,
@@ -151,12 +153,13 @@ impl Ledger {
     /// The filter is a *position* in this list, and the Accounts screen can
     /// rename, re-band and reorder -- so carrying the index across would
     /// silently point it at a different account. What the filter means is an
-    /// id, so that is what is carried; an account that has gone falls back to
-    /// All, which is the filter that needs no account to exist.
+    /// id, so that is what is carried; an account that has gone, or been
+    /// archived, falls back to All, which is the filter that needs no account to exist.
     pub fn set_accounts(&mut self, accounts: Vec<Account>) {
         let selected = self.selected_account();
         self.accounts = accounts;
-        self.account = selected.and_then(|id| self.accounts.iter().position(|a| a.id == id));
+        self.account =
+            selected.and_then(|id| self.accounts.iter().position(|a| a.id == id && !a.archived));
     }
 
     /// Take the data's date range, refreshed after every write.
@@ -208,22 +211,15 @@ impl Ledger {
     /// `Tab`: All → each account of this kind → All. The per-card Credit view
     /// the parent design asks for is this filter, not a screen per card.
     pub fn next_account(&mut self) {
-        self.account = match self.account {
-            None if self.accounts.is_empty() => None,
-            None => Some(0),
-            Some(i) if i + 1 < self.accounts.len() => Some(i + 1),
-            Some(_) => None,
-        };
+        let from = self.account.map_or(0, |i| i + 1);
+        self.account = (from..self.accounts.len()).find(|i| !self.accounts[*i].archived);
     }
 
     /// `BackTab`: the same cycle the other way — All → the last account of
     /// this kind → its predecessor → All.
     pub fn previous_account(&mut self) {
-        self.account = match self.account {
-            None => self.accounts.len().checked_sub(1),
-            Some(0) => None,
-            Some(i) => Some(i - 1),
-        };
+        let until = self.account.unwrap_or(self.accounts.len());
+        self.account = (0..until).rfind(|i| !self.accounts[*i].archived);
     }
 
     /// `Esc`: back out of both filters at once -- to All, and to the window

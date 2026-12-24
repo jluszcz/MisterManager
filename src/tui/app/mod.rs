@@ -870,6 +870,7 @@ impl App {
             ],
             Screen::Accounts => vec![
                 ("e", self.accounts.selected().is_some()),
+                ("c", self.accounts.selected().is_some()),
                 ("⇧↑↓", self.accounts.selected().is_some()),
             ],
             Screen::Retirement => vec![],
@@ -3164,7 +3165,7 @@ mod tests {
                 Topic::RecurringGoals,
                 &["[ ]", "Esc", "/", "a", "e", "d", "s", "l"],
             ),
-            (Topic::Accounts, &["a", "e", "⇧↑↓"]),
+            (Topic::Accounts, &["a", "e", "c", "⇧↑↓"]),
             (Topic::Retirement, &["[ ]", "{ }", "w", "Esc", "←/→", "e"]),
         ];
         assert_documented(&handlers);

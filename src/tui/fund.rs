@@ -160,6 +160,9 @@ impl Funds {
     /// nothing until `Tab` or `Esc`-equivalent cycling moves off it.
     pub fn set_accounts(&mut self, accounts: Vec<account::Account>) {
         self.accounts = accounts;
+        self.account = self
+            .account
+            .filter(|id| self.accounts.iter().any(|a| a.id == *id));
     }
 
     /// Take every holding across every investment account, already priced

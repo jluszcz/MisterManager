@@ -1194,7 +1194,8 @@ impl CardPayment {
 ///
 /// The match has to hold from both legs: a pair seen as one from only one
 /// side is a pair [`adjust_payment`]'s re-check, made from the cash leg,
-/// would refuse.
+/// would refuse. So is a pair with a leg in an archived account, which nothing
+/// may write to: the other leg is still a row of its own.
 pub fn card_payment(db: &Db, leg: &txn::Txn) -> Result<Option<CardPayment>> {
     let Some(other) = txn::payment_counterpart(db, leg)? else {
         return Ok(None);
@@ -1202,7 +1203,11 @@ pub fn card_payment(db: &Db, leg: &txn::Txn) -> Result<Option<CardPayment>> {
     if txn::payment_counterpart(db, &other)?.map(|t| t.id) != Some(leg.id) {
         return Ok(None);
     }
-    let leg_is_cash = account::get(db, leg.account_id)?.kind == account::Kind::Cash;
+    let account = account::get(db, leg.account_id)?;
+    if account.archived || account::get(db, other.account_id)?.archived {
+        return Ok(None);
+    }
+    let leg_is_cash = account.kind == account::Kind::Cash;
     let (cash, card) = if leg_is_cash {
         (leg.clone(), other)
     } else {
@@ -3105,6 +3110,19 @@ mod tests {
         card_payment(db, &leg)
             .unwrap()
             .expect("the card leg is a payment's")
+    }
+
+    /// Editing both legs would write to the archived one, so the pair is
+    /// offered as two lone rows instead.
+    #[test]
+    fn a_payment_with_a_leg_in_an_archived_account_is_not_recognised() {
+        let (db, savings, card, _, payment) = paid();
+        for id in [savings, card] {
+            account::set_archived(&db, id, true).unwrap();
+            assert_eq!(card_payment(&db, &payment.cash).unwrap(), None);
+            assert_eq!(card_payment(&db, &payment.card).unwrap(), None);
+            account::set_archived(&db, id, false).unwrap();
+        }
     }
 
     /// `payment` restated at `cents`, its date and description unchanged.

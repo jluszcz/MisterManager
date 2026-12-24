@@ -126,9 +126,12 @@ impl Overview {
         // and it is the half that still holds for a row whose `grp` and
         // `kind` have come apart, which the schema constrains separately and
         // only `account::set_group` refuses.
+        //
+        // An archived account is left out too, and moves no subtotal: it had
+        // to hold nothing to be archived, and nothing writes to it since.
         let accounts: Vec<_> = account::list(db)?
             .into_iter()
-            .filter(|a| a.kind != Kind::Investment)
+            .filter(|a| a.kind != Kind::Investment && !a.archived)
             .collect();
         let mut bands: Vec<Band> = Vec::new();
         for group in Group::ALL {

@@ -1113,7 +1113,8 @@ pub fn container_excess(db: &Db, container_account_id: AccountId) -> Result<Cent
     Ok(held - Cents(allocated))
 }
 
-/// The accounts that hold goals, in `account::list` order.
+/// The accounts that hold goals, in `account::list` order. An archived one is
+/// left out: every goal in it is closed.
 ///
 /// Overview reconciles each container's held cash against its allocations.
 /// An account with no goals has nothing to reconcile, and running the check
@@ -1122,6 +1123,7 @@ pub fn containers(db: &Db) -> Result<Vec<AccountId>> {
     let mut stmt = db.conn.prepare(
         "SELECT DISTINCT g.container_account_id
            FROM goal g JOIN account a ON a.id = g.container_account_id
+          WHERE a.archived = 0
           ORDER BY a.kind, a.sort, a.code",
     )?;
     let rows = stmt.query_map([], |r| r.get(0))?;
