@@ -1,4 +1,4 @@
-use super::cell::{self, as_cents, as_date, as_text};
+use super::cell::{self, as_cents, as_text};
 use super::{SheetRange, Sheets, sheet};
 use crate::db::account::{self, Account};
 use crate::db::goal::{self, NewGoal};
@@ -436,7 +436,29 @@ fn import_range(
         let (Some(name), Some(cadence)) = (label, cadence) else {
             continue;
         };
-        let (Some(date), Some(amount)) = (as_date(&at(row, 15)), as_cents(&at(row, 16))) else {
+        let (due, amount) = (at(row, 15), at(row, 16));
+        let (due_cell, amount_cell) = (
+            cell::name("Savings", row, 15),
+            cell::name("Savings", row, 16),
+        );
+        // Text with nothing readable beside it may be a title rather than an
+        // entry, so it never stops the import.
+        match (as_text(&due), as_text(&amount)) {
+            (Some(_), Some(_)) => {
+                report.skipped.push(format!(
+                    "{due_cell}: unreadable date: {}",
+                    cell::shown(&due)
+                ));
+                continue;
+            }
+            (Some(_), None) if cell::is_blank(&amount) => continue,
+            (None, Some(_)) if cell::is_blank(&due) => continue,
+            _ => {}
+        }
+        let (Some(date), Some(amount)) = (
+            cell::date_or_blank(&due, &due_cell)?,
+            cell::number_or_blank(&amount, &amount_cell, as_cents)?,
+        ) else {
             continue;
         };
         recurring_goal::insert(
@@ -1069,5 +1091,117 @@ mod tests {
                 [("Alpha".to_string(), Cents::from_dollars(100))]
             );
         }
+    }
+
+    fn date(serial: f64) -> Data {
+        Data::DateTime(ExcelDateTime::new(
+            serial,
+            ExcelDateTimeType::DateTime,
+            false,
+        ))
+    }
+
+    /// The recurring block's header, `cells` on row 3 under it, and an entry
+    /// on row 4 that has to come in past them: what is imported, and what is
+    /// listed as skipped.
+    fn import_recurring(cells: [Data; 3]) -> Result<(Vec<String>, Vec<String>)> {
+        let mut sheet = row(1, 14, [text("Annual Goals"), text("Date"), text("Amount")]);
+        sheet.extend(row(2, 14, cells));
+        sheet.extend(row(3, 14, [text("Tires"), date(46246.0), Data::Int(75)]));
+
+        let db = crate::db::open_in_memory().unwrap();
+        let (_, report) = import_into(&db, sheet)?;
+        let mut names: Vec<_> = recurring_goal::list(&db)?
+            .into_iter()
+            .map(|e| e.name)
+            .collect();
+        names.sort();
+        Ok((names, report.skipped))
+    }
+
+    #[test]
+    fn a_recurring_goal_cell_that_is_filled_but_cannot_be_read_is_refused_naming_it() {
+        let error = || Data::Error(CellErrorType::Ref);
+        for (due, amount, expected) in [
+            (
+                text("March"),
+                Data::Int(50),
+                "Savings!P3 is not a date: \"March\"",
+            ),
+            (
+                Data::Float(46246.0),
+                Data::Int(50),
+                "Savings!P3 is not a date: 46246",
+            ),
+            (error(), Data::Int(50), "Savings!P3 is not a date: #REF!"),
+            (error(), Data::Empty, "Savings!P3 is not a date: #REF!"),
+            (
+                date(46246.0),
+                text("$50"),
+                "Savings!Q3 is not a number: \"$50\"",
+            ),
+            (date(46246.0), error(), "Savings!Q3 is not a number: #REF!"),
+        ] {
+            match import_recurring([text("Gifts"), due, amount]) {
+                Err(err) => assert_eq!(format!("{err:#}"), expected),
+                Ok(held) => panic!("imported without a word, holding {held:?}"),
+            }
+        }
+    }
+
+    /// Titles over the columns and an entry typed wholly as text look the
+    /// same, so neither stops the import and neither goes unsaid.
+    #[test]
+    fn a_recurring_goal_row_of_text_alone_is_listed_as_skipped() {
+        for (due, amount) in [("Date", "Amount"), ("March", "$50")] {
+            assert_eq!(
+                import_recurring([text("Gifts"), text(due), text(amount)]).unwrap(),
+                (
+                    vec!["Tires".to_string()],
+                    vec![format!("Savings!P3: unreadable date: {due:?}")]
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn a_recurring_goal_with_a_blank_date_or_amount_is_skipped() {
+        for blank in blanks() {
+            for (due, amount) in [
+                (blank.clone(), blank.clone()),
+                (date(46246.0), blank.clone()),
+                (blank.clone(), Data::Int(50)),
+                (date(0.0), Data::Int(50)),
+                (text("Date"), blank.clone()),
+                (blank, text("Amount")),
+            ] {
+                assert_eq!(
+                    import_recurring([text("Gifts"), due, amount]).unwrap(),
+                    (vec!["Tires".to_string()], vec![])
+                );
+            }
+        }
+    }
+
+    /// Nothing above the first cadence header is part of the block, and a
+    /// cadence header's own titles are not an entry's cells.
+    #[test]
+    fn recurring_goals_are_read_from_under_a_cadence_header_only() {
+        let mut sheet = row(0, 14, [text("Notes"), text("anything"), Data::Int(5)]);
+        sheet.extend(row(
+            1,
+            14,
+            [text("Biannual Goals"), text("Date"), Data::Int(5)],
+        ));
+        sheet.extend(row(2, 14, [text("Tires"), date(46246.0), Data::Int(75)]));
+
+        let db = crate::db::open_in_memory().unwrap();
+        import_into(&db, sheet).unwrap();
+
+        let entries = recurring_goal::list(&db).unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].name, "Tires");
+        assert_eq!(entries[0].month, 8);
+        assert_eq!(entries[0].cadence, Cadence::Biennial);
     }
 }

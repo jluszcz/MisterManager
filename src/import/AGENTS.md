@@ -103,8 +103,12 @@ watch", and collapsing them couples the day either needs to change.
 **Nothing here writes `account.interest_policy`** — it is a judgment about the account, not a sheet
 fact.
 
-The recurring goals' cadence comes from header rows in column O. **The workbook's "Biannual" means
-every two years**, so it maps to `Cadence::Biennial`.
+**A recurring goal's `P` or `Q` that is filled but cannot be read is refused**, unless the row could
+be a title: text in both is listed as skipped, and text beside a blank is passed over. An entry with
+either cell blank is passed over too.
+
+The recurring goals' cadence comes from header rows in column O, whose own `P` and `Q` are not read.
+**The workbook's "Biannual" means every two years**, so it maps to `Cadence::Biennial`.
 
 ### `Planning` → settings and `bill`
 
