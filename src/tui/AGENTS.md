@@ -400,12 +400,14 @@ or a result would expire on the frame it appeared in.
   - The Accounts screen's `Code` column — plain on purpose, since the next cell names the account in
     colour.
   - The Accounts form's `Name` and `Code` fields.
-  - The reconcile status line, and the Accounts screen's added/saved status lines.
+  - The reconcile status line, and the Accounts screen's added/saved and archived/back status lines.
+  - The heading of the panel listing why an account cannot be archived (`app/accounts.rs`).
   - `TransferField::Description`'s `<CODE> Payment` prefill.
   - `TransferForm::commit`'s same-account refusal.
   - `spread_container`'s and `transfer::diagnose`'s ambiguous-plug prose (two separate draws).
-  - `account::checking`'s ambiguous-band, `account::insert`'s duplicate-code and
-    `account::set_tax_treatment`'s wrong-kind refusals.
+  - `account::checking`'s ambiguous-band, `account::insert`'s duplicate-code,
+    `account::set_tax_treatment`'s wrong-kind, and `account::ensure_open`'s and `archive::archive`'s
+    archiving refusals.
   - The Funds delete confirmation's label.
   - `holding::insert`'s and `holding::update`'s wrong-kind and duplicate-ticker refusals.
 - **A rename has to reach the screens that cache an account list** — `App::reload_accounts`, run
