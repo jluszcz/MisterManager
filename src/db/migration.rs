@@ -555,6 +555,14 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         // not say reliably which of them its ending wrote.
         data: None,
     },
+    Migration {
+        version: 26,
+        // An account out of use, kept for the rows that name it.
+        sql: "ALTER TABLE account ADD COLUMN archived INTEGER NOT NULL DEFAULT 0 \
+          CHECK (archived IN (0, 1))",
+        // Nothing to move: every account is in use until the owner says not.
+        data: None,
+    },
 ];
 
 /// Arm 23's data half: the three stored splits become the one active

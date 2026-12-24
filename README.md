@@ -364,6 +364,11 @@ the Planning `Investment` line is bought into that account, which is where the
 Funds screen recommends funds from. One account at a time answers for it, and
 it survives a `--replace` the way the two money-form defaults do.
 
+**`c` on screen `0` archives an account you no longer use**, and `c` again brings it back. It leaves
+the Overview and every form, while its past rows stay on the ledgers under its name and can no longer
+be changed. It is refused while the account holds a balance or anything still uses it, and the reasons
+are listed. An archived account that a `--replace` leaves in use comes back, and `mm import` says so.
+
 An account the workbook does not name is yours to create there too: `a` asks a
 code, a kind and a name, and writes the same row an import would — default
 band, no color, last among its kind. The code is asked there and nowhere else,

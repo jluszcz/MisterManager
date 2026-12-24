@@ -96,7 +96,13 @@ pub struct Row {
     ///
     /// [`key::INVESTMENT_ACCOUNT`]: crate::db::setting::key::INVESTMENT_ACCOUNT
     pub invests: bool,
+    /// Out of use. Its band means nothing while it is, so the `Band` column
+    /// says this instead.
+    pub archived: bool,
 }
+
+/// What the `Band` column says of an archived account.
+const ARCHIVED: &str = "archived";
 
 /// What the `Default` column and field say of the account the Planning
 /// `Investment` line buys into.
@@ -942,7 +948,10 @@ fn widths() -> [Constraint; 7] {
     [
         Constraint::Length(CODE_WIDTH),
         Constraint::Min(16),
-        label_width("Band", Group::ALL.iter().map(|g| g.label())),
+        label_width(
+            "Band",
+            Group::ALL.iter().map(|g| g.label()).chain([ARCHIVED]),
+        ),
         label_width("Interest", InterestPolicy::ALL.iter().map(|p| p.label())),
         label_width("Savings", SavingsBlock::ALL.iter().map(|b| b.label())),
         label_width("Tax", tax_labels()),
@@ -963,7 +972,10 @@ pub(super) fn render(frame: &mut Frame, area: Rect, accounts: &Accounts) -> View
             TableRow::new(vec![
                 Cell::from(crate::demo::text(&r.code).into_owned()),
                 account_cell(&r.account),
-                Cell::from(r.group.label()),
+                Cell::from(match r.archived {
+                    true => ARCHIVED,
+                    false => r.group.label(),
+                }),
                 // Only a cash account holds goals, so only a cash account has
                 // an interest posting to divide.
                 Cell::from(match r.kind {
@@ -1035,6 +1047,7 @@ mod tests {
             tax_treatment: None,
             retirement: false,
             tax_free: None,
+            archived: false,
         }];
         Row {
             account: super::super::Account::named(&accounts, AccountId(id)),
@@ -1047,6 +1060,7 @@ mod tests {
             block: None,
             defaults: Vec::new(),
             invests: false,
+            archived: false,
         }
     }
 
@@ -1075,6 +1089,7 @@ mod tests {
             tax_treatment: None,
             retirement: false,
             tax_free: None,
+            archived: false,
         }
     }
 
@@ -2091,6 +2106,7 @@ mod savings_block_tests {
             tax_treatment: None,
             retirement: false,
             tax_free: None,
+            archived: false,
         }
     }
 

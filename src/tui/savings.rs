@@ -83,8 +83,11 @@ impl Savings {
         self.accounts = accounts;
     }
 
+    /// Take the containers `Tab` cycles. A filter on one that has gone falls
+    /// back to All rather than showing an empty list under its name.
     pub fn set_containers(&mut self, containers: Vec<AccountId>) {
         self.containers = containers;
+        self.container = self.container.filter(|id| self.containers.contains(id));
         self.refilter();
     }
 

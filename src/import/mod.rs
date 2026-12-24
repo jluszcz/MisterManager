@@ -46,6 +46,7 @@ fn from_a1(range: SheetRange) -> SheetRange {
     }
 }
 
+use crate::archive;
 use crate::db::account;
 use crate::db::setting::key;
 use crate::db::{self, AccountId, Db, bill, setting, split_profile};
@@ -79,6 +80,9 @@ pub enum Report {
 pub struct Full {
     pub ledger: ledger::Imported,
     pub savings: savings::Imported,
+    /// The archived accounts this run brought back, because it left them
+    /// holding something.
+    pub unarchived: Vec<AccountId>,
 }
 
 /// Import, in dependency order: accounts and settings, then the ledgers, then
@@ -104,6 +108,7 @@ pub fn import_all(db: &Db, path: &Path, today: NaiveDate, replace: bool) -> Resu
     let mut sheets = open(path)?;
 
     db.transaction(|db| {
+        let archived = lift_archived(db)?;
         // Read before the clear, not after: `setting` *is* an imported table,
         // so a `--replace` takes the mapping with it. The accounts it names
         // are not, so what is read here is still true afterwards.
@@ -144,15 +149,16 @@ pub fn import_all(db: &Db, path: &Path, today: NaiveDate, replace: bool) -> Resu
         }
 
         let Some(containers) = containers else {
-            return Ok(Report::AccountsOnly {
-                // What the sheet can name, which is what "imported" means on
-                // the line this count goes into. `Constants` carries cash and
-                // credit codes and nothing else, so an investment account is
-                // one the owner made on the Accounts screen and `account`
-                // being in `PRESERVED_TABLES` is what kept it -- counting it
-                // here would report it as something this run wrote.
-                accounts: account::list_ledger(db)?.len(),
-            });
+            // What the sheet can name, which is what "imported" means on the
+            // line this count goes into. `Constants` carries cash and credit
+            // codes and nothing else, so an investment account is one the
+            // owner made on the Accounts screen and `account` being in
+            // `PRESERVED_TABLES` is what kept it -- counting it here would
+            // report it as something this run wrote. Counted before any is
+            // archived again, since `list_ledger` leaves those out.
+            let accounts = account::list_ledger(db)?.len();
+            restore_archived(db, &archived, today)?;
+            return Ok(Report::AccountsOnly { accounts });
         };
         savings::set_containers(db, &containers)?;
 
@@ -161,8 +167,42 @@ pub fn import_all(db: &Db, path: &Path, today: NaiveDate, replace: bool) -> Resu
         let ledger = ledger::import(db, &mut sheets)?;
         let savings = savings::import(db, &mut sheets, today, &containers)?;
 
-        Ok(Report::Full(Full { ledger, savings }))
+        Ok(Report::Full(Full {
+            ledger,
+            savings,
+            unarchived: restore_archived(db, &archived, today)?,
+        }))
     })
+}
+
+/// Open every archived account for the length of the import, and say which
+/// they were.
+///
+/// An archived account refuses every write, and the sheet goes on holding its
+/// history.
+fn lift_archived(db: &Db) -> Result<Vec<AccountId>> {
+    let mut lifted = Vec::new();
+    for account in account::list(db)?.into_iter().filter(|a| a.archived) {
+        account::set_archived(db, account.id, false)?;
+        lifted.push(account.id);
+    }
+    Ok(lifted)
+}
+
+/// Archive again what [`lift_archived`] opened, and say which could not be.
+///
+/// The rows a `--replace` drops may be the ones that emptied the account, and
+/// one archived over a balance would leave Net short with nothing to show why.
+fn restore_archived(db: &Db, lifted: &[AccountId], today: NaiveDate) -> Result<Vec<AccountId>> {
+    let mut left_open = Vec::new();
+    for &id in lifted {
+        if archive::blockers(db, id, today)?.is_empty() {
+            account::set_archived(db, id, true)?;
+        } else {
+            left_open.push(id);
+        }
+    }
+    Ok(left_open)
 }
 
 /// The account each money form's `From` opens on, read before a `--replace`
@@ -778,5 +818,57 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// `CHK` in use, and `CC1` archived with nothing in it.
+    fn with_an_archived_card() -> (Db, AccountId) {
+        let db = db::open_in_memory().unwrap();
+        account::insert(&db, "CHK", "Everyday", account::Kind::Cash, 0, None).unwrap();
+        let card = account::insert(&db, "CC1", "Card One", account::Kind::Credit, 0, None).unwrap();
+        account::set_archived(&db, card, true).unwrap();
+        (db, card)
+    }
+
+    fn charge(db: &Db, account_id: AccountId, date: NaiveDate, cents: i64) {
+        db::txn::insert(
+            db,
+            &db::txn::NewTxn {
+                date,
+                cents: Cents(cents),
+                account_id,
+                description: "row".to_string(),
+                recurring_txn_id: None,
+            },
+        )
+        .unwrap();
+    }
+
+    /// The sheet holds an archived account's history, so its rows have to go
+    /// in, and an account they leave empty goes back to being archived.
+    #[test]
+    fn an_archived_account_takes_its_old_rows_and_stays_archived() {
+        let (db, card) = with_an_archived_card();
+        let today = crate::test_support::day(2026, 8, 12);
+
+        let lifted = lift_archived(&db).unwrap();
+        assert_eq!(lifted, [card]);
+        charge(&db, card, crate::test_support::day(2026, 1, 1), 500);
+        charge(&db, card, crate::test_support::day(2026, 2, 1), -500);
+
+        assert!(restore_archived(&db, &lifted, today).unwrap().is_empty());
+        assert!(account::get(&db, card).unwrap().archived);
+    }
+
+    /// Left archived, its balance would be missing from Net.
+    #[test]
+    fn an_archived_account_the_import_gives_a_balance_comes_back() {
+        let (db, card) = with_an_archived_card();
+        let today = crate::test_support::day(2026, 8, 12);
+
+        let lifted = lift_archived(&db).unwrap();
+        charge(&db, card, crate::test_support::day(2026, 1, 1), 500);
+
+        assert_eq!(restore_archived(&db, &lifted, today).unwrap(), [card]);
+        assert!(!account::get(&db, card).unwrap().archived);
     }
 }

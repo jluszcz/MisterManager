@@ -265,6 +265,12 @@ the code. The same rule governs each module `AGENTS.md` against the code beneath
 - **`account.grp` subdivides `account.kind`, and `set_group` is what holds them together.** The
   schema constrains the columns separately, so a cash row could claim the credit band and be
   subtotalled into the wrong half of Net. (`grp`, not `group`: `GROUP` is a SQL keyword.)
+- **An archived account holds nothing and nothing can write to it**, which is what lets the Overview
+  drop it without moving Net. `archive::blockers` decides, and every writer of a row, goal, holding or
+  rule calls `account::ensure_open`; a new one owes the same, and a new setting naming an account owes
+  a blocker. `account::list` and `list_by_kind` still return it, because past rows are named off
+  them; a form takes `list_ledger` or `list_open_by_kind`. The import lifts the flag while it runs and
+  leaves off any account it gave a balance.
 - **Investment-only columns.** `tax_treatment` is present exactly when the kind is `investment`;
   `retirement` may be set only there. Each has one writer and the schema's paired `CHECK` as
   backstop. **An investment account is banded off the Overview** and nothing sums its holdings into

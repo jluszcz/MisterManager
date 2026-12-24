@@ -54,6 +54,12 @@ impl App {
             return self.nothing_selected();
         };
         let found = recurring_txn::get(&self.db, row.recurring_txn_id)?;
+        // The form offers open accounts only, and would open on another one in
+        // place of an archived one.
+        account::ensure_open(&self.db, found.account_id)?;
+        if let Some(to) = found.to_account_id {
+            account::ensure_open(&self.db, to)?;
+        }
         let accounts = account::list_ledger(&self.db)?;
         self.modal = Some(Modal::RecurringTxn(RecurringTxnForm::edit(
             accounts, self.today, &found,
@@ -1948,5 +1954,47 @@ mod tests {
         assert!(app.modal.is_none());
         press(&mut app, KeyCode::Char('4'));
         assert!(savings_names(&app).contains(&"Lego".to_string()));
+    }
+
+    /// The form lists open accounts only, so it would open on another one and
+    /// save the rule against that.
+    #[test]
+    fn e_on_a_rule_naming_an_archived_account_is_refused() {
+        let mut app = app();
+        let id_of = |app: &App, code| {
+            account::by_code(&app.db, code, Kind::Cash)
+                .unwrap()
+                .unwrap()
+                .id
+        };
+        let (everyday, rainy) = (id_of(&app, "CHK"), id_of(&app, "SAV"));
+        for (from, to) in [(rainy, None), (everyday, Some(rainy))] {
+            account::set_archived(&app.db, rainy, false).unwrap();
+            let id = recurring_txn::insert(
+                &app.db,
+                &recurring_txn::NewRecurringTxn {
+                    description: "Save".to_string(),
+                    cents: Cents(1_000),
+                    account_id: from,
+                    to_account_id: to,
+                    cadence: recurring_txn::Cadence::Monthly,
+                    anchor_date: day(2026, 1, 1),
+                    horizon: Some(day(2026, 2, 1)),
+                },
+            )
+            .unwrap();
+            account::set_archived(&app.db, rainy, true).unwrap();
+            app.reload().unwrap();
+            press(&mut app, KeyCode::Char('9'));
+
+            press(&mut app, KeyCode::Char('e'));
+            assert!(app.modal.is_none());
+            assert!(
+                app.status.contains("Rainy Day is archived"),
+                "{}",
+                app.status
+            );
+            recurring_txn::delete(&app.db, id).unwrap();
+        }
     }
 }

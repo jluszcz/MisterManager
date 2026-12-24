@@ -165,10 +165,19 @@ pub fn extend_default(db: &Db, today: NaiveDate) -> Result<NaiveDate> {
     Ok(add_months(furthest_reach, months)?.min(furthest(today)?))
 }
 
+/// Whether nothing is left of this recurring transaction to write: its end
+/// date, rolled to a business day, is behind today. On the Monday after a
+/// weekend end there may still be a final payment.
+pub fn has_ended(recurring_txn: &RecurringTxn, today: NaiveDate) -> Result<bool> {
+    let last_landing = recurring_txn
+        .horizon
+        .map(business_day::on_or_after)
+        .transpose()?;
+    Ok(last_landing.is_some_and(|date| date < today))
+}
+
 /// Push every recurring transaction that has not ended out to `until`, and
-/// regenerate each of them. One has ended when its end date, rolled to a
-/// business day, is behind today: on the Monday after a weekend end there may
-/// still be a final payment to write.
+/// regenerate each of them.
 ///
 /// `until` is written as each one's `generate_through` floor uncapped by its
 /// own end, so moving that end out later reaches further without a second
@@ -193,11 +202,7 @@ pub fn extend_all(db: &Db, until: NaiveDate, today: NaiveDate) -> Result<Extende
     db.transaction(|db| {
         let mut done = Extended::default();
         for recurring_txn in recurring_txns {
-            let last_landing = recurring_txn
-                .horizon
-                .map(business_day::on_or_after)
-                .transpose()?;
-            if last_landing.is_some_and(|date| date < today) {
+            if has_ended(&recurring_txn, today)? {
                 done.ended += 1;
                 continue;
             }
@@ -2341,5 +2346,40 @@ mod tests {
         let checking = account::insert(&db, "CHK", "Everyday", Kind::Cash, 0, None).unwrap();
         recurring_txn::insert(&db, &mortgage(checking)).unwrap();
         assert_eq!(next_paycheck(&db, today()).unwrap(), None);
+    }
+
+    /// A row dated today does not keep an account from being archived, and is
+    /// inside the span a regeneration rewrites. Both legs stay: taking back
+    /// the open one alone would leave half a transfer.
+    #[test]
+    fn regenerating_leaves_a_transfer_into_an_archived_account_whole() {
+        let db = db::open_in_memory().unwrap();
+        let monday = day(2026, 8, 17);
+        let checking = account::insert(&db, "CHK", "Everyday", Kind::Cash, 0, None).unwrap();
+        let savings = account::insert(&db, "SAV", "Rainy Day", Kind::Cash, 1, None).unwrap();
+        let rule = NewRecurringTxn {
+            description: "Save".to_string(),
+            cents: Cents(1_000),
+            account_id: checking,
+            to_account_id: Some(savings),
+            cadence: Cadence::Monthly,
+            anchor_date: monday,
+            horizon: Some(monday),
+        };
+        let id = recurring_txn::insert(&db, &rule).unwrap();
+        regenerate(&db, id, monday).unwrap();
+        let ended = NewRecurringTxn {
+            horizon: Some(day(2026, 8, 14)),
+            ..rule
+        };
+        recurring_txn::update(&db, id, &ended).unwrap();
+        txn::insert_transfer(&db, savings, checking, monday, Cents(1_000), "Out", "In").unwrap();
+        crate::archive::archive(&db, savings, monday).unwrap();
+
+        regenerate_all(&db, monday).unwrap();
+
+        assert_eq!(txn::balance_at(&db, savings, monday).unwrap(), Cents::ZERO);
+        assert_eq!(txn::balance_at(&db, checking, monday).unwrap(), Cents::ZERO);
+        assert_eq!(rows(&db).len(), 4);
     }
 }

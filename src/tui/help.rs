@@ -462,11 +462,11 @@ const ACCOUNT_EDIT: &str = "Edit the selected account: its name, color and band;
 #[cfg(not(feature = "import"))]
 const ACCOUNT_EDIT: &str = "Edit the selected account: its name, its color, its Overview band, and -- for a cash account -- how an interest posting is divided, which block of the Savings sheet it is the container for, and whether 't' and 'p' open on it; for an investment account, its tax treatment and tax-free part, whether it is retirement, and whether the Investment line buys into it. The code and the kind are set by 'a', not here.";
 
-/// Three keys, and no `d`. An account is created here or by the workbook
+/// Four keys, and no `d`. An account is created here or by the workbook
 /// naming it, and deleting one would orphan every transaction, goal and
 /// recurring rule pointing at it -- and the next import would put a sheet's
-/// account straight back.
-const ACCOUNTS: [Entry; 3] = [
+/// account straight back. `c` is what retires one.
+const ACCOUNTS: [Entry; 4] = [
     Entry {
         key: "a",
         label: Label::Own("add"),
@@ -476,6 +476,11 @@ const ACCOUNTS: [Entry; 3] = [
         key: "e",
         label: Label::Own("edit"),
         detail: ACCOUNT_EDIT,
+    },
+    Entry {
+        key: "c",
+        label: Label::Own("archive"),
+        detail: "Archive the selected account, or bring an archived one back. It leaves the Overview and every form; its past rows stay on the ledgers and can no longer be changed. Refused, with the reasons, while it holds a balance or anything still uses it.",
     },
     Entry {
         key: "⇧↑↓",
@@ -1638,7 +1643,10 @@ mod tests {
             Topic::RecurringGoals.footer(),
             "[ ] month · Esc clear · / search · a add · e edit · s savings · l link · d delete"
         );
-        assert_eq!(Topic::Accounts.footer(), "a add · e edit · ⇧↑↓ move");
+        assert_eq!(
+            Topic::Accounts.footer(),
+            "a add · e edit · c archive · ⇧↑↓ move"
+        );
         assert_eq!(
             Topic::Retirement.footer(),
             "[ ] graph start · { } graph end · w graph window · Esc clear · e edit · ←/→ rate"

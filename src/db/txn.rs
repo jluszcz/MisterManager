@@ -1,7 +1,7 @@
 use super::date::{self, iso};
 use super::{AccountId, Db, RecurringTxnId, TxnId};
 use crate::calc::Month;
-use crate::db::account::Kind;
+use crate::db::account::{self, Kind};
 use crate::money::Cents;
 use anyhow::{Context, Result, ensure};
 use chrono::NaiveDate;
@@ -192,7 +192,12 @@ impl Txn {
 /// regeneration either clobbers corrections or refuses to touch anything and
 /// stops being useful. Rows with a null `recurring_txn_id` are unaffected —
 /// nothing regenerates them.
+///
+/// Refused where either the row's account or the one it is moved to is
+/// archived: both balances change.
 pub fn update(db: &Db, id: TxnId, txn: &NewTxn) -> Result<()> {
+    account::ensure_open(db, get(db, id)?.account_id)?;
+    account::ensure_open(db, txn.account_id)?;
     let changed = db.conn.execute(
         "UPDATE txn
             SET date = ?2, cents = ?3, account_id = ?4, description = ?5,
@@ -211,6 +216,7 @@ pub fn update(db: &Db, id: TxnId, txn: &NewTxn) -> Result<()> {
 }
 
 pub fn delete(db: &Db, id: TxnId) -> Result<()> {
+    account::ensure_open(db, get(db, id)?.account_id)?;
     let removed = db
         .conn
         .execute("DELETE FROM txn WHERE id = ?1", params![id])?;
@@ -240,6 +246,7 @@ pub fn balances_at(db: &Db, date: NaiveDate) -> Result<Vec<(AccountId, Cents)>> 
 }
 
 pub fn insert(db: &Db, txn: &NewTxn) -> Result<TxnId> {
+    account::ensure_open(db, txn.account_id)?;
     db.conn.execute(
         "INSERT INTO txn (date, cents, account_id, description, recurring_txn_id)
          VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -273,6 +280,15 @@ pub fn balance_at(db: &Db, account_id: AccountId, date: NaiveDate) -> Result<Cen
         |r| r.get(0),
     )?;
     Ok(Cents(sum))
+}
+
+/// How many rows an account has dated after `date`.
+pub fn count_after(db: &Db, account_id: AccountId, date: NaiveDate) -> Result<i64> {
+    Ok(db.conn.query_row(
+        "SELECT COUNT(*) FROM txn WHERE account_id = ?1 AND date > ?2",
+        params![account_id, iso(date)],
+        |r| r.get(0),
+    )?)
 }
 
 /// One account's rows on one date.
@@ -517,7 +533,9 @@ pub fn transfer_legs(
 pub struct Suggestion {
     pub description: String,
     pub account_id: AccountId,
-    pub cents: Cents,
+    /// `None` where only an archived account's rows carry the description: no
+    /// form can take that account, so its figure would land on another.
+    pub cents: Option<Cents>,
     /// Uses at the nearest tier of the scope this description reaches -- the
     /// count it was ranked by, which is why two suggestions in one list may
     /// be counting different rows.
@@ -547,6 +565,10 @@ pub enum Scope {
 /// row is in that tier, which is the plain ranking: most-used first, ties
 /// broken by most recent.
 ///
+/// An archived account's rows sit in a tier below all of those, so they are
+/// reached only where nothing else carries the description, and offer the
+/// words alone.
+///
 /// Two rows on one date fill from the one entered last.
 pub fn autocomplete(
     db: &Db,
@@ -561,6 +583,7 @@ pub fn autocomplete(
         "WITH hits AS (
              SELECT t.id, t.description, t.account_id, t.cents, t.date,
                     CASE
+                        WHEN a.archived = 1 THEN -1
                         WHEN t.account_id = ?3 THEN 2
                         WHEN a.kind = COALESCE(?4, (SELECT kind FROM account WHERE id = ?3))
                             THEN 1
@@ -581,7 +604,7 @@ pub fn autocomplete(
                     fill AS (PARTITION BY description
                              ORDER BY tier DESC, date DESC, id DESC)
          )
-         SELECT description, account_id, cents, uses
+         SELECT description, account_id, CASE WHEN best >= 0 THEN cents END, uses
            FROM ranked
           WHERE rn = 1
           ORDER BY best DESC, uses DESC, last_used DESC
@@ -597,7 +620,7 @@ pub fn autocomplete(
         Ok(Suggestion {
             description: r.get(0)?,
             account_id: r.get(1)?,
-            cents: Cents(r.get(2)?),
+            cents: r.get::<_, Option<i64>>(2)?.map(Cents),
             uses: r.get(3)?,
         })
     })?;
@@ -1079,7 +1102,7 @@ mod tests {
         assert_eq!(hits[1].description, "Movies");
         // The prefill carries the most recent (2026-07-01) account and
         // amount, not the earlier (2026-06-01) row's.
-        assert_eq!(hits[1].cents, Cents(1_499));
+        assert_eq!(hits[1].cents, Some(Cents(1_499)));
         assert_eq!(hits[1].account_id, card_one);
 
         // Prefix must actually filter.
@@ -1114,7 +1137,10 @@ mod tests {
         add(&db, checking, day(2026, 8, 1), 5, "Interest");
 
         let hits = autocomplete(&db, "Int", Some(Scope::Account(savings)), 10).unwrap();
-        assert_eq!((hits[0].account_id, hits[0].cents), (savings, Cents(300)));
+        assert_eq!(
+            (hits[0].account_id, hits[0].cents),
+            (savings, Some(Cents(300)))
+        );
     }
 
     #[test]
@@ -1139,7 +1165,10 @@ mod tests {
         add(&db, savings, day(2026, 8, 1), 300, "Interest");
 
         let hits = autocomplete(&db, "Int", Some(Scope::Account(checking)), 10).unwrap();
-        assert_eq!((hits[0].account_id, hits[0].cents), (savings, Cents(300)));
+        assert_eq!(
+            (hits[0].account_id, hits[0].cents),
+            (savings, Some(Cents(300)))
+        );
     }
 
     /// Cash and credit rows are signed opposite ways, so a figure lifted off
@@ -1151,7 +1180,10 @@ mod tests {
         add(&db, card_one, day(2026, 8, 1), 900, "Interest");
 
         let hits = autocomplete(&db, "Int", Some(Scope::Account(checking)), 10).unwrap();
-        assert_eq!((hits[0].account_id, hits[0].cents), (savings, Cents(300)));
+        assert_eq!(
+            (hits[0].account_id, hits[0].cents),
+            (savings, Some(Cents(300)))
+        );
     }
 
     #[test]
@@ -1191,7 +1223,7 @@ mod tests {
         add(&db, savings, day(2026, 7, 1), 200, "Interest");
 
         let hits = autocomplete(&db, "Int", Some(Scope::Account(savings)), 10).unwrap();
-        assert_eq!(hits[0].cents, Cents(200));
+        assert_eq!(hits[0].cents, Some(Cents(200)));
     }
 
     fn descriptions(rows: &[Txn]) -> Vec<&str> {
@@ -1620,5 +1652,67 @@ mod tests {
                 .remove(0);
             assert_eq!(payment_counterpart(&db, &leg).unwrap(), None);
         }
+    }
+
+    #[test]
+    fn no_row_is_written_to_moved_or_deleted_from_an_archived_account() {
+        let (db, checking, savings, _) = fixture();
+        let row = |account_id| NewTxn {
+            date: day(2026, 8, 1),
+            cents: Cents(100),
+            account_id,
+            description: "row".to_string(),
+            recurring_txn_id: None,
+        };
+        let old = insert(&db, &row(savings)).unwrap();
+        let elsewhere = insert(&db, &row(checking)).unwrap();
+        account::set_archived(&db, savings, true).unwrap();
+
+        let refused = |r: Result<()>| {
+            let err = r.unwrap_err().to_string();
+            assert!(err.contains("Rainy Day is archived"), "{err}");
+        };
+        refused(insert(&db, &row(savings)).map(drop));
+        refused(update(&db, old, &row(savings)));
+        refused(update(&db, old, &row(checking)));
+        refused(update(&db, elsewhere, &row(savings)));
+        refused(delete(&db, old));
+        assert_eq!(get(&db, old).unwrap().account_id, savings);
+        assert_eq!(get(&db, elsewhere).unwrap().account_id, checking);
+    }
+
+    /// The forms offer no archived account, so a figure off one would be
+    /// filled in against whichever account the form is on.
+    #[test]
+    fn a_suggestion_fills_from_an_open_account_ahead_of_an_archived_one() {
+        let (db, checking, savings, _) = fixture();
+        add(&db, checking, day(2026, 7, 1), 300, "Interest");
+        add(&db, savings, day(2026, 8, 1), 5, "Interest");
+        account::set_archived(&db, savings, true).unwrap();
+
+        for scope in [None, Some(Scope::Kind(Kind::Cash))] {
+            let hits = autocomplete(&db, "Int", scope, 10).unwrap();
+            assert_eq!(hits.len(), 1);
+            assert_eq!(hits[0].account_id, checking);
+            assert_eq!(hits[0].cents, Some(Cents(300)));
+        }
+    }
+
+    /// The words are still worth completing: a card that replaces another
+    /// sees the same merchants.
+    #[test]
+    fn a_description_only_an_archived_account_used_is_offered_last_and_without_an_amount() {
+        let (db, checking, savings, _) = fixture();
+        add(&db, savings, day(2026, 7, 1), 5, "Interest");
+        add(&db, savings, day(2026, 8, 1), 5, "Interest");
+        add(&db, checking, day(2026, 7, 1), 300, "Internet");
+        account::set_archived(&db, savings, true).unwrap();
+
+        let hits = autocomplete(&db, "Int", None, 10).unwrap();
+        let found: Vec<_> = hits
+            .iter()
+            .map(|h| (h.description.as_str(), h.cents))
+            .collect();
+        assert_eq!(found, [("Internet", Some(Cents(300))), ("Interest", None)]);
     }
 }

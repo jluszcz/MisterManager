@@ -4,6 +4,7 @@
 //! keys, which no cell of the sheet carries either.
 
 use super::{App, Move};
+use crate::archive;
 use crate::db::account::{self, Kind};
 use crate::db::setting::{Key, key};
 use crate::db::{AccountId, holding, setting};
@@ -77,6 +78,7 @@ impl App {
                 block: block_of(&containers, account.id),
                 defaults: sources_of(&defaults, account.id),
                 invests: investment == Some(account.id),
+                archived: account.archived,
             });
         }
         self.accounts.set_rows(rows);
@@ -142,6 +144,7 @@ impl App {
         match key.code {
             KeyCode::Char('a') => self.modal = Some(Modal::Account(AccountForm::add())),
             KeyCode::Char('e') => self.open_account_edit()?,
+            KeyCode::Char('c') => self.toggle_archived()?,
             _ => {}
         }
         Ok(())
@@ -152,6 +155,8 @@ impl App {
             return self.nothing_selected();
         };
         let id = row.account.id();
+        // The form could point a money form or a `Savings` block at it.
+        account::ensure_open(&self.db, id)?;
         let account = account::get(&self.db, id)?;
         let policy = account::interest_policy(&self.db, id)?;
         let block = block_of(&self.savings_containers()?, id);
@@ -162,6 +167,34 @@ impl App {
             AccountForm::edit(&account, policy, block, &defaults, invests).holding(balance),
         ));
         Ok(())
+    }
+
+    /// Archive the selected account, or bring it back.
+    ///
+    /// Unconfirmed, since the same key reverses it. A refusal opens a panel
+    /// rather than taking the status line, which is one row and would cut the
+    /// list of reasons short.
+    fn toggle_archived(&mut self) -> Result<()> {
+        let Some(row) = self.accounts.selected() else {
+            return self.nothing_selected();
+        };
+        let account = account::get(&self.db, row.account.id())?;
+        let name = crate::demo::text(account.name.as_str()).into_owned();
+        if account.archived {
+            account::set_archived(&self.db, account.id, false)?;
+            self.status = format!("{name} is back");
+            return self.reload();
+        }
+        let blockers = archive::blockers(&self.db, account.id, self.today)?;
+        if !blockers.is_empty() {
+            let mut lines = vec![format!("{name} is still in use:"), String::new()];
+            lines.extend(blockers);
+            self.modal = Some(Modal::Details("Cannot archive this account", lines));
+            return Ok(());
+        }
+        archive::archive(&self.db, account.id, self.today)?;
+        self.status = format!("{name} archived");
+        self.reload()
     }
 
     /// Move the selected account one place among the accounts of its kind,
@@ -297,7 +330,7 @@ mod tests {
     use crate::db::{AccountId, setting};
     use crate::default_source::Source;
     use crate::savings_block::Block as SavingsBlock;
-    use crate::test_support::walk_until;
+    use crate::test_support::{day, walk_until};
     use crate::tui::accounts as accounts_screen;
     use crate::tui::app::test_support::*;
     use crate::tui::modal::Modal;
@@ -1222,5 +1255,198 @@ mod tests {
                 .any(|r| r.account.id() == first && r.invests),
             "the first account still reads as marked"
         );
+    }
+
+    /// `Card One` paid off, on the Accounts screen with the cursor on it.
+    fn on_a_settled_card() -> (App, AccountId) {
+        let mut app = app();
+        let card = account::by_code(&app.db, "CC1", Kind::Credit)
+            .unwrap()
+            .unwrap()
+            .id;
+        write(&app.db, card, day(2026, 8, 12), -1_499, "Refund");
+        app.reload().unwrap();
+        press(&mut app, KeyCode::Char('0'));
+        app.accounts.select_account(card);
+        (app, card)
+    }
+
+    fn overview_names(app: &App) -> Vec<String> {
+        app.overview
+            .cash
+            .bands
+            .iter()
+            .chain(&app.overview.credit.bands)
+            .flat_map(|b| &b.lines)
+            .filter_map(|l| l.account.as_ref().map(|a| a.text().to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn c_archives_the_selected_account_and_c_again_brings_it_back() {
+        let (mut app, card) = on_a_settled_card();
+
+        press(&mut app, KeyCode::Char('c'));
+        assert!(account::get(&app.db, card).unwrap().archived);
+        assert_eq!(app.status, "Card One archived");
+        assert_eq!(app.accounts.selected().unwrap().account.id(), card);
+
+        press(&mut app, KeyCode::Char('c'));
+        assert!(!account::get(&app.db, card).unwrap().archived);
+        assert_eq!(app.status, "Card One is back");
+    }
+
+    #[test]
+    fn a_refused_archive_says_why_and_changes_nothing() {
+        let mut app = app();
+        press(&mut app, KeyCode::Char('0'));
+        let id = app.accounts.selected().unwrap().account.id();
+
+        press(&mut app, KeyCode::Char('c'));
+        let Some(Modal::Details(title, lines)) = &app.modal else {
+            panic!("no reasons were drawn: {}", app.status);
+        };
+        assert_eq!(*title, "Cannot archive this account");
+        assert_eq!(
+            lines,
+            &[
+                "Everyday is still in use:",
+                "",
+                "its balance is not zero",
+                "it has 1 ledger row dated after today",
+                "it is in the Checking band",
+            ]
+        );
+        assert!(!account::get(&app.db, id).unwrap().archived);
+    }
+
+    #[test]
+    fn e_on_an_archived_account_is_refused() {
+        let (mut app, _) = on_a_settled_card();
+        press(&mut app, KeyCode::Char('c'));
+        press(&mut app, KeyCode::Char('e'));
+        assert!(app.modal.is_none());
+        assert!(
+            app.status.contains("Card One is archived"),
+            "{}",
+            app.status
+        );
+    }
+
+    #[test]
+    fn an_archived_account_leaves_the_overview_and_net_is_unchanged() {
+        let (mut app, _) = on_a_settled_card();
+        let net = app.overview.net;
+        assert!(overview_names(&app).contains(&"Card One".to_string()));
+
+        press(&mut app, KeyCode::Char('c'));
+        assert!(!overview_names(&app).contains(&"Card One".to_string()));
+        assert_eq!(app.overview.net, net);
+    }
+
+    #[test]
+    fn the_band_column_reads_archived() {
+        let (mut app, _) = on_a_settled_card();
+        press(&mut app, KeyCode::Char('c'));
+        let drawn = drawn(&mut app);
+        let line = drawn.lines().find(|l| l.contains("Card One")).unwrap();
+        assert!(line.contains("archived"), "{line}");
+        assert!(!line.contains("Credit"), "{line}");
+    }
+
+    #[test]
+    fn archiving_the_filtered_account_falls_back_to_all() {
+        let (mut app, card) = on_a_settled_card();
+        press(&mut app, KeyCode::Char('3'));
+        press(&mut app, KeyCode::Tab);
+        assert_eq!(app.credit.selected_account(), Some(card));
+
+        press(&mut app, KeyCode::Char('0'));
+        app.accounts.select_account(card);
+        press(&mut app, KeyCode::Char('c'));
+        assert_eq!(app.credit.selected_account(), None);
+    }
+
+    #[test]
+    fn an_archived_account_leaves_the_tab_filter_but_its_past_rows_keep_its_name() {
+        let (mut app, card) = on_a_settled_card();
+        press(&mut app, KeyCode::Char('c'));
+        press(&mut app, KeyCode::Char('3'));
+
+        let other = account::by_code(&app.db, "CC2", Kind::Credit)
+            .unwrap()
+            .unwrap()
+            .id;
+        for key in [KeyCode::Tab, KeyCode::BackTab] {
+            press(&mut app, key);
+            assert_eq!(app.credit.selected_account(), Some(other));
+            press(&mut app, key);
+            assert_eq!(app.credit.selected_account(), None);
+        }
+        assert!(app.credit.rows().iter().any(|t| t.account_id == card));
+        let drawn = drawn(&mut app);
+        let movies = drawn.lines().find(|l| l.contains("Movies")).unwrap();
+        assert!(movies.contains("Card One"), "{movies}");
+    }
+
+    #[test]
+    fn editing_a_past_row_of_an_archived_account_is_refused() {
+        let (mut app, _) = on_a_settled_card();
+        press(&mut app, KeyCode::Char('c'));
+        press(&mut app, KeyCode::Char('3'));
+        walk_until!(
+            app.credit.selected().unwrap().description == "Movies",
+            press(&mut app, KeyCode::Up)
+        );
+        press(&mut app, KeyCode::Char('e'));
+        assert!(app.modal.is_none());
+        assert!(
+            app.status.contains("Card One is archived"),
+            "{}",
+            app.status
+        );
+    }
+
+    /// The form opens on the first account it is offered, which would be the
+    /// archived one.
+    #[test]
+    fn a_new_ledger_row_is_not_offered_an_archived_account() {
+        let (mut app, _) = on_a_settled_card();
+        press(&mut app, KeyCode::Char('c'));
+        press(&mut app, KeyCode::Char('3'));
+        press(&mut app, KeyCode::Char('a'));
+        let drawn = drawn(&mut app);
+        assert!(drawn.contains("CC2 — Card Two"), "{drawn}");
+        assert!(!drawn.contains("CC1 — Card One"), "{drawn}");
+    }
+
+    /// Its goals are all closed, so there is nothing to list under it, and a
+    /// filter left on it would hide every other container's goals.
+    #[test]
+    fn an_archived_account_is_no_savings_container() {
+        let mut app = app();
+        let savings = account::by_code(&app.db, "SAV", Kind::Cash)
+            .unwrap()
+            .unwrap()
+            .id;
+        press(&mut app, KeyCode::Char('4'));
+        press(&mut app, KeyCode::Tab);
+        assert_eq!(app.savings.selected_container(), Some(savings));
+
+        account::set_archived(&app.db, savings, true).unwrap();
+        app.reload().unwrap();
+        assert_eq!(app.savings.selected_container(), None);
+        assert!(app.savings.excess().is_empty());
+    }
+
+    #[test]
+    fn an_archived_account_is_offered_no_fund() {
+        let mut app = app_with_holdings();
+        let ids = account::list_by_kind(&app.db, Kind::Investment).unwrap();
+        account::set_archived(&app.db, ids[0].id, true).unwrap();
+        app.reload().unwrap();
+        press(&mut app, KeyCode::Char('7'));
+        press(&mut app, KeyCode::Tab);
+        assert_ne!(app.funds.filter_account(), Some(ids[0].id));
     }
 }

@@ -10,7 +10,7 @@
 //! `src/recurring_txn.rs`.
 
 use super::date::{self, iso};
-use super::{AccountId, Db, RecurringTxnId};
+use super::{AccountId, Db, RecurringTxnId, account};
 use crate::money::Cents;
 use anyhow::{Context, Result, ensure};
 use chrono::NaiveDate;
@@ -121,7 +121,17 @@ macro_rules! select_recurring_txn {
     };
 }
 
+/// Refuses a recurring transaction that would write to an archived account,
+/// on either side.
+fn ensure_accounts_open(db: &Db, recurring_txn: &NewRecurringTxn) -> Result<()> {
+    account::ensure_open(db, recurring_txn.account_id)?;
+    recurring_txn
+        .to_account_id
+        .map_or(Ok(()), |to| account::ensure_open(db, to))
+}
+
 pub fn insert(db: &Db, recurring_txn: &NewRecurringTxn) -> Result<RecurringTxnId> {
+    ensure_accounts_open(db, recurring_txn)?;
     db.conn.execute(
         "INSERT INTO recurring_txn
                 (description, cents, account_id, cadence, anchor_date, horizon, to_account_id)
@@ -165,6 +175,7 @@ pub fn get(db: &Db, id: RecurringTxnId) -> Result<RecurringTxn> {
 /// clearing it here would silently un-derive the ad-hoc projection date the
 /// moment the owner corrected a typo in the description.
 pub fn update(db: &Db, id: RecurringTxnId, recurring_txn: &NewRecurringTxn) -> Result<()> {
+    ensure_accounts_open(db, recurring_txn)?;
     // `set_paycheck`'s refusal, from the other side: the flag stays where it
     // is through an edit, so an edit is what would turn the paycheck into a
     // transfer.
@@ -338,10 +349,14 @@ pub struct RemovedRow {
 /// from `from` onward that has not been hand-edited, and say which they were.
 ///
 /// History is never rewritten and a corrected row is never clobbered, which is
-/// exactly what the `date >= ?` and `edited = 0` halves buy.
+/// exactly what the `date >= ?` and `edited = 0` halves buy. Nor is a payment
+/// with a leg in an archived account, whose balance may not move: both legs
+/// stay, since taking back the other alone would leave half a transfer.
 pub fn release_generated(db: &Db, id: RecurringTxnId, from: NaiveDate) -> Result<Vec<RemovedRow>> {
     let mut stmt = db.conn.prepare(
         "DELETE FROM txn WHERE recurring_txn_id = ?1 AND edited = 0 AND date >= ?2
+            AND date NOT IN (SELECT o.date FROM txn o JOIN account a ON a.id = o.account_id
+                              WHERE o.recurring_txn_id = ?1 AND a.archived = 1)
          RETURNING date, account_id, description",
     )?;
     let rows = stmt.query_map(params![id, iso(from)], |row| {
@@ -458,7 +473,7 @@ pub fn owned_rows(db: &Db, id: RecurringTxnId, from: NaiveDate) -> Result<Vec<Ow
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db::account::{self, Kind};
+    use crate::db::account::Kind;
     use crate::db::txn::{self, NewTxn};
     use crate::db::{self, TxnId};
     use crate::test_support::day;
@@ -1086,5 +1101,27 @@ mod tests {
         assert!(list(&db).unwrap().is_empty());
         assert!(get(&db, RecurringTxnId(999)).is_err());
         assert!(delete(&db, RecurringTxnId(999)).is_err());
+    }
+
+    #[test]
+    fn neither_side_of_a_recurring_transaction_may_be_archived() {
+        let db = db::open_in_memory().unwrap();
+        let checking = checking(&db);
+        let savings = account::insert(&db, "SAV", "Rainy Day", Kind::Cash, 1, None).unwrap();
+        let id = insert(&db, &paycheck_recurring_txn(checking)).unwrap();
+        account::set_archived(&db, savings, true).unwrap();
+
+        let into = NewRecurringTxn {
+            to_account_id: Some(savings),
+            ..paycheck_recurring_txn(checking)
+        };
+        for err in [
+            insert(&db, &paycheck_recurring_txn(savings)).unwrap_err(),
+            insert(&db, &into).unwrap_err(),
+            update(&db, id, &paycheck_recurring_txn(savings)).unwrap_err(),
+            update(&db, id, &into).unwrap_err(),
+        ] {
+            assert!(err.to_string().contains("Rainy Day is archived"), "{err}");
+        }
     }
 }

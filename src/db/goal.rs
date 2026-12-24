@@ -161,6 +161,7 @@ macro_rules! select_goal {
 }
 
 pub fn insert(db: &Db, goal: &NewGoal) -> Result<GoalId> {
+    account::ensure_open(db, goal.container_account_id)?;
     db.conn.execute(
         "INSERT INTO goal
            (name, container_account_id, base_cents, goal_date, recurring_goal_id, interest_eligible, sort, taxed, floating, note)
@@ -426,11 +427,16 @@ pub fn delete_batch(db: &Db, batch_id: BatchId) -> Result<()> {
 /// by what checking kept. It is a row noted [`REPAID_NOTE`] and written after
 /// the ending's own: the note alone is one a hand can type on an open goal.
 ///
+/// So is one that ended or moved money for a goal in an account since
+/// archived, which would hold an open goal or a balance no screen shows.
+///
 /// Public so the undo can be refused before it is offered; [`delete_batch`]
 /// asks again under its own write.
 pub fn ensure_undoable(db: &Db, batch_id: BatchId) -> Result<()> {
     let ended = closed_goal(db, batch_id)?;
     if let Some(goal_id) = ended {
+        let goal = get(db, goal_id)?.with_context(|| format!("no goal with id {goal_id}"))?;
+        account::ensure_open(db, goal.container_account_id)?;
         let repaid: bool = db.conn.query_row(
             "SELECT EXISTS (SELECT 1 FROM goal g JOIN allocation a ON a.goal_id = g.id
                              WHERE g.id = ?1 AND g.back_to_checking IS NOT NULL
@@ -441,7 +447,6 @@ pub fn ensure_undoable(db: &Db, batch_id: BatchId) -> Result<()> {
             |r| r.get(0),
         )?;
         if repaid {
-            let goal = get(db, goal_id)?.with_context(|| format!("no goal with id {goal_id}"))?;
             bail!(
                 "money from {:?} has already gone back to checking, so closing it cannot be undone",
                 crate::demo::text(&goal.name)
@@ -453,6 +458,7 @@ pub fn ensure_undoable(db: &Db, batch_id: BatchId) -> Result<()> {
             continue;
         }
         let goal = get(db, goal_id)?.with_context(|| format!("no goal with id {goal_id}"))?;
+        account::ensure_open(db, goal.container_account_id)?;
         ensure!(
             !goal.closed || cents == Cents::ZERO,
             "the last batch moved money for {:?}, which has since closed, so it cannot be undone",
@@ -1107,7 +1113,8 @@ pub fn container_excess(db: &Db, container_account_id: AccountId) -> Result<Cent
     Ok(held - Cents(allocated))
 }
 
-/// The accounts that hold goals, in `account::list` order.
+/// The accounts that hold goals, in `account::list` order. An archived one is
+/// left out: every goal in it is closed.
 ///
 /// Overview reconciles each container's held cash against its allocations.
 /// An account with no goals has nothing to reconcile, and running the check
@@ -1116,6 +1123,7 @@ pub fn containers(db: &Db) -> Result<Vec<AccountId>> {
     let mut stmt = db.conn.prepare(
         "SELECT DISTINCT g.container_account_id
            FROM goal g JOIN account a ON a.id = g.container_account_id
+          WHERE a.archived = 0
           ORDER BY a.kind, a.sort, a.code",
     )?;
     let rows = stmt.query_map([], |r| r.get(0))?;
@@ -3430,5 +3438,39 @@ mod tests {
             1,
             "Lego's row stays"
         );
+    }
+
+    #[test]
+    fn no_goal_is_created_in_an_archived_account() {
+        let db = db::open_in_memory().unwrap();
+        let savings = account::insert(&db, "SAV", "Rainy Day", Kind::Cash, 0, None).unwrap();
+        account::set_archived(&db, savings, true).unwrap();
+
+        let err = insert(&db, &new_goal("Couch", savings, 100)).unwrap_err();
+        assert!(err.to_string().contains("Rainy Day is archived"), "{err}");
+    }
+
+    /// Undoing an ending reopens its goal, and undoing a share moves a
+    /// closed goal's balance: either would put money back in the account.
+    #[test]
+    fn an_undo_touching_a_goal_in_an_archived_account_is_refused() {
+        let db = db::open_in_memory().unwrap();
+        let savings = account::insert(&db, "SAV", "Rainy Day", Kind::Cash, 0, None).unwrap();
+        let couch = insert(&db, &new_goal("Couch", savings, 100)).unwrap();
+        move_value(&db, couch, None, day(2026, 8, 1)).unwrap();
+        account::set_archived(&db, savings, true).unwrap();
+        let batch = most_recent_batch(&db).unwrap().unwrap().id;
+
+        for err in [
+            ensure_undoable(&db, batch).unwrap_err(),
+            delete_batch(&db, batch).unwrap_err(),
+        ] {
+            assert!(err.to_string().contains("Rainy Day is archived"), "{err}");
+        }
+        assert!(get(&db, couch).unwrap().unwrap().closed);
+
+        account::set_archived(&db, savings, false).unwrap();
+        delete_batch(&db, batch).unwrap();
+        assert!(!get(&db, couch).unwrap().unwrap().closed);
     }
 }
