@@ -60,7 +60,8 @@ holds the split up. The divergences so far:
 - **There is no `E`** anywhere: a bill on Planning and a holding on Funds each open one form over all
   their fields.
 - **No `d` on Accounts**: deleting an account would orphan every row pointing at it, and the next
-  import would put a sheet's account straight back.
+  import would put a sheet's account straight back. `c` archives instead, the letter that closes a
+  goal, and the same press brings the account back.
 - **No move key on Funds**: a fund's place in the list is entry order, not an arrangement worth
   making.
 

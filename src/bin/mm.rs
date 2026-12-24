@@ -151,7 +151,13 @@ fn main() -> Result<()> {
                     // A `--replace` clears the ledger months, and they are the
                     // new ledger's to fill rather than the next launch's.
                     take_snapshot(&db, real_today);
-                    print_full(&report)
+                    print_full(&report);
+                    for id in &report.unarchived {
+                        println!(
+                            "{} is no longer archived: this import left it in use",
+                            db::account::get(&db, *id)?.name.as_str()
+                        );
+                    }
                 }
             }
         }
