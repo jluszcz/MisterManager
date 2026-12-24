@@ -533,6 +533,17 @@ pub(super) const MIGRATIONS: &[Migration] = &[
                 WHERE active = 1;",
         data: Some(seed_split_profile),
     },
+    Migration {
+        version: 24,
+        // The day a goal was closed with its balance owed to checking. One
+        // column for the mark and for the order debts are repaid in, oldest
+        // first. Only a closed goal carries one: an open goal's balance is
+        // its own.
+        sql: "ALTER TABLE goal ADD COLUMN back_to_checking TEXT \
+          CHECK (back_to_checking IS NULL OR closed = 1)",
+        // Nothing to move: every goal closed so far returned its value.
+        data: None,
+    },
 ];
 
 /// Arm 23's data half: the three stored splits become the one active
@@ -939,6 +950,28 @@ mod tests {
             account::interest_policy(&db, id).unwrap(),
             InterestPolicy::ProRata
         );
+    }
+
+    #[test]
+    fn only_a_closed_goal_may_be_marked_back_to_checking() {
+        let conn = Connection::open_in_memory().unwrap();
+        apply(&conn, SCHEMA, MIGRATIONS).unwrap();
+        conn.execute_batch(
+            "INSERT INTO account (id, code, name, kind, grp)
+             VALUES (4, 'SAV', 'Rainy Day', 'cash', 'savings');
+             INSERT INTO goal (id, name, container_account_id, base_cents, closed)
+             VALUES (1, 'Couch', 4, 100000, 0), (2, 'Rug', 4, 100000, 1);",
+        )
+        .unwrap();
+        let mark = |id: i64| {
+            conn.execute(
+                "UPDATE goal SET back_to_checking = '2026-08-12' WHERE id = ?1",
+                [id],
+            )
+        };
+        let refused = mark(1).unwrap_err().to_string();
+        assert!(refused.contains("CHECK constraint failed"), "{refused}");
+        assert_eq!(mark(2).unwrap(), 1);
     }
 
     /// The whole point of running the chain with the enforcement off is that
