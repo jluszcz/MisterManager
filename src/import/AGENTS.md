@@ -68,20 +68,22 @@ Independent blocks, scanned from row 6:
 
 **The two blocks are scanned by different rules, on purpose.** The goal block has a gap in it, so it
 runs the full height and skips incomplete rows, listing them. The bucket block is contiguous, so
-`bucket_rows` stops at the first blank name — the goal rule there would import stray text further
-down column I as a phantom bucket carrying a real allocation. The live workbook doesn't exhibit
-this, so a unit test against a hand-built range does.
+`bucket_rows` stops at the first row blank in all three columns — the goal rule there would import
+stray text further down column I as a phantom bucket carrying a real allocation. The live workbook
+doesn't exhibit this, so a unit test against a hand-built range does.
 
 That contiguity cuts the other way too: **half a bucket row is a hard error, not a skip** — a named
 row inside the block is a bucket missing a figure, and dropping it would skew the unallocated
-remainder. The goal block cannot be strict, because text in `A` alone is indistinguishable from a
-heading.
+remainder. A figure with no name is refused for the same reason and a worse one, since ending the
+scan there would drop every bucket below. The block's total is above it, in `J1`, so none can sit
+under the last bucket and stop the import. The goal block cannot be strict, because text in `A`
+alone is indistinguishable from a heading.
 
 **A filled cell that cannot be read is refused in both blocks**, named with what it holds
-(`cell::number_or_blank`, `cell::text_or_blank`). Only a blank `I` ends the bucket scan. In the goal
-block the row has to be a goal first (`is_heading`): text in `A` with a readable figure or an error in
-`B` or `C` makes it one. `E` is read only once the row is a goal, since a header row carries its title
-there; blank, the goal is undated.
+(`cell::number_or_blank`, `cell::text_or_blank`). In the goal block the row has to be a goal first
+(`is_heading`): text in `A` with a readable figure or an error in `B` or `C` makes it one. `E` is
+read only once the row is a goal, since a header row carries its title there; blank, the goal is
+undated.
 
 **A goal-block row with anything in `B` or `C` is a goal or is listed as skipped**, beside the
 ledgers' own (`savings::Imported::skipped`). A year's total, a repeated header row and a total under

@@ -183,8 +183,8 @@ struct BucketRow {
     target: Cents,
 }
 
-/// Scans `Savings!I:K` from row 6, stopping at the first row with a blank
-/// name in column I.
+/// Scans `Savings!I:K` from row 6, stopping at the first row blank in all
+/// three columns.
 ///
 /// Unlike the goal block, the bucket block is contiguous, so scanning the
 /// whole sheet the way the goal loop does would import any stray text further
@@ -199,14 +199,24 @@ struct BucketRow {
 /// allocations and leave the unallocated remainder wrong by that much -- the
 /// way half a bill is an error rather than a skip.
 ///
-/// Only a blank name ends the scan. One that is filled but is not text is a
-/// bucket whose name cannot be read, and ending on it would drop every bucket
-/// below.
+/// A name that is filled but is not text, or that is blank beside a figure, is
+/// a bucket whose name cannot be read, and ending on it would drop every bucket
+/// below. No total can be mistaken for one: the block's own is above it, in
+/// `J1`.
 fn bucket_rows(range: &SheetRange) -> Result<Vec<BucketRow>> {
     let at = |row: usize, col: usize| cell::at(range, row, col);
     let mut rows = Vec::new();
     for row in 5..range.height() {
         let Some(name) = cell::text_or_blank(&at(row, 8), &cell::name("Savings", row, 8))? else {
+            if let Some(col) = [9, 10].into_iter().find(|&c| !cell::is_blank(&at(row, c))) {
+                bail!(
+                    "Savings row {} is half a bucket: {} has no name, beside {} holding {}",
+                    row + 1,
+                    cell::name("Savings", row, 8),
+                    cell::name("Savings", row, col),
+                    cell::shown(&at(row, col))
+                );
+            }
             break;
         };
         let cents =
@@ -1016,6 +1026,48 @@ mod tests {
                     [""; 0]
                 );
             }
+        }
+    }
+
+    /// Ending the scan here would drop this bucket and every one below it.
+    #[test]
+    fn a_blank_bucket_name_beside_a_filled_figure_is_refused_naming_the_cells() {
+        for blank in blanks() {
+            for (current, target, beside) in [
+                (Data::Int(50), Data::Int(75), "Savings!J7 holding 50"),
+                (Data::Empty, Data::Int(75), "Savings!K7 holding 75"),
+                (text("$50"), Data::Empty, "Savings!J7 holding \"$50\""),
+                (
+                    Data::Error(CellErrorType::Ref),
+                    Data::Empty,
+                    "Savings!J7 holding #REF!",
+                ),
+            ] {
+                let mut cells = row(5, 8, [text("Alpha"), Data::Int(100), Data::Int(200)]);
+                cells.extend(row(6, 8, [blank.clone(), current, target]));
+                cells.extend(row(7, 8, [text("Beta"), Data::Int(25), Data::Int(75)]));
+
+                assert_eq!(
+                    refusal(cells),
+                    format!(
+                        "Savings row 7 is half a bucket: Savings!I7 has no name, beside {beside}"
+                    )
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_row_blank_in_all_three_bucket_columns_ends_the_scan() {
+        for blank in blanks() {
+            let mut cells = row(5, 8, [text("Alpha"), Data::Int(100), Data::Int(200)]);
+            cells.extend(row(6, 8, [blank.clone(), blank.clone(), blank]));
+            cells.extend(row(7, 8, [Data::Empty, Data::Int(999), Data::Int(999)]));
+
+            assert_eq!(
+                import_cells(cells).unwrap(),
+                [("Alpha".to_string(), Cents::from_dollars(100))]
+            );
         }
     }
 }
