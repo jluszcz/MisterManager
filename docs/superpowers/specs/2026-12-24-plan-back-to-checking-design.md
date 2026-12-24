@@ -38,11 +38,12 @@ With a real excess of $4,000, $1,000 owed and 70% of the plan landing in the con
   then the splits and gates. If checking is below target plus buffer, it fills that gap first.
 - **Limit.** It is the largest whole-dollar amount that raises the excess by no more than the
   payday repays. With $4,000 of excess, $1,000 owed and only 10% landing in the container, that is
-  $445. Across the goals floor, where Goals' share falls as the excess rises, a smaller amount than
-  the largest is acceptable; one that breaks the limit is not.
+  $445. Two things may leave it below the largest: the lines' flooring, by a few dollars, and the
+  goals floor, where Goals' share falls as the excess rises. It never breaks the limit.
 - **Containers.** Only what is owed by a container that one of this payday's lines lands in counts.
 - **Pin.** A pin holds the real excess and the amount is added on top. `e` on `Excess (Used)` opens
-  on the figure without it, so pressing Enter unchanged never counts it twice.
+  on the figure without it, so pressing Enter unchanged never counts it twice. A pin of zero still
+  fills a checking shortfall first, so pinning never moves the plan.
 - **Display.** A `Back to Checking` row between `Excess (Actual)` and `Excess (Used)`, on the
   Planning screen and the report, shows how much the excess rose. It is absent at zero. The
   reduction under the transfer stays.

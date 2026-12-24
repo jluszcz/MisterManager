@@ -352,8 +352,8 @@ mod tests {
         assert_eq!(found.cents, Cents::from_dollars(1_200));
     }
 
-    /// The pin is what `Excess (Used)` *is* when the plan is pinned, so the
-    /// row opens on the pin rather than on the live excess behind it.
+    /// `Excess (Used)` runs off the pin when there is one, so the row opens
+    /// on the pin rather than on the live excess behind it.
     #[test]
     fn the_excess_used_row_opens_on_the_pin() {
         let mut planning = Planning::new();
@@ -366,9 +366,9 @@ mod tests {
         assert_eq!(r.edit, "12,000.00");
     }
 
-    /// Unpinned there is no pin to open on, and `Excess (Used)` is the live
-    /// excess floored. Typing over that figure is what makes the first pin,
-    /// so the figure it starts from is the one already on the row.
+    /// Unpinned there is no pin to open on. Typing over the figure is what
+    /// makes the first pin, so it starts from the one `p` would freeze: the
+    /// live excess floored.
     #[test]
     fn an_unpinned_excess_used_row_opens_on_the_floored_actual() {
         let mut planning = Planning::new();

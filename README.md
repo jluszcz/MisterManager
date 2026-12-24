@@ -78,8 +78,8 @@ another goal in that container, or sending it back to checking. `U` reopens a go
 the value it held.
 
 A goal sent back to checking writes no transfer out. Its container owes the amount until the
-next payday plans the money and moves that much less into it, which the Planning screen shows. Once any of it has been
-repaid that way, `U` no longer reopens the goal.
+next payday plans the money and moves that much less into it, which the Planning screen shows. Once
+any of it has been repaid that way, `U` no longer reopens the goal.
 
 Goals with no date lead the list, in an order you set with `Shift`+`↑`/`↓`; goals with one follow,
 soonest first, since a deadline decides a goal's place for it. `f` marks a goal for the eye, and

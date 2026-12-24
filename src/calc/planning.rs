@@ -247,10 +247,10 @@ fn draw(shares: &mut [Cents], need: Cents) -> Cents {
 /// smaller transfer to make up for it.
 ///
 /// Steps down from the whole debt by the overshoot. Each step drops at least
-/// a dollar, so it ends. A dollar more excess raises the overshoot by at most
-/// a dollar, so it stops at the largest amount that fits -- except across the
-/// goals floor, where Goals' share falls as the excess rises and the answer
-/// can be a smaller one.
+/// a dollar, so it ends. It stops at the largest amount that fits, give or
+/// take the few dollars the lines' flooring moves between them -- except
+/// across the goals floor, where Goals' share falls as the excess rises and
+/// the answer can be a much smaller one. Either way it errs low.
 pub fn compute_absorbing(
     settings: &PlanSettings,
     inputs: &PlanInputs,
@@ -277,6 +277,12 @@ pub fn compute(settings: &PlanSettings, inputs: &PlanInputs) -> Result<Plan> {
     let surplus = inputs.checking_at_adhoc - settings.target - settings.buffer;
     let excess_actual = max_zero(surplus);
     let (pinnable, excess_used) = match inputs.pinned_excess {
+        // A pin of nothing cannot say how far short checking is, so the gap
+        // is still read live: pinning must not move the plan it holds.
+        Some(Cents::ZERO) => (
+            Cents::ZERO,
+            max_zero(surplus.min(Cents::ZERO) + inputs.back_to_checking).floor_to_dollar(),
+        ),
         Some(pinned) => (pinned, pinned + inputs.back_to_checking),
         None => (
             excess_actual.floor_to_dollar(),
@@ -967,6 +973,25 @@ mod tests {
         assert_eq!(plan.excess_actual, d(4_300));
         assert_eq!(plan.pinnable, d(4_000));
         assert_eq!(plan.excess_used, d(5_000));
+    }
+
+    /// A pin holds the plan still, and one taken while checking is short is a
+    /// pin of nothing: without the gap it would hand the goals money that is
+    /// checking's to keep.
+    #[test]
+    fn a_pin_of_nothing_still_fills_a_checking_shortfall_first() {
+        let d = Cents::from_dollars;
+        let settings = PlanSettings {
+            target: d(1_000),
+            ..split_only(0)
+        };
+        let live = absorbing(&settings, &holding(600), d(1_000));
+        let pinned = PlanInputs {
+            pinned_excess: Some(live.pinnable),
+            ..holding(600)
+        };
+        assert_eq!(live.excess_used, d(600));
+        assert_eq!(absorbing(&settings, &pinned, d(1_000)), live);
     }
 
     /// Swept rather than pinned to one case: the goals floor makes Goals'

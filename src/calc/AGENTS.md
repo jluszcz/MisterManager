@@ -60,8 +60,9 @@ dividends and can overflow near `i64::MAX`; it takes the `div_euclid` route inst
 surplus         = checking@adhoc − target − buffer
 excess_actual   = max(0, surplus)
 pinnable        = pinned excess, else excess_actual floored to the dollar
-excess_used     = pinned excess + back to checking,
-                  else max(0, surplus + back to checking) floored to the dollar
+excess_used     = pinned excess + back to checking when the pin is above zero,
+                  else max(0, surplus + back to checking) floored to the dollar,
+                  surplus counted no higher than zero under a pin of zero
 
 − housing_biweekly       Biweekly() over the bill table's Housing rows
 − other_bills_biweekly   Biweekly() over the rest

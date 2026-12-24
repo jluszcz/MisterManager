@@ -2834,6 +2834,30 @@ mod tests {
         assert!(app.status.contains("matching rows"), "{}", app.status);
     }
 
+    /// $100 short of the target and buffer, with $150 owed. No bills, which
+    /// would take the $50 to a container that owes nothing.
+    #[test]
+    fn pinning_a_short_checking_account_leaves_the_plan_where_it_was() {
+        let (mut app, _) = owing_app();
+        for category in [bill::Category::Housing, bill::Category::Other] {
+            for b in bill::list(&app.db, category).unwrap() {
+                bill::delete(&app.db, b.id).unwrap();
+            }
+        }
+        setting::set(&app.db, key::BILL_PAYMENT_PCT, BasisPoints::ZERO).unwrap();
+        let short = app.planning.excess_actual() + Cents::from_dollars(100);
+        let target = plan::settings_from_db(&app.db).unwrap().target;
+        setting::set(&app.db, key::PLANNING_TARGET, target + short).unwrap();
+        app.reload().unwrap();
+        assert_eq!(planning_row(&app, "Excess (Actual)").value, "0");
+        assert_eq!(planning_row(&app, "Excess (Used)").value, "50");
+
+        press(&mut app, KeyCode::Char('p'));
+
+        assert!(app.planning.is_pinned());
+        assert_eq!(planning_row(&app, "Excess (Used)").value, "50");
+    }
+
     #[test]
     fn entering_excess_used_unchanged_does_not_pin_what_is_owed() {
         let (mut app, _) = owing_app();
