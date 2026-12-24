@@ -1334,7 +1334,9 @@ pub fn next_payments(db: &Db, today: NaiveDate) -> Result<HashMap<AccountId, Nai
 /// A transfer is compared at its [`Row::gross`], with what was repaid to
 /// checking that day added back to the ledger's side. The first run clears
 /// the debt it nets, so a second plans the whole amount against a smaller
-/// row, and their net figures never meet.
+/// row, and their net figures never meet. The rows themselves have to be the
+/// ones that debt was planned into, which is `plan::already_written`'s to
+/// arrange and why callers go through it.
 ///
 /// Negates every row's amount unconditionally, which is the cash sign
 /// convention rather than the general per-kind one `txn::write_transfer`

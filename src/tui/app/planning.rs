@@ -80,14 +80,13 @@ impl App {
                 return Ok(());
             }
         };
-        let from = transfer::source(&self.db)?;
         let date = calc::business_day::add(self.today, 2)?;
         // Business days either side, not the one date the form opens on: the
         // date is editable before the write, so a run correcting a wrongly
         // dated first one steps off this default and onto the day that one
         // landed.
         let scanned = calc::business_day::window(date, DUPLICATE_SCAN_DAYS, DUPLICATE_SCAN_DAYS)?;
-        let clashing = transfer::already_written(&self.db, from, &scanned, &rows)?;
+        let clashing = plan::already_written(&self.db, &settings, self.adhoc, &scanned, &rows)?;
         if !clashing.is_empty() {
             // A warning, not a block: these are ordinary ledger rows and a
             // second run with a corrected date is a real case. The dates are
@@ -2806,6 +2805,33 @@ mod tests {
         goal::close_back_to_checking(&app.db, couch, today()).unwrap();
         app.reload().unwrap();
         (app, brokerage)
+    }
+
+    /// The cap is lifted so that every line moves with the excess: one that
+    /// did not would match the first run's row whatever the debt did.
+    #[test]
+    fn a_second_t_on_a_pinned_payday_warns_after_checking_was_repaid() {
+        let (mut app, brokerage) = owing_app();
+        setting::set(
+            &app.db,
+            key::BILL_PAYMENT_CAP,
+            Cents::from_dollars(1_000_000),
+        )
+        .unwrap();
+        app.reload().unwrap();
+
+        press(&mut app, KeyCode::Char('p'));
+        press(&mut app, KeyCode::Char('t'));
+        press(&mut app, KeyCode::Enter);
+        walk_until!(app.modal.is_none(), press(&mut app, KeyCode::Esc));
+        assert!(
+            goal::owed_to_checking(&app.db, brokerage)
+                .unwrap()
+                .is_empty()
+        );
+
+        press(&mut app, KeyCode::Char('t'));
+        assert!(app.status.contains("matching rows"), "{}", app.status);
     }
 
     #[test]

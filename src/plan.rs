@@ -277,6 +277,41 @@ pub fn compute_restoring(
     })
 }
 
+/// Which of `dates` already carry this payday, in the order asked.
+///
+/// [`transfer::already_written`] over the rows the payday would have had. A
+/// first run clears the debt it planned, so off a pin a second plans less on
+/// every line that scales with the excess; a date carrying repayments is
+/// therefore asked about the plan with them still owed. `rows` answer for
+/// every other date, and for one whose plan no longer resolves.
+pub fn already_written(
+    db: &Db,
+    settings: &PlanSettings,
+    adhoc: NaiveDate,
+    dates: &[NaiveDate],
+    rows: &[transfer::Row],
+) -> Result<Vec<NaiveDate>> {
+    let from = transfer::source(db)?;
+    let containers = account::list_by_kind(db, account::Kind::Cash)?;
+    let mut clashing = Vec::new();
+    for date in dates {
+        let mut repaid = Cents::ZERO;
+        for container in &containers {
+            repaid += goal::repaid_on(db, container.id, *date)?;
+        }
+        let restored = match repaid > Cents::ZERO {
+            true => {
+                let plan = compute_restoring(db, settings, adhoc, Some(*date))?;
+                transfer::plan(db, &plan.lines, None).ok()
+            }
+            false => None,
+        };
+        let rows = restored.as_deref().unwrap_or(rows);
+        clashing.extend(transfer::already_written(db, from, &[*date], rows)?);
+    }
+    Ok(clashing)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -847,5 +882,48 @@ mod tests {
         let plan = computed(&db, today);
         assert_eq!(plan.back_to_checking, Cents::ZERO);
         assert!(transfer::plan(&db, &plan.lines, None).is_err());
+    }
+
+    /// Write the payday `db` plans on `date` off a pin of its own excess, and
+    /// answer what planning it again finds already written on `asked`.
+    fn found_after_a_pinned_run(
+        db: &Db,
+        today: NaiveDate,
+        date: NaiveDate,
+        asked: NaiveDate,
+    ) -> Vec<NaiveDate> {
+        setting::set(db, key::PINNED_EXCESS, Cents::from_dollars(4_000)).unwrap();
+        let first = transfer::plan(db, &computed(db, today).lines, None).unwrap();
+        transfer::execute(db, transfer::source(db).unwrap(), date, &first).unwrap();
+
+        let second = transfer::plan(db, &computed(db, today).lines, None).unwrap();
+        assert_ne!(first, second);
+        let settings = settings_from_db(db).unwrap();
+        already_written(db, &settings, today, &[asked], &second).unwrap()
+    }
+
+    /// The first run cleared the debt it planned, so the second's every line
+    /// is smaller than the row it would duplicate.
+    #[test]
+    fn a_pinned_second_run_is_recognised_after_the_first_repaid_checking() {
+        let (db, today) = owing_a_thousand(30);
+        let date = day(2026, 8, 14);
+        assert_eq!(found_after_a_pinned_run(&db, today, date, date), [date]);
+    }
+
+    #[test]
+    fn a_partly_repaid_debt_is_restored_to_what_it_was() {
+        let (db, today) = owing_a_thousand(85);
+        let date = day(2026, 8, 14);
+        assert_eq!(found_after_a_pinned_run(&db, today, date, date), [date]);
+        assert!(transfer::debts(&db, None).unwrap().total() > Cents::ZERO);
+    }
+
+    #[test]
+    fn a_date_with_no_payday_on_it_is_not_reported() {
+        let (db, today) = owing_a_thousand(30);
+        let written = day(2026, 8, 14);
+        let found = found_after_a_pinned_run(&db, today, written, day(2026, 8, 17));
+        assert!(found.is_empty(), "{found:?}");
     }
 }
