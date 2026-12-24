@@ -53,7 +53,8 @@ normalized on the way in. Opening balances and future-dated rows arrive as ordin
 
 A row whose date won't parse is reported as skipped only when it carries an amount, a code or a
 description, readable or not: trailing blank rows inside the used range are normal, but a real row
-with a bad date must never be dropped quietly.
+with a bad date must never be dropped quietly. A code that is filled but not text is skipped too, and
+the report shows what it holds; only a blank one is a missing account.
 
 ### `Savings` → goals, buckets, and the recurring goals
 
@@ -66,22 +67,29 @@ Independent blocks, scanned from row 6:
 | `O:Q` | The recurring goals — `O` name, `P` date, `Q` amount | — |
 
 **The two blocks are scanned by different rules, on purpose.** The goal block has a gap in it, so it
-runs the full height and skips incomplete rows. The bucket block is contiguous, so `bucket_rows`
-stops at the first blank name — the goal rule there would import stray text further down column I as
-a phantom bucket carrying a real allocation. The live workbook doesn't exhibit this, so a unit test
-against a hand-built range does.
+runs the full height and skips incomplete rows, listing them. The bucket block is contiguous, so
+`bucket_rows` stops at the first row blank in all three columns — the goal rule there would import
+stray text further down column I as a phantom bucket carrying a real allocation. The live workbook
+doesn't exhibit this, so a unit test against a hand-built range does.
 
 That contiguity cuts the other way too: **half a bucket row is a hard error, not a skip** — a named
 row inside the block is a bucket missing a figure, and dropping it would skew the unallocated
-remainder. The goal block cannot be strict, because text in `A` alone is indistinguishable from a
-heading.
+remainder. A figure with no name is refused for the same reason and a worse one, since ending the
+scan there would drop every bucket below. The block's total is above it, in `J1`, so none can sit
+under the last bucket and stop the import. The goal block cannot be strict, because text in `A`
+alone is indistinguishable from a heading.
 
 **A filled cell that cannot be read is refused in both blocks**, named with what it holds
-(`cell::number_or_blank`, `cell::text_or_blank`). Only a blank `I` ends the bucket scan. In the goal
-block the row has to be a goal first (`is_heading`): a readable figure or an error in `B` or `C`
-makes it one, while text in both is a repeated header row and is skipped. A named goal row with one
-figure and one blank is skipped too, being the shape of a total. `E` is read only once the row is a
-goal, since a header row carries its title there; blank, the goal is undated.
+(`cell::number_or_blank`, `cell::text_or_blank`). In the goal block the row has to be a goal first
+(`is_heading`): text in `A` with a readable figure or an error in `B` or `C` makes it one. `E` is
+read only once the row is a goal, since a header row carries its title there; blank, the goal is
+undated.
+
+**A goal-block row with anything in `B` or `C` is a goal or is listed as skipped**, beside the
+ledgers' own (`savings::Imported::skipped`). A year's total, a repeated header row and a total under
+the block look the same as a goal somebody mistyped, so nothing here can tell which to refuse. A row
+with both blank is a heading or a gap and is not listed. A row whose name cannot be read is listed
+even with an error beside it, because nothing says it is a goal.
 
 Each imported balance becomes **one opening allocation** in a single `Import` batch — `Current` is
 derived from the allocation ledger, never stored — which is why `U` never undoes that batch.
@@ -95,8 +103,12 @@ watch", and collapsing them couples the day either needs to change.
 **Nothing here writes `account.interest_policy`** — it is a judgment about the account, not a sheet
 fact.
 
-The recurring goals' cadence comes from header rows in column O. **The workbook's "Biannual" means
-every two years**, so it maps to `Cadence::Biennial`.
+**A recurring goal's `P` or `Q` that is filled but cannot be read is refused**, unless the row could
+be a title: text in both is listed as skipped, and text beside a blank is passed over. An entry with
+either cell blank is passed over too.
+
+The recurring goals' cadence comes from header rows in column O, whose own `P` and `Q` are not read.
+**The workbook's "Biannual" means every two years**, so it maps to `Cadence::Biennial`.
 
 ### `Planning` → settings and `bill`
 
@@ -162,7 +174,10 @@ other two readers.
 
 `as_date` uses `to_ymd_hms_milli` rather than `as_datetime`, which needs calamine's `chrono` feature.
 **A date is a date only by its cell's number format**: one formatted as a plain number arrives as a
-`Float`, so `date_or_blank` refuses it, as it does a date typed as text.
+`Float`, so `date_or_blank` refuses it, as it does a date typed as text. **A date cell holding zero is
+a blank date**, being what a formula pointing at an empty cell returns; calamine would read it as
+1899-12-31. That holds for the date readers alone (`as_date`, `date_or_blank`): `is_blank` still calls
+the cell filled, because zero is a figure where a number belongs. A time with no day is refused.
 
 ## Parity is checked by tests, not a command
 

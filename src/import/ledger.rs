@@ -1,5 +1,5 @@
 use super::cell::{self, as_cents, as_date, as_text};
-use super::{CellData, Sheets, sheet};
+use super::{CellData, SheetRange, Sheets, sheet};
 use crate::db::account::{self, Kind};
 use crate::db::txn::{self, NewTxn};
 use crate::db::{AccountId, Db};
@@ -17,8 +17,12 @@ pub struct Imported {
 
 pub fn import(db: &Db, sheets: &mut Sheets) -> Result<Imported> {
     let mut skipped = Vec::new();
-    let cash_rows = import_sheet(db, sheets, "Cash", Kind::Cash, &mut skipped)?;
-    let credit_rows = import_sheet(db, sheets, "Credit", Kind::Credit, &mut skipped)?;
+    let mut import_sheet = |name, kind| {
+        let range = sheet(sheets, name)?;
+        import_range(db, &range, name, kind, &mut skipped)
+    };
+    let cash_rows = import_sheet("Cash", Kind::Cash)?;
+    let credit_rows = import_sheet("Credit", Kind::Credit)?;
     Ok(Imported {
         cash_rows,
         credit_rows,
@@ -27,19 +31,18 @@ pub fn import(db: &Db, sheets: &mut Sheets) -> Result<Imported> {
 }
 
 /// `A=Date, B=Amount, C=Acct, D=Description`, header in row 1.
-fn import_sheet(
+fn import_range(
     db: &Db,
-    sheets: &mut Sheets,
+    range: &SheetRange,
     name: &str,
     kind: Kind,
     skipped: &mut Vec<String>,
 ) -> Result<usize> {
-    let range = sheet(sheets, name)?;
     let mut ids: HashMap<String, AccountId> = HashMap::new();
     let mut count = 0;
 
     for row in 1..range.height() {
-        let get = |col: usize| cell::at(&range, row, col);
+        let get = |col: usize| cell::at(range, row, col);
         // Excel line number, for messages the reader can act on.
         let line = row + 1;
 
@@ -58,7 +61,15 @@ fn import_sheet(
             continue;
         };
         let Some(code) = as_text(&get(2)) else {
-            skipped.push(format!("{name}!C{line}: missing account"));
+            let code = get(2);
+            skipped.push(if cell::is_blank(&code) {
+                format!("{name}!C{line}: missing account")
+            } else {
+                format!(
+                    "{name}!C{line}: account code is not text: {}",
+                    cell::shown(&code)
+                )
+            });
             continue;
         };
         let description = as_text(&get(3)).unwrap_or_default();
@@ -102,7 +113,99 @@ fn has_data_despite_bad_date(amount: &CellData, code: &CellData, description: &C
 #[cfg(test)]
 mod tests {
     use super::*;
-    use calamine::CellErrorType;
+    use crate::money::Cents;
+    use crate::test_support::day;
+    use calamine::{CellErrorType, ExcelDateTime, ExcelDateTimeType, Range};
+
+    fn text(s: &str) -> CellData {
+        CellData::String(s.into())
+    }
+
+    fn date(serial: f64) -> CellData {
+        CellData::DateTime(ExcelDateTime::new(
+            serial,
+            ExcelDateTimeType::DateTime,
+            false,
+        ))
+    }
+
+    /// A `Cash` sheet of `rows` under its header, imported beside one `CHK`
+    /// account: what each transaction is dated and moves, and what is skipped.
+    fn import_rows(rows: &[[CellData; 4]]) -> (Vec<(chrono::NaiveDate, Cents)>, Vec<String>) {
+        let db = crate::db::open_in_memory().unwrap();
+        account::insert(&db, "CHK", "Everyday", Kind::Cash, 0, None).unwrap();
+        let mut sheet = Range::new((0, 0), (rows.len() as u32, 3));
+        for (row, cells) in (1..).zip(rows) {
+            for (col, value) in (0..).zip(cells) {
+                sheet.set_value((row, col), value.clone());
+            }
+        }
+
+        let mut skipped = Vec::new();
+        let count = import_range(&db, &sheet, "Cash", Kind::Cash, &mut skipped).unwrap();
+
+        let every_day = txn::Filter {
+            kind: Kind::Cash,
+            account_id: None,
+            from: day(1800, 1, 1),
+            to: day(2100, 1, 1),
+        };
+        let txns: Vec<_> = txn::list(&db, &every_day)
+            .unwrap()
+            .into_iter()
+            .map(|t| (t.date, t.cents))
+            .collect();
+        assert_eq!(txns.len(), count);
+        (txns, skipped)
+    }
+
+    #[test]
+    fn a_ledger_row_dated_zero_is_skipped_as_having_an_unreadable_date() {
+        let (txns, skipped) = import_rows(&[
+            [date(0.0), CellData::Int(50), text("CHK"), text("Coffee")],
+            [date(46246.0), CellData::Int(75), text("CHK"), text("Lunch")],
+        ]);
+
+        assert_eq!(txns, [(day(2026, 8, 12), Cents::from_dollars(75))]);
+        assert_eq!(skipped, ["Cash!A2: unreadable date"]);
+    }
+
+    #[test]
+    fn a_ledger_row_holding_nothing_but_a_zero_date_is_not_reported() {
+        let blank = CellData::Empty;
+        let (txns, skipped) = import_rows(&[[date(0.0), blank.clone(), blank.clone(), blank]]);
+
+        assert_eq!(txns, []);
+        assert!(skipped.is_empty(), "{skipped:?}");
+    }
+
+    #[test]
+    fn an_account_code_that_is_not_text_is_skipped_showing_what_it_holds() {
+        for (code, shown) in [
+            (CellData::Float(7.0), "7"),
+            (CellData::Error(CellErrorType::Ref), "#REF!"),
+        ] {
+            let (txns, skipped) =
+                import_rows(&[[date(46246.0), CellData::Int(50), code, text("Coffee")]]);
+
+            assert_eq!(txns, []);
+            assert_eq!(
+                skipped,
+                [format!("Cash!C2: account code is not text: {shown}")]
+            );
+        }
+    }
+
+    #[test]
+    fn a_blank_account_code_is_skipped_as_missing() {
+        for blank in [CellData::Empty, text(""), text("  ")] {
+            let (txns, skipped) =
+                import_rows(&[[date(46246.0), CellData::Int(50), blank, text("Coffee")]]);
+
+            assert_eq!(txns, []);
+            assert_eq!(skipped, ["Cash!C2: missing account"]);
+        }
+    }
 
     #[test]
     fn a_bad_date_row_with_only_an_account_code_is_reported() {

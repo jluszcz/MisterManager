@@ -1,4 +1,4 @@
-use super::cell::{self, as_cents, as_date, as_text};
+use super::cell::{self, as_cents, as_text};
 use super::{SheetRange, Sheets, sheet};
 use crate::db::account::{self, Account};
 use crate::db::goal::{self, NewGoal};
@@ -18,6 +18,9 @@ pub struct Imported {
     pub goals: usize,
     pub buckets: usize,
     pub recurring_goals: usize,
+    /// Rows that were not imported though they hold more than a heading does,
+    /// described the way [`super::ledger::Imported::skipped`] describes its own.
+    pub skipped: Vec<String>,
 }
 
 /// Which account each block of the sheet belongs to.
@@ -160,7 +163,7 @@ impl GoalMatch {
     }
 }
 
-/// Whether a named row of the goal block is a heading rather than a goal,
+/// Whether a named row of the goal block could be a heading rather than a goal,
 /// going by its `Current` and `Goal` cells.
 ///
 /// The block has headings among its goals, and a repeated header row carries
@@ -180,8 +183,8 @@ struct BucketRow {
     target: Cents,
 }
 
-/// Scans `Savings!I:K` from row 6, stopping at the first row with a blank
-/// name in column I.
+/// Scans `Savings!I:K` from row 6, stopping at the first row blank in all
+/// three columns.
 ///
 /// Unlike the goal block, the bucket block is contiguous, so scanning the
 /// whole sheet the way the goal loop does would import any stray text further
@@ -196,14 +199,24 @@ struct BucketRow {
 /// allocations and leave the unallocated remainder wrong by that much -- the
 /// way half a bill is an error rather than a skip.
 ///
-/// Only a blank name ends the scan. One that is filled but is not text is a
-/// bucket whose name cannot be read, and ending on it would drop every bucket
-/// below.
+/// A name that is filled but is not text, or that is blank beside a figure, is
+/// a bucket whose name cannot be read, and ending on it would drop every bucket
+/// below. No total can be mistaken for one: the block's own is above it, in
+/// `J1`.
 fn bucket_rows(range: &SheetRange) -> Result<Vec<BucketRow>> {
     let at = |row: usize, col: usize| cell::at(range, row, col);
     let mut rows = Vec::new();
     for row in 5..range.height() {
         let Some(name) = cell::text_or_blank(&at(row, 8), &cell::name("Savings", row, 8))? else {
+            if let Some(col) = [9, 10].into_iter().find(|&c| !cell::is_blank(&at(row, c))) {
+                bail!(
+                    "Savings row {} is half a bucket: {} has no name, beside {} holding {}",
+                    row + 1,
+                    cell::name("Savings", row, 8),
+                    cell::name("Savings", row, col),
+                    cell::shown(&at(row, col))
+                );
+            }
             break;
         };
         let cents =
@@ -281,17 +294,52 @@ fn import_range(
 
     // --- The goal block: A=name, B=current, C=goal, E=goal date, row 6 on ---
     for row in 5..range.height() {
-        let Some(name) = as_text(&at(row, 0)) else {
+        let (label, current, target) = (at(row, 0), at(row, 1), at(row, 2));
+        // A name alone is a heading, and nothing at all is the block's gap.
+        if cell::is_blank(&current) && cell::is_blank(&target) {
+            continue;
+        }
+        // Past here a row is a goal or is listed: a total and a repeated header
+        // row look the same as a goal somebody mistyped.
+        let mut skip = |col, reason: String| {
+            let name = cell::name("Savings", row, col);
+            report.skipped.push(format!("{name}: {reason}"));
+        };
+        let Some(name) = as_text(&label) else {
+            skip(
+                0,
+                if cell::is_blank(&label) {
+                    "missing name".to_string()
+                } else {
+                    format!("name is not text: {}", cell::shown(&label))
+                },
+            );
             continue;
         };
-        if is_heading(&at(row, 1), &at(row, 2)) {
+        if is_heading(&current, &target) {
+            let (col, what, value) = if cell::is_blank(&current) {
+                (2, "goal", &target)
+            } else {
+                (1, "current value", &current)
+            };
+            skip(
+                col,
+                format!("{what} is not a number: {}", cell::shown(value)),
+            );
             continue;
         }
         let cents =
-            |col| cell::number_or_blank(&at(row, col), &cell::name("Savings", row, col), as_cents);
-        // One figure beside a blank is a row left unfinished, or a total.
-        let (Some(current), Some(target)) = (cents(1)?, cents(2)?) else {
-            continue;
+            |col, value| cell::number_or_blank(value, &cell::name("Savings", row, col), as_cents);
+        let (current, target) = match (cents(1, &current)?, cents(2, &target)?) {
+            (Some(current), Some(target)) => (current, target),
+            (None, _) => {
+                skip(1, "missing current value".to_string());
+                continue;
+            }
+            (_, None) => {
+                skip(2, "missing goal".to_string());
+                continue;
+            }
         };
         // Only once the row is known to be a goal: a header row carries the
         // column's title here.
@@ -388,7 +436,29 @@ fn import_range(
         let (Some(name), Some(cadence)) = (label, cadence) else {
             continue;
         };
-        let (Some(date), Some(amount)) = (as_date(&at(row, 15)), as_cents(&at(row, 16))) else {
+        let (due, amount) = (at(row, 15), at(row, 16));
+        let (due_cell, amount_cell) = (
+            cell::name("Savings", row, 15),
+            cell::name("Savings", row, 16),
+        );
+        // Text with nothing readable beside it may be a title rather than an
+        // entry, so it never stops the import.
+        match (as_text(&due), as_text(&amount)) {
+            (Some(_), Some(_)) => {
+                report.skipped.push(format!(
+                    "{due_cell}: unreadable date: {}",
+                    cell::shown(&due)
+                ));
+                continue;
+            }
+            (Some(_), None) if cell::is_blank(&amount) => continue,
+            (None, Some(_)) if cell::is_blank(&due) => continue,
+            _ => {}
+        }
+        let (Some(date), Some(amount)) = (
+            cell::date_or_blank(&due, &due_cell)?,
+            cell::number_or_blank(&amount, &amount_cell, as_cents)?,
+        ) else {
             continue;
         };
         recurring_goal::insert(
@@ -616,8 +686,8 @@ mod tests {
     }
 
     /// `Savings` with `cells` in it, imported into `db`, which gains the two
-    /// container accounts it returns.
-    fn import_into(db: &Db, cells: Vec<(u32, u32, Data)>) -> Result<Containers> {
+    /// container accounts it returns beside the import's report.
+    fn import_into(db: &Db, cells: Vec<(u32, u32, Data)>) -> Result<(Containers, Imported)> {
         let container = |code, name, sort| {
             let id = account::insert(db, code, name, account::Kind::Cash, sort, None).unwrap();
             account::get(db, id).unwrap()
@@ -632,15 +702,15 @@ mod tests {
         }
         let today = NaiveDate::from_ymd_opt(2026, 8, 12).unwrap();
 
-        import_range(db, &sheet, today, &containers)?;
-        Ok(containers)
+        let report = import_range(db, &sheet, today, &containers)?;
+        Ok((containers, report))
     }
 
     /// What each goal and bucket is called and holds, in the sheet's order,
     /// once `cells` are imported into a fresh database.
     fn import_cells(cells: Vec<(u32, u32, Data)>) -> Result<Vec<(String, Cents)>> {
         let db = crate::db::open_in_memory().unwrap();
-        let containers = import_into(&db, cells)?;
+        let (containers, _) = import_into(&db, cells)?;
 
         let mut held = Vec::new();
         for container in [containers.goals.id, containers.buckets.id] {
@@ -859,5 +929,279 @@ mod tests {
             imported_date(Data::DateTime(date)),
             NaiveDate::from_ymd_opt(2027, 8, 12)
         );
+    }
+
+    #[test]
+    fn a_goal_dated_zero_is_imported_undated() {
+        let db = crate::db::open_in_memory().unwrap();
+        let zero = ExcelDateTime::new(0.0, ExcelDateTimeType::DateTime, false);
+        import_into(&db, goal_with_date(Data::DateTime(zero))).unwrap();
+
+        let goals = goal::all_with_balances(&db).unwrap();
+        assert_eq!(goals.len(), 1);
+        assert_eq!(goals[0].goal.goal_date, None);
+    }
+
+    /// What the import lists as skipped, `cells` standing between two goals
+    /// that have to come in around them.
+    fn skipped_among_goals(cells: Vec<(u32, u32, Data)>) -> Vec<String> {
+        let mut sheet = row(5, 0, [text("Alpha"), Data::Int(100), Data::Int(200)]);
+        sheet.extend(cells);
+        sheet.extend(row(8, 0, [text("Beta"), Data::Int(50), Data::Int(75)]));
+
+        let db = crate::db::open_in_memory().unwrap();
+        let (_, report) = import_into(&db, sheet).unwrap();
+        let mut names: Vec<_> = goal::all_with_balances(&db)
+            .unwrap()
+            .into_iter()
+            .map(|g| g.goal.name)
+            .collect();
+        names.sort();
+        assert_eq!(names, ["Alpha", "Beta"]);
+        assert_eq!(report.goals, 2);
+        report.skipped
+    }
+
+    /// An unreadable figure is beside an unreadable name in the last, where
+    /// nothing says the row is a goal, so it is listed rather than refused.
+    #[test]
+    fn a_goal_row_whose_name_is_not_text_is_listed_as_skipped_showing_what_it_holds() {
+        let error = || Data::Error(CellErrorType::Ref);
+        for (name, current, target, shown) in [
+            (Data::Float(2027.0), Data::Int(10), Data::Int(20), "2027"),
+            (error(), Data::Int(10), Data::Int(20), "#REF!"),
+            (Data::Int(7), Data::Int(10), Data::Empty, "7"),
+            (error(), error(), Data::Int(20), "#REF!"),
+        ] {
+            assert_eq!(
+                skipped_among_goals(row(6, 0, [name, current, target])),
+                [format!("Savings!A7: name is not text: {shown}")]
+            );
+        }
+    }
+
+    #[test]
+    fn a_goal_row_with_figures_and_a_blank_name_is_listed_as_skipped() {
+        for blank in blanks() {
+            for (current, target) in [
+                (Data::Int(10), Data::Int(20)),
+                (Data::Int(10), Data::Empty),
+                (Data::Empty, Data::Int(20)),
+            ] {
+                assert_eq!(
+                    skipped_among_goals(row(6, 0, [blank.clone(), current, target])),
+                    ["Savings!A7: missing name"]
+                );
+            }
+        }
+    }
+
+    /// The first pair is a goal typed as text and the second a repeated header
+    /// row, which nothing here can tell apart.
+    #[test]
+    fn a_goal_row_with_text_and_no_readable_figure_is_listed_as_skipped() {
+        for (current, target, expected) in [
+            (
+                text("$10"),
+                text("$20"),
+                "Savings!B7: current value is not a number: \"$10\"",
+            ),
+            (
+                text("Current"),
+                text("Goal"),
+                "Savings!B7: current value is not a number: \"Current\"",
+            ),
+            (
+                Data::Empty,
+                text("$20"),
+                "Savings!C7: goal is not a number: \"$20\"",
+            ),
+        ] {
+            assert_eq!(
+                skipped_among_goals(row(6, 0, [text("Gamma"), current, target])),
+                [expected]
+            );
+        }
+    }
+
+    #[test]
+    fn a_goal_row_with_one_figure_beside_a_blank_is_listed_as_skipped() {
+        for blank in blanks() {
+            for (current, target, expected) in [
+                (Data::Int(10), blank.clone(), "Savings!C7: missing goal"),
+                (blank, Data::Int(20), "Savings!B7: missing current value"),
+            ] {
+                assert_eq!(
+                    skipped_among_goals(row(6, 0, [text("Gamma"), current, target])),
+                    [expected]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_heading_or_a_blank_row_in_the_goal_block_is_not_listed_as_skipped() {
+        for blank in blanks() {
+            for name in [text("Someday"), Data::Int(2027), blank.clone()] {
+                assert_eq!(
+                    skipped_among_goals(row(6, 0, [name, blank.clone(), blank.clone()])),
+                    [""; 0]
+                );
+            }
+        }
+    }
+
+    /// Ending the scan here would drop this bucket and every one below it.
+    #[test]
+    fn a_blank_bucket_name_beside_a_filled_figure_is_refused_naming_the_cells() {
+        for blank in blanks() {
+            for (current, target, beside) in [
+                (Data::Int(50), Data::Int(75), "Savings!J7 holding 50"),
+                (Data::Empty, Data::Int(75), "Savings!K7 holding 75"),
+                (text("$50"), Data::Empty, "Savings!J7 holding \"$50\""),
+                (
+                    Data::Error(CellErrorType::Ref),
+                    Data::Empty,
+                    "Savings!J7 holding #REF!",
+                ),
+            ] {
+                let mut cells = row(5, 8, [text("Alpha"), Data::Int(100), Data::Int(200)]);
+                cells.extend(row(6, 8, [blank.clone(), current, target]));
+                cells.extend(row(7, 8, [text("Beta"), Data::Int(25), Data::Int(75)]));
+
+                assert_eq!(
+                    refusal(cells),
+                    format!(
+                        "Savings row 7 is half a bucket: Savings!I7 has no name, beside {beside}"
+                    )
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_row_blank_in_all_three_bucket_columns_ends_the_scan() {
+        for blank in blanks() {
+            let mut cells = row(5, 8, [text("Alpha"), Data::Int(100), Data::Int(200)]);
+            cells.extend(row(6, 8, [blank.clone(), blank.clone(), blank]));
+            cells.extend(row(7, 8, [Data::Empty, Data::Int(999), Data::Int(999)]));
+
+            assert_eq!(
+                import_cells(cells).unwrap(),
+                [("Alpha".to_string(), Cents::from_dollars(100))]
+            );
+        }
+    }
+
+    fn date(serial: f64) -> Data {
+        Data::DateTime(ExcelDateTime::new(
+            serial,
+            ExcelDateTimeType::DateTime,
+            false,
+        ))
+    }
+
+    /// The recurring block's header, `cells` on row 3 under it, and an entry
+    /// on row 4 that has to come in past them: what is imported, and what is
+    /// listed as skipped.
+    fn import_recurring(cells: [Data; 3]) -> Result<(Vec<String>, Vec<String>)> {
+        let mut sheet = row(1, 14, [text("Annual Goals"), text("Date"), text("Amount")]);
+        sheet.extend(row(2, 14, cells));
+        sheet.extend(row(3, 14, [text("Tires"), date(46246.0), Data::Int(75)]));
+
+        let db = crate::db::open_in_memory().unwrap();
+        let (_, report) = import_into(&db, sheet)?;
+        let mut names: Vec<_> = recurring_goal::list(&db)?
+            .into_iter()
+            .map(|e| e.name)
+            .collect();
+        names.sort();
+        Ok((names, report.skipped))
+    }
+
+    #[test]
+    fn a_recurring_goal_cell_that_is_filled_but_cannot_be_read_is_refused_naming_it() {
+        let error = || Data::Error(CellErrorType::Ref);
+        for (due, amount, expected) in [
+            (
+                text("March"),
+                Data::Int(50),
+                "Savings!P3 is not a date: \"March\"",
+            ),
+            (
+                Data::Float(46246.0),
+                Data::Int(50),
+                "Savings!P3 is not a date: 46246",
+            ),
+            (error(), Data::Int(50), "Savings!P3 is not a date: #REF!"),
+            (error(), Data::Empty, "Savings!P3 is not a date: #REF!"),
+            (
+                date(46246.0),
+                text("$50"),
+                "Savings!Q3 is not a number: \"$50\"",
+            ),
+            (date(46246.0), error(), "Savings!Q3 is not a number: #REF!"),
+        ] {
+            match import_recurring([text("Gifts"), due, amount]) {
+                Err(err) => assert_eq!(format!("{err:#}"), expected),
+                Ok(held) => panic!("imported without a word, holding {held:?}"),
+            }
+        }
+    }
+
+    /// Titles over the columns and an entry typed wholly as text look the
+    /// same, so neither stops the import and neither goes unsaid.
+    #[test]
+    fn a_recurring_goal_row_of_text_alone_is_listed_as_skipped() {
+        for (due, amount) in [("Date", "Amount"), ("March", "$50")] {
+            assert_eq!(
+                import_recurring([text("Gifts"), text(due), text(amount)]).unwrap(),
+                (
+                    vec!["Tires".to_string()],
+                    vec![format!("Savings!P3: unreadable date: {due:?}")]
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn a_recurring_goal_with_a_blank_date_or_amount_is_skipped() {
+        for blank in blanks() {
+            for (due, amount) in [
+                (blank.clone(), blank.clone()),
+                (date(46246.0), blank.clone()),
+                (blank.clone(), Data::Int(50)),
+                (date(0.0), Data::Int(50)),
+                (text("Date"), blank.clone()),
+                (blank, text("Amount")),
+            ] {
+                assert_eq!(
+                    import_recurring([text("Gifts"), due, amount]).unwrap(),
+                    (vec!["Tires".to_string()], vec![])
+                );
+            }
+        }
+    }
+
+    /// Nothing above the first cadence header is part of the block, and a
+    /// cadence header's own titles are not an entry's cells.
+    #[test]
+    fn recurring_goals_are_read_from_under_a_cadence_header_only() {
+        let mut sheet = row(0, 14, [text("Notes"), text("anything"), Data::Int(5)]);
+        sheet.extend(row(
+            1,
+            14,
+            [text("Biannual Goals"), text("Date"), Data::Int(5)],
+        ));
+        sheet.extend(row(2, 14, [text("Tires"), date(46246.0), Data::Int(75)]));
+
+        let db = crate::db::open_in_memory().unwrap();
+        import_into(&db, sheet).unwrap();
+
+        let entries = recurring_goal::list(&db).unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].name, "Tires");
+        assert_eq!(entries[0].month, 8);
+        assert_eq!(entries[0].cadence, Cadence::Biennial);
     }
 }
