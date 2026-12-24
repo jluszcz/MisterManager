@@ -40,8 +40,15 @@ pub fn as_rate_bp(value: &Data) -> Option<BasisPoints> {
     }
 }
 
+/// A date cell's day.
+///
+/// A serial below 1 is read as naming none: zero is what a formula pointing at
+/// an empty cell returns, and a fraction is a time alone. calamine spells
+/// either as the day before 1900, or as the first of a workbook counting from
+/// 1904, which no date here is early enough to be.
 pub fn as_date(value: &Data) -> Option<NaiveDate> {
     match value {
+        Data::DateTime(dt) if (0.0..1.0).contains(&dt.as_f64()) => None,
         // `ExcelDateTime::as_datetime` requires calamine's `chrono` feature,
         // which this crate does not enable. `to_ymd_hms_milli` has no such
         // gate, so it works with calamine's default features.
@@ -93,7 +100,13 @@ pub fn text_or_blank(value: &Data, name: &str) -> Result<Option<String>> {
 /// [`number_or_blank`] for a cell that has to be a date. A date typed as text
 /// is refused, and so is a bare serial number: calamine reads a date cell
 /// whose number format has been lost as an ordinary number.
+///
+/// A date cell holding zero is a blank here and not in [`is_blank`], because
+/// zero is a figure to the other readers.
 pub fn date_or_blank(value: &Data, name: &str) -> Result<Option<NaiveDate>> {
+    if is_zero_date(value) {
+        return Ok(None);
+    }
     filled_or_blank(value, name, "a date", as_date)
 }
 
@@ -120,15 +133,25 @@ pub fn is_blank(value: &Data) -> bool {
     }
 }
 
-/// What a cell holds, for a refusal to quote. Text is in quotes, so `"30"`
+/// Whether a cell is formatted as a date and holds zero, which is what a
+/// formula pointing at an empty cell returns.
+fn is_zero_date(value: &Data) -> bool {
+    matches!(value, Data::DateTime(dt) if dt.as_f64() == 0.0)
+}
+
+/// What a cell holds, for a message to quote. Text is in quotes, so `"30"`
 /// does not read as the number it is refused for not being, and a date is
-/// spelled out, because calamine prints its serial number.
-fn shown(value: &Data) -> String {
+/// spelled out, because calamine prints its serial number. A serial that names
+/// no day is printed with its format, which is all that is wrong with it.
+pub fn shown(value: &Data) -> String {
     match value {
         Data::String(text) => format!("{text:?}"),
         Data::Bool(b) => b.to_string().to_uppercase(),
         _ => match as_date(value) {
             Some(date) => format!("the date {date}"),
+            None if matches!(value, Data::DateTime(_)) => {
+                format!("{value} formatted as a date or time")
+            }
             None => value.to_string(),
         },
     }
@@ -202,6 +225,53 @@ mod tests {
             NaiveDate::from_ymd_opt(2026, 8, 12)
         );
         assert_eq!(as_date(&Data::Empty), None);
+    }
+
+    fn date_cell(serial: f64) -> Data {
+        Data::DateTime(ExcelDateTime::new(
+            serial,
+            ExcelDateTimeType::DateTime,
+            false,
+        ))
+    }
+
+    /// A formula pointing at an empty cell returns zero, which the cell's date
+    /// format turns into the day before 1900.
+    #[test]
+    fn a_date_cell_holding_zero_reads_as_blank() {
+        assert_eq!(as_date(&date_cell(0.0)), None);
+        assert_eq!(
+            date_or_blank(&date_cell(0.0), "Constants!J2").unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn a_time_with_no_day_is_refused_where_a_date_belongs() {
+        assert_eq!(as_date(&date_cell(0.5)), None);
+        let err = date_or_blank(&date_cell(0.5), "Constants!J2").unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "Constants!J2 is not a date: 0.5 formatted as a date or time"
+        );
+    }
+
+    #[test]
+    fn the_first_day_excel_can_name_is_still_a_date() {
+        assert_eq!(
+            date_or_blank(&date_cell(1.0), "Constants!J2").unwrap(),
+            NaiveDate::from_ymd_opt(1900, 1, 1)
+        );
+    }
+
+    /// Zero is a figure, so only a date reader takes it for a cell left out.
+    #[test]
+    fn a_zero_formatted_as_a_date_is_refused_where_a_number_belongs() {
+        let err = number_or_blank(&date_cell(0.0), "Planning!D1", as_cents).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "Planning!D1 is not a number: 0 formatted as a date or time"
+        );
     }
 
     #[test]

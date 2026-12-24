@@ -228,6 +228,21 @@ mod tests {
     }
 
     #[test]
+    fn a_today_or_birth_date_of_zero_sets_nothing() {
+        let db = db::open_in_memory().unwrap();
+        let mut sheet = constants_sheet(Data::Float(0.0625), 26);
+        for col in [9, 10] {
+            let zero = ExcelDateTime::new(0.0, ExcelDateTimeType::DateTime, false);
+            sheet.set_value((1, col), Data::DateTime(zero));
+        }
+
+        import_range(&db, &sheet).unwrap();
+
+        assert_eq!(setting::get(&db, key::WORKBOOK_TODAY).unwrap(), None);
+        assert_eq!(setting::get(&db, key::BIRTH_DATE).unwrap(), None);
+    }
+
+    #[test]
     fn an_account_code_that_is_filled_but_not_text_is_refused_naming_its_cell() {
         for (col, cell) in [(0, "A2"), (2, "C2")] {
             for (value, shown) in [

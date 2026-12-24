@@ -53,7 +53,8 @@ normalized on the way in. Opening balances and future-dated rows arrive as ordin
 
 A row whose date won't parse is reported as skipped only when it carries an amount, a code or a
 description, readable or not: trailing blank rows inside the used range are normal, but a real row
-with a bad date must never be dropped quietly.
+with a bad date must never be dropped quietly. A code that is filled but not text is skipped too, and
+the report shows what it holds; only a blank one is a missing account.
 
 ### `Savings` → goals, buckets, and the recurring goals
 
@@ -162,7 +163,10 @@ other two readers.
 
 `as_date` uses `to_ymd_hms_milli` rather than `as_datetime`, which needs calamine's `chrono` feature.
 **A date is a date only by its cell's number format**: one formatted as a plain number arrives as a
-`Float`, so `date_or_blank` refuses it, as it does a date typed as text.
+`Float`, so `date_or_blank` refuses it, as it does a date typed as text. **A date cell holding zero is
+a blank date**, being what a formula pointing at an empty cell returns; calamine would read it as
+1899-12-31. That holds for the date readers alone (`as_date`, `date_or_blank`): `is_blank` still calls
+the cell filled, because zero is a figure where a number belongs. A time with no day is refused.
 
 ## Parity is checked by tests, not a command
 

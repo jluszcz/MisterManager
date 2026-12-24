@@ -860,4 +860,15 @@ mod tests {
             NaiveDate::from_ymd_opt(2027, 8, 12)
         );
     }
+
+    #[test]
+    fn a_goal_dated_zero_is_imported_undated() {
+        let db = crate::db::open_in_memory().unwrap();
+        let zero = ExcelDateTime::new(0.0, ExcelDateTimeType::DateTime, false);
+        import_into(&db, goal_with_date(Data::DateTime(zero))).unwrap();
+
+        let goals = goal::all_with_balances(&db).unwrap();
+        assert_eq!(goals.len(), 1);
+        assert_eq!(goals[0].goal.goal_date, None);
+    }
 }
