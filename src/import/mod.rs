@@ -25,10 +25,25 @@ pub fn open(path: &Path) -> Result<Sheets> {
     open_workbook(path).with_context(|| format!("opening workbook {}", path.display()))
 }
 
+/// A sheet's cells, addressed from A1.
 pub fn sheet(sheets: &mut Sheets, name: &str) -> Result<SheetRange> {
     sheets
         .worksheet_range(name)
         .with_context(|| format!("reading sheet {name:?}"))
+        .map(from_a1)
+}
+
+/// `range` widened to start at A1, still ending at its last used cell.
+///
+/// `calamine` starts a range at the first used row and column, and `Range::get`
+/// and `height` count from there, so an empty first row or column would shift
+/// every cell the importer addresses. Its `HeaderRow::Row(0)` option pins the
+/// row alone.
+fn from_a1(range: SheetRange) -> SheetRange {
+    match range.end() {
+        Some(end) => range.range((0, 0), end),
+        None => range,
+    }
 }
 
 use crate::db::account;
@@ -321,7 +336,69 @@ mod tests {
     use super::*;
     use crate::db::split_profile::Shares;
     use crate::money::Cents;
-    use calamine::CellErrorType;
+    use calamine::{Cell, CellErrorType};
+
+    /// A range as calamine builds one from a worksheet's filled cells, so it
+    /// starts at the first of them in each direction.
+    fn read(cells: &[(u32, u32)]) -> SheetRange {
+        Range::from_sparse(
+            cells
+                .iter()
+                .map(|&(row, col)| Cell::new((row, col), filled(row, col)))
+                .collect(),
+        )
+    }
+
+    /// A value naming the cell it was put in.
+    fn filled(row: u32, col: u32) -> CellData {
+        CellData::String(cell::name("Planning", row as usize, col as usize))
+    }
+
+    #[test]
+    fn a_sheet_with_an_empty_first_row_or_column_is_read_with_every_cell_where_it_was_filled() {
+        for (empty, cells) in [
+            ("column A", [(0, 3), (2, 9), (6, 2)]),
+            ("row 1", [(1, 0), (2, 9), (6, 2)]),
+            ("row 1 and column A", [(1, 3), (2, 9), (6, 2)]),
+        ] {
+            let range = from_a1(read(&cells));
+
+            assert_eq!(range.start(), Some((0, 0)), "{empty} empty");
+            assert_eq!(range.end(), Some((6, 9)), "{empty} empty");
+            assert_eq!(range.height(), 7, "{empty} empty");
+            for row in 0..7 {
+                for col in 0..10 {
+                    let expected = if cells.contains(&(row, col)) {
+                        filled(row, col)
+                    } else {
+                        CellData::Empty
+                    };
+                    assert_eq!(
+                        cell::at(&range, row as usize, col as usize),
+                        expected,
+                        "{} with {empty} empty",
+                        cell::name("Planning", row as usize, col as usize)
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_sheet_already_starting_at_a1_is_read_unchanged() {
+        let range = read(&[(0, 0), (2, 9), (6, 2)]);
+
+        assert_eq!(from_a1(range.clone()), range);
+    }
+
+    #[test]
+    fn a_sheet_with_nothing_in_it_is_read_as_an_empty_range() {
+        let range = from_a1(read(&[]));
+
+        assert!(range.is_empty());
+        assert_eq!(range.height(), 0);
+        assert_eq!(cell::at(&range, 0, 0), CellData::Empty);
+    }
 
     fn shares(fh: i64, rt: i64, inv: i64) -> Shares {
         Shares {
