@@ -90,6 +90,13 @@ pub fn text_or_blank(value: &Data, name: &str) -> Result<Option<String>> {
     filled_or_blank(value, name, "text", as_text)
 }
 
+/// [`number_or_blank`] for a cell that has to be a date. A date typed as text
+/// is refused, and so is a bare serial number: calamine reads a date cell
+/// whose number format has been lost as an ordinary number.
+pub fn date_or_blank(value: &Data, name: &str) -> Result<Option<NaiveDate>> {
+    filled_or_blank(value, name, "a date", as_date)
+}
+
 fn filled_or_blank<T>(
     value: &Data,
     name: &str,

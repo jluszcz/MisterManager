@@ -293,13 +293,16 @@ fn import_range(
         let (Some(current), Some(target)) = (cents(1)?, cents(2)?) else {
             continue;
         };
+        // Only once the row is known to be a goal: a header row carries the
+        // column's title here.
+        let goal_date = cell::date_or_blank(&at(row, 4), &cell::name("Savings", row, 4))?;
         let id = goal::insert(
             db,
             &NewGoal {
                 name: name.clone(),
                 container_account_id: containers.goals.id,
                 base_cents: target,
-                goal_date: as_date(&at(row, 4)),
+                goal_date,
                 recurring_goal_id: None,
                 interest_eligible: true,
                 sort: report.goals as i64,
@@ -407,7 +410,7 @@ fn import_range(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use calamine::{Cell, CellErrorType, Range};
+    use calamine::{Cell, CellErrorType, ExcelDateTime, ExcelDateTimeType, Range};
 
     fn cell(row: u32, col: u32, value: Data) -> Cell<Data> {
         Cell::new((row, col), value)
@@ -612,16 +615,16 @@ mod tests {
         assert!(text.contains("Mom & Dad Travel"), "{text}");
     }
 
-    /// `Savings` with `cells` in it, imported into a fresh database: what each
-    /// goal and bucket is called and holds, in the sheet's order.
-    fn import_cells(cells: Vec<(u32, u32, Data)>) -> Result<Vec<(String, Cents)>> {
-        let db = crate::db::open_in_memory().unwrap();
-        let goals = account::insert(&db, "SAV", "Rainy Day", account::Kind::Cash, 0, None).unwrap();
-        let buckets =
-            account::insert(&db, "BKR", "Brokerage", account::Kind::Cash, 1, None).unwrap();
+    /// `Savings` with `cells` in it, imported into `db`, which gains the two
+    /// container accounts it returns.
+    fn import_into(db: &Db, cells: Vec<(u32, u32, Data)>) -> Result<Containers> {
+        let container = |code, name, sort| {
+            let id = account::insert(db, code, name, account::Kind::Cash, sort, None).unwrap();
+            account::get(db, id).unwrap()
+        };
         let containers = Containers {
-            goals: account::get(&db, goals).unwrap(),
-            buckets: account::get(&db, buckets).unwrap(),
+            goals: container("SAV", "Rainy Day", 0),
+            buckets: container("BKR", "Brokerage", 1),
         };
         let mut sheet = Range::new((0, 0), (12, 16));
         for (row, col, value) in cells {
@@ -629,10 +632,18 @@ mod tests {
         }
         let today = NaiveDate::from_ymd_opt(2026, 8, 12).unwrap();
 
-        import_range(&db, &sheet, today, &containers)?;
+        import_range(db, &sheet, today, &containers)?;
+        Ok(containers)
+    }
+
+    /// What each goal and bucket is called and holds, in the sheet's order,
+    /// once `cells` are imported into a fresh database.
+    fn import_cells(cells: Vec<(u32, u32, Data)>) -> Result<Vec<(String, Cents)>> {
+        let db = crate::db::open_in_memory().unwrap();
+        let containers = import_into(&db, cells)?;
 
         let mut held = Vec::new();
-        for container in [goals, buckets] {
+        for container in [containers.goals.id, containers.buckets.id] {
             let mut rows = goal::list_with_balances(&db, container).unwrap();
             rows.sort_by_key(|g| g.goal.sort);
             held.extend(rows.into_iter().map(|g| (g.goal.name, g.current)));
@@ -806,5 +817,47 @@ mod tests {
                 );
             }
         }
+    }
+
+    fn goal_with_date(date: Data) -> Vec<(u32, u32, Data)> {
+        let mut cells = row(5, 0, [text("Alpha"), Data::Int(100), Data::Int(200)]);
+        cells.push((5, 4, date));
+        cells
+    }
+
+    /// The last is a real date in a cell that has lost its date format, which
+    /// reaches the import as a bare serial number.
+    #[test]
+    fn a_goal_date_that_is_filled_but_not_a_date_is_refused_naming_the_cell() {
+        for (date, shown) in [
+            (text("8/12/2027"), "\"8/12/2027\""),
+            (Data::Error(CellErrorType::Ref), "#REF!"),
+            (Data::Float(46611.0), "46611"),
+        ] {
+            assert_eq!(
+                refusal(goal_with_date(date)),
+                format!("Savings!E6 is not a date: {shown}")
+            );
+        }
+    }
+
+    #[test]
+    fn a_goal_with_a_blank_date_is_imported_undated_and_a_real_date_is_kept() {
+        let imported_date = |date| {
+            let db = crate::db::open_in_memory().unwrap();
+            import_into(&db, goal_with_date(date)).unwrap();
+            let goals = goal::all_with_balances(&db).unwrap();
+            assert_eq!(goals.len(), 1);
+            goals[0].goal.goal_date
+        };
+
+        for blank in blanks() {
+            assert_eq!(imported_date(blank), None);
+        }
+        let date = ExcelDateTime::new(46611.0, ExcelDateTimeType::DateTime, false);
+        assert_eq!(
+            imported_date(Data::DateTime(date)),
+            NaiveDate::from_ymd_opt(2027, 8, 12)
+        );
     }
 }

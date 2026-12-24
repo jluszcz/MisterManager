@@ -1,4 +1,4 @@
-use super::cell::{self, as_date, as_i64, as_rate_bp, as_text};
+use super::cell::{self, as_i64, as_rate_bp, as_text};
 use super::{SheetRange, Sheets, sheet};
 use crate::db::Db;
 use crate::db::account::{self, Kind};
@@ -61,10 +61,11 @@ fn import_range(db: &Db, range: &SheetRange) -> Result<()> {
     crate::plan::check_periods_per_year(periods).context("Constants!G2")?;
     setting::set(db, key::PAY_PERIODS_PER_YEAR, periods)?;
 
-    if let Some(today) = as_date(&at(1, 9)) {
+    let date = |col| cell::date_or_blank(&at(1, col), &cell::name("Constants", 1, col));
+    if let Some(today) = date(9)? {
         setting::set(db, key::WORKBOOK_TODAY, today)?;
     }
-    if let Some(birth) = as_date(&at(1, 10)) {
+    if let Some(birth) = date(10)? {
         setting::set(db, key::BIRTH_DATE, birth)?;
     }
     Ok(())
@@ -74,7 +75,8 @@ fn import_range(db: &Db, range: &SheetRange) -> Result<()> {
 mod tests {
     use super::*;
     use crate::db;
-    use calamine::{Data, Range};
+    use calamine::{CellErrorType, Data, ExcelDateTime, ExcelDateTimeType, Range};
+    use chrono::NaiveDate;
 
     /// A `Constants` sheet holding the two cells the import requires.
     fn constants_sheet(rate: Data, periods: i64) -> SheetRange {
@@ -163,5 +165,62 @@ mod tests {
             assert!(err.contains("Constants!G2"), "{err}");
             assert!(err.contains(&periods.to_string()), "{err}");
         }
+    }
+
+    /// What a cell nobody filled in can hold: nothing, what a formula
+    /// returning `""` leaves, or a stray space.
+    fn blanks() -> [Data; 3] {
+        [
+            Data::Empty,
+            Data::String(String::new()),
+            Data::String("  ".into()),
+        ]
+    }
+
+    /// The last is a real date in a cell that has lost its date format, which
+    /// reaches the import as a bare serial number.
+    #[test]
+    fn a_today_or_birth_date_that_is_filled_but_not_a_date_is_refused_naming_its_cell() {
+        for (col, cell) in [(9, "J2"), (10, "K2")] {
+            for (value, shown) in [
+                (Data::String("8/12/2026".into()), "\"8/12/2026\""),
+                (Data::Error(CellErrorType::Ref), "#REF!"),
+                (Data::Float(46246.0), "46246"),
+            ] {
+                let db = db::open_in_memory().unwrap();
+                let mut sheet = constants_sheet(Data::Float(0.0625), 26);
+                sheet.set_value((1, col), value);
+
+                let Err(err) = import_range(&db, &sheet) else {
+                    panic!("Constants!{cell} holding {shown} was skipped as though blank");
+                };
+
+                assert_eq!(
+                    format!("{err:#}"),
+                    format!("Constants!{cell} is not a date: {shown}")
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_blank_today_or_birth_date_sets_nothing_and_a_real_one_is_imported() {
+        let imported = |value: Data| {
+            let db = db::open_in_memory().unwrap();
+            let mut sheet = constants_sheet(Data::Float(0.0625), 26);
+            sheet.set_value((1, 9), value.clone());
+            sheet.set_value((1, 10), value);
+            import_range(&db, &sheet).unwrap();
+            [key::WORKBOOK_TODAY, key::BIRTH_DATE].map(|k| setting::get(&db, k).unwrap())
+        };
+
+        for blank in blanks() {
+            assert_eq!(imported(blank), [None, None]);
+        }
+        let date = ExcelDateTime::new(46246.0, ExcelDateTimeType::DateTime, false);
+        assert_eq!(
+            imported(Data::DateTime(date)),
+            [NaiveDate::from_ymd_opt(2026, 8, 12); 2]
+        );
     }
 }
