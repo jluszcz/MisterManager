@@ -250,6 +250,12 @@ fn draw(shares: &mut [Cents], need: Cents) -> Cents {
 /// Nothing added always fits, and every amount kept has been checked, so the
 /// answer never breaks the bound. It is the largest that fits, give or take
 /// the few dollars the lines' flooring moves between them.
+///
+/// Bisecting needs every amount past one that fails to fail too, and the
+/// goals floor breaks that: the three shares jump from nothing to their full
+/// percentage a dollar past it, so a debt they repay can fit above the floor
+/// and not below. Hence the first amount past it is tried on its own, to
+/// settle which side to search.
 pub fn compute_absorbing(
     settings: &PlanSettings,
     inputs: &PlanInputs,
@@ -270,8 +276,27 @@ pub fn compute_absorbing(
     if whole == 0 || fits(&plan) {
         return Ok(plan);
     }
+    let splits = |plan: &Plan| plan.remainder > settings.goals_floor;
     let mut best = adding(0)?;
     let (mut fitting, mut over) = (0, whole);
+    if splits(&plan) && !splits(&best) {
+        let (mut below, mut first) = (0, whole);
+        while first - below > 1 {
+            let middle = below + (first - below) / 2;
+            if splits(&adding(middle)?) {
+                first = middle;
+            } else {
+                below = middle;
+            }
+        }
+        let plan = adding(first)?;
+        if fits(&plan) {
+            fitting = first;
+            best = plan;
+        } else {
+            over = first;
+        }
+    }
     while over - fitting > 1 {
         let middle = fitting + (over - fitting) / 2;
         let plan = adding(middle)?;
@@ -1028,6 +1053,80 @@ mod tests {
         .unwrap();
         assert_eq!(plan.back_to_checking, Cents::ZERO);
         assert!(passes.get() <= 20, "{} passes", passes.get());
+    }
+
+    /// Future Housing gets nothing up to the goals floor and half of
+    /// everything a dollar past it, so of a $600 debt nothing to $150 fits
+    /// and $151 to $250 does.
+    #[test]
+    fn a_debt_only_repaid_past_the_goals_floor_is_still_planned() {
+        let d = Cents::from_dollars;
+        let settings = PlanSettings {
+            goals_floor: d(400),
+            future_housing_pct: BasisPoints(5_000),
+            ..split_only(0)
+        };
+        let owed = d(600);
+        let plan = compute_absorbing(&settings, &holding(250), owed, |l| {
+            owed.min(l.future_housing)
+        })
+        .unwrap();
+        assert_eq!(plan.back_to_checking, d(250));
+        assert_eq!(plan.lines.future_housing, d(250));
+    }
+
+    /// Checked against trying every amount, with the debt on either side of
+    /// the goals floor's jump: Goals loses by crossing it, the shares gain.
+    /// Ten dollars because each one added overshoots by as little as Goals'
+    /// tenth of it, so a dollar lost to flooring is worth ten.
+    ///
+    /// Goals keeps a share throughout. With none, and every share repaying,
+    /// an amount fits only where no share loses cents to flooring, and
+    /// bisecting can step over all of those.
+    #[test]
+    fn what_is_added_is_within_ten_dollars_of_the_most_that_fits() {
+        let d = Cents::from_dollars;
+        let repaid_by: [fn(&Lines) -> Cents; 3] = [
+            |l| l.goals,
+            |l| l.future_housing,
+            |l| l.future_housing + l.investment,
+        ];
+        for (which, lands) in repaid_by.into_iter().enumerate() {
+            for checking in (0..=900).step_by(75) {
+                for (housing, investment) in [(50, 0), (33, 33), (10, 80), (60, 30)] {
+                    for owed in [90, 350, 601, 1_000].map(d) {
+                        let settings = PlanSettings {
+                            target: d(200),
+                            goals_floor: d(400),
+                            future_housing_pct: BasisPoints(housing * 100),
+                            ..split_only(investment)
+                        };
+                        let inputs = holding(checking);
+                        let absorbed = |l: &Lines| owed.min(lands(l));
+                        let most = (0..=owed.0 / 100)
+                            .map(|dollars| {
+                                let inputs = PlanInputs {
+                                    back_to_checking: d(dollars),
+                                    ..inputs.clone()
+                                };
+                                compute(&settings, &inputs).unwrap()
+                            })
+                            .filter(|plan| plan.back_to_checking <= absorbed(&plan.lines))
+                            .map(|plan| plan.back_to_checking)
+                            .max()
+                            .unwrap();
+                        let found = compute_absorbing(&settings, &inputs, owed, absorbed)
+                            .unwrap()
+                            .back_to_checking;
+                        assert!(
+                            found <= most && most - found <= d(10),
+                            "{found} of {most} at checking {checking}, shares {housing}% \
+                             and {investment}%, owed {owed}, repaid by {which}"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     /// Swept rather than pinned to one case: the goals floor makes Goals'
