@@ -277,7 +277,7 @@ fn print_full(report: &import::Full) {
         "imported {} goals, {} buckets, {} recurring goals",
         report.savings.goals, report.savings.buckets, report.savings.recurring_goals
     );
-    for line in &report.ledger.skipped {
+    for line in report.ledger.skipped.iter().chain(&report.savings.skipped) {
         eprintln!("skipped: {line}");
     }
 }

@@ -67,10 +67,10 @@ Independent blocks, scanned from row 6:
 | `O:Q` | The recurring goals — `O` name, `P` date, `Q` amount | — |
 
 **The two blocks are scanned by different rules, on purpose.** The goal block has a gap in it, so it
-runs the full height and skips incomplete rows. The bucket block is contiguous, so `bucket_rows`
-stops at the first blank name — the goal rule there would import stray text further down column I as
-a phantom bucket carrying a real allocation. The live workbook doesn't exhibit this, so a unit test
-against a hand-built range does.
+runs the full height and skips incomplete rows, listing them. The bucket block is contiguous, so
+`bucket_rows` stops at the first blank name — the goal rule there would import stray text further
+down column I as a phantom bucket carrying a real allocation. The live workbook doesn't exhibit
+this, so a unit test against a hand-built range does.
 
 That contiguity cuts the other way too: **half a bucket row is a hard error, not a skip** — a named
 row inside the block is a bucket missing a figure, and dropping it would skew the unallocated
@@ -79,10 +79,15 @@ heading.
 
 **A filled cell that cannot be read is refused in both blocks**, named with what it holds
 (`cell::number_or_blank`, `cell::text_or_blank`). Only a blank `I` ends the bucket scan. In the goal
-block the row has to be a goal first (`is_heading`): a readable figure or an error in `B` or `C`
-makes it one, while text in both is a repeated header row and is skipped. A named goal row with one
-figure and one blank is skipped too, being the shape of a total. `E` is read only once the row is a
-goal, since a header row carries its title there; blank, the goal is undated.
+block the row has to be a goal first (`is_heading`): text in `A` with a readable figure or an error in
+`B` or `C` makes it one. `E` is read only once the row is a goal, since a header row carries its title
+there; blank, the goal is undated.
+
+**A goal-block row with anything in `B` or `C` is a goal or is listed as skipped**, beside the
+ledgers' own (`savings::Imported::skipped`). A year's total, a repeated header row and a total under
+the block look the same as a goal somebody mistyped, so nothing here can tell which to refuse. A row
+with both blank is a heading or a gap and is not listed. A row whose name cannot be read is listed
+even with an error beside it, because nothing says it is a goal.
 
 Each imported balance becomes **one opening allocation** in a single `Import` batch — `Current` is
 derived from the allocation ledger, never stored — which is why `U` never undoes that batch.
