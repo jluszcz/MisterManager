@@ -1209,7 +1209,7 @@ mod tests {
     /// second moves the key rather than adding to it, and unmarking an
     /// account the key does not name leaves it alone.
     #[test]
-    fn an_investment_accounts_default_points_the_investment_line_at_it() {
+    fn an_investment_accounts_default_points_the_fund_sources_line_at_it() {
         let mut app = app_with_holdings();
         let investment = account::list_by_kind(&app.db, Kind::Investment).unwrap();
         let (first, second) = (investment[0].id, investment[1].id);

@@ -80,7 +80,8 @@ impl App {
     ///
     /// Parsed before the modal closes, so a rejected figure keeps the form.
     /// Nothing is written and nothing is reloaded -- the override lives on
-    /// `Funds` until `Esc` on the screen or the app quitting.
+    /// `Funds` until `Esc` on the screen, another Fund source or the app
+    /// quitting.
     pub(super) fn commit_investment_amount(&mut self) -> Result<()> {
         let Some(Modal::Value(ValueTarget::InvestmentAmount, form)) = &self.modal else {
             return Ok(());
@@ -139,8 +140,14 @@ impl App {
         Ok(())
     }
 
+    /// A new source clears the amount `i` typed, which stood in for the old
+    /// one's line. Choosing the source already set changes nothing.
     fn commit_fund_source(&mut self, chosen: Option<SplitId>) -> Result<()> {
+        let changed = split::fund_source(&self.db)? != chosen;
         split::set_fund_source(&self.db, chosen)?;
+        if changed {
+            self.funds.set_amount_override(None);
+        }
         self.status = match chosen {
             Some(id) => format!(
                 "{} funds the next investment",
@@ -1354,6 +1361,36 @@ mod tests {
         assert_eq!(app.funds.investment_amount(), Some(after));
         let (_, recommendation) = app.funds.recommendation().expect("a recommendation");
         assert_eq!(recommendation.total(), after.trunc_to_dollar());
+    }
+
+    #[test]
+    fn changing_the_source_clears_a_typed_amount() {
+        let mut app = app_recommending();
+        let planned = app.funds.investment_amount();
+        test_support::press(&mut app, KeyCode::Char('7'));
+        // `Retirement`, `None`, and back to `Investment`.
+        for rows in [2, 0, 3] {
+            override_amount(&mut app, "1234");
+            choose_source(&mut app, rows);
+            assert_eq!(app.funds.amount_override(), None, "row {rows}");
+        }
+        assert_eq!(app.funds.investment_amount(), planned);
+    }
+
+    #[test]
+    fn choosing_the_source_already_set_keeps_a_typed_amount() {
+        let mut app = app_recommending();
+        test_support::press(&mut app, KeyCode::Char('7'));
+        for rows in [3, 0] {
+            choose_source(&mut app, rows);
+            override_amount(&mut app, "1234");
+            choose_source(&mut app, rows);
+            assert_eq!(
+                app.funds.amount_override(),
+                Some(Cents::from_dollars(1_234)),
+                "row {rows}"
+            );
+        }
     }
 
     #[test]

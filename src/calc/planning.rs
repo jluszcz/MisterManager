@@ -199,7 +199,7 @@ pub struct Plan {
     /// a share of `remaining_excess`, which is already nothing by the time a
     /// cap could bind, and the Goals plug is what is left rather than a claim
     /// on it. The split shares are clamped too, but silently: that
-    /// clamp only binds on a combination `Target::write` refuses, so there is
+    /// clamp only binds on a combination `plan::check_shares` refuses, so there is
     /// no state for a screen to report.
     ///
     /// A `Lines` rather than a pair, so `plan_line::Line::amount` reaches a
@@ -410,7 +410,7 @@ pub fn compute(settings: &PlanSettings, inputs: &PlanInputs) -> Result<Plan> {
     } else {
         // Each share is capped by what the shares above it left, the same
         // rule the fixed bills follow below. It binds only when they total
-        // over 100%, which `Target::write` refuses -- so this is the backstop
+        // over 100%, which `plan::check_shares` refuses -- so this is the backstop
         // for a database written before that rule, and Goals saturates at
         // nothing underneath it either way.
         let mut taken = Cents::ZERO;
@@ -937,7 +937,7 @@ mod tests {
         }
     }
 
-    /// `Target::write` refuses a combination over 100%, so this only ever
+    /// `plan::check_shares` refuses a combination over 100%, so this only ever
     /// binds on a database written before that rule -- but bind it must, or
     /// three shares of a healthy remainder overdraw it between them. Clamped
     /// in the order the screen lists them, the same rule the fixed bills

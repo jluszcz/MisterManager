@@ -155,7 +155,7 @@ target moves with a birthday, so cached shares would go stale; one ratio has not
 Goal names repeat, so nothing downstream may key a goal by name. `GoalMatch` offers each freshly
 inserted goal to a destination and a substring — a gate's key, a `Line`'s, or the Future Housing
 split — and the winner's **id** goes into `setting`, or onto the split. The split is matched only
-where `F25:F27` are read.
+where `F25:F27` are read, and only while it is a withdrawal: a destination is the owner's.
 
 **Each key is offered goals from one block only** — the Roth gate, `Line::Bills` and
 `Line::CurrentHousing` from the goal block; the Emergency Fund gate, the Future Housing split and
@@ -171,8 +171,9 @@ remove. **No match writes nothing**, which reads downstream as "not configured".
 **A first import is one that finds no transaction and no goal**, `--replace` or not, read before the
 clear; the run that stops at `AccountsOnly` leaves the next one a first import still. Only then does
 the sheet have a say, and only while the list is exactly `SHEET_SPLITS` in any order: `F25:F27` go
-into the active profile, and Future Housing is matched to its goal. Over any other list neither is
-read, and `Splits::sheet_skipped` has `mm import` say so.
+into the active profile, and Future Housing is matched to its goal unless it already lands somewhere.
+Nothing tells a withdrawal left on purpose from one nobody has set, so that one is repointed. Over
+any other list neither is read, and `Splits::sheet_skipped` has `mm import` say so.
 
 **Over imported data the sheet's splits are ignored**, the three original names included, because the
 shares under them may have been edited since. That is the expected result, so nothing is printed.

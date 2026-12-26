@@ -226,13 +226,15 @@ fn import_from(
         planning(db, &sheet(sheets, "Planning")?, sheet_splits)?;
 
         let ledger = ledger::import(db, sheets)?;
-        let savings = savings::import(
-            db,
-            sheets,
-            today,
-            &containers,
-            sheet_splits.map(|[future_housing, ..]| future_housing),
-        )?;
+        // Only where it is a withdrawal, which is how the split starts out: a
+        // destination is the owner's, and the sheet has no say over one.
+        let mut future_housing = None;
+        if let Some([id, ..]) = sheet_splits
+            && split::get(db, id)?.destination == Destination::Withdrawal
+        {
+            future_housing = Some(id);
+        }
+        let savings = savings::import(db, sheets, today, &containers, future_housing)?;
         let now_withdrawals = reconnect(db, landed)?;
 
         Ok(Report::Full(Full {
@@ -1088,13 +1090,17 @@ mod tests {
         let Report::AccountsOnly { splits, .. } = import_into(db, &[], &[], false).unwrap() else {
             panic!("an unconfigured database imported Savings");
         };
+        configure_containers(db);
+        splits
+    }
+
+    fn configure_containers(db: &Db) {
         let container = |code| {
             let found = account::by_code(db, code, account::Kind::Cash).unwrap();
             found.unwrap().id
         };
         setting::set(db, Block::Goals.key(), container("SAV")).unwrap();
         setting::set(db, Block::Buckets.key(), container("BKR")).unwrap();
-        splits
     }
 
     /// A database one whole import has gone into, from a sheet with `goals`
@@ -1347,6 +1353,47 @@ mod tests {
             Destination::Withdrawal,
             "a withdrawal stays one, unlisted"
         );
+    }
+
+    /// The second sheet has two matching buckets, which are ambiguous only to
+    /// a split that is to be pointed at one.
+    #[test]
+    fn a_first_import_leaves_future_housing_in_the_account_the_owner_chose() {
+        for buckets in [
+            vec!["Home Down Payment"],
+            vec!["Home Down Payment", "Boat Down Payment"],
+        ] {
+            let db = imported(&[], &["Home Down Payment"]);
+            let savings = account::by_code(&db, "SAV", account::Kind::Cash).unwrap();
+            let savings = Destination::Account(savings.unwrap().id);
+            set_destination(&db, "Future Housing", savings);
+            for block in Block::ALL {
+                setting::clear(&db, block.key()).unwrap();
+            }
+            let report = import_into(&db, &[], &buckets, true).unwrap();
+            assert!(matches!(report, Report::AccountsOnly { .. }), "{report:?}");
+            configure_containers(&db);
+
+            assert_eq!(full(&db, &[], &buckets, false), Splits::default());
+
+            assert_eq!(destination(&db, "Future Housing"), savings);
+            assert_eq!(active_shares(&db), SHEET_SHARES, "still a first import");
+        }
+    }
+
+    #[test]
+    fn a_first_import_with_two_down_payment_buckets_is_refused_for_future_housing() {
+        let db = db::open_in_memory().unwrap();
+        accounts_imported(&db);
+
+        let buckets = ["Home Down Payment", "Boat Down Payment"];
+        let err = import_into(&db, &[], &buckets, false).unwrap_err();
+
+        let text = format!("{err:#}");
+        assert!(text.contains("Future Housing"), "{text}");
+        assert!(text.contains("ambiguous"), "{text}");
+        assert_eq!(destination(&db, "Future Housing"), Destination::Withdrawal);
+        assert!(!db::has_imported_data(&db).unwrap());
     }
 
     #[test]

@@ -448,12 +448,12 @@ const FUNDS: [Entry; 11] = [
     Entry {
         key: "s",
         label: Label::Own("source"),
-        detail: "Choose the Fund source: the split whose line on Planning is the amount to invest, or None. Its name is drawn beside that amount.",
+        detail: "Choose the Fund source: the split whose line on Planning is the amount to invest, or None. Its name is drawn beside that amount. A change clears an amount typed with 'i'.",
     },
     Entry {
         key: "i",
         label: Label::Own("invest"),
-        detail: "Type the amount the recommendation divides, in place of the Fund source's line -- marked * while it stands. Nothing is written: Esc, or an empty field, puts the line back.",
+        detail: "Type the amount the recommendation divides, in place of the Fund source's line -- marked * while it stands. Nothing is written: Esc, an empty field, or another source chosen with 's' puts the line back.",
     },
 ];
 

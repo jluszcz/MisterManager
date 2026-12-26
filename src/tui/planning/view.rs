@@ -301,6 +301,13 @@ impl Row {
             Landing::Withdrawal => ("withdrawal".to_string(), String::new()),
             Landing::Closed => ("goal closed".to_string(), String::new()),
             Landing::Dangling { .. } => ("no such goal".to_string(), String::new()),
+            Landing::Source { account } => {
+                tint = Some(Tint::of(account, Column::Extra));
+                (
+                    "paying account".to_string(),
+                    crate::demo::text(&account.name).into_owned(),
+                )
+            }
         };
         Row {
             label: format!("  {}", names.drawn(w.line)),
@@ -974,6 +981,20 @@ mod tests {
         let planning = screen_with(Line::Bills, Landing::Closed);
         let row = destination(&planning, Line::Bills);
         assert_eq!(row.value, "goal closed");
+        assert_eq!(row.tone, Tone::Negative);
+    }
+
+    #[test]
+    fn a_line_landing_in_the_account_a_payday_leaves_from_says_so_in_red() {
+        let planning = screen_with(
+            Line::Bills,
+            Landing::Source {
+                account: container("Rainy Day"),
+            },
+        );
+        let row = destination(&planning, Line::Bills);
+        assert_eq!(row.value, "paying account");
+        assert_eq!(row.extra, "Rainy Day");
         assert_eq!(row.tone, Tone::Negative);
     }
 

@@ -296,7 +296,7 @@ fn bucket_rows(range: &SheetRange) -> Result<Vec<BucketRow>> {
 /// every import after the row's first insert.
 ///
 /// `future_housing` is the split to point at the Down Payment bucket, or
-/// `None` where the splits' destinations are not the sheet's to set.
+/// `None` where its destination is not the sheet's to set.
 pub fn import(
     db: &Db,
     sheets: &mut impl Workbook,

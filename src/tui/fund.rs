@@ -110,7 +110,8 @@ pub struct Funds {
     /// because `Funds` holds no `Db`. The line is `None` when the waterfall
     /// is moving nothing on it.
     investment: Option<Investment>,
-    /// An amount typed with `i` in place of the line, until `Esc` clears it.
+    /// An amount typed with `i` in place of the line, until `Esc` or another
+    /// Fund source clears it.
     ///
     /// View state, like the Overview's scrub: it survives a reload, since the
     /// line moving under it is exactly what it exists to stand apart from,
@@ -934,60 +935,11 @@ fn render_summary(frame: &mut Frame, area: Rect, funds: &Funds) {
             .map(|treatment| Constraint::Length(treatment.label().len() as u16 + 1)),
     );
 
-    let mut title = match allocation.coverage() {
-        None => "Allocation".to_string(),
-        Some(coverage) => format!("Allocation · {coverage}"),
-    };
-    // A recommendation is only ever computed off an amount, so the amount is
-    // there whenever one is.
-    if let (Some((purchases, _)), Some(line)) = (&recommendation, funds.investment_amount()) {
-        // An amount `i` typed is marked where the amount is drawn, the way the
-        // Overview marks a scrubbed column: a figure that is not the Fund
-        // source's line must not read as it. One a payday already withdrew is said in
-        // words, since the Planning row can be showing another figure.
-        let mark = if funds.amount_override().is_some() {
-            OVERRIDDEN
-        } else if funds.is_withdrawn() {
-            WITHDRAWN
-        } else {
-            ""
-        };
-        let source = funds.amount_source().map(crate::demo::text);
-        // The total, and a single purchase, *are* the amount with its cents
-        // dropped, so they are masked off the amount's own value: keyed on
-        // the truncation, `mm --demo` would draw them with digits unrelated
-        // to the ones the Planning row shows for the same amount.
-        let whole = match purchases.as_slice() {
-            // A lone purchase is the total, so the total is not drawn beside it.
-            [_] => {
-                if let Some(source) = source {
-                    title.push_str(&format!(" · {source}"));
-                }
-                Some(line)
-            }
-            _ => {
-                let source = source.map_or_else(String::new, |source| format!("{source} "));
-                title.push_str(&format!(
-                    " · {source}${}{mark}",
-                    crate::demo::whole_figure(line)
-                ));
-                None
-            }
-        };
-        for (row, amount) in purchases {
-            title.push_str(&format!(
-                " · {}: ${}{}",
-                crate::demo::text(&row.ticker),
-                crate::demo::whole_figure(whole.unwrap_or(*amount)),
-                if whole.is_some() { mark } else { "" },
-            ));
-        }
-    }
     // The block is drawn first and the two halves into what it leaves, rather
     // than handed to the table: the bar is not a row, and a table owning the
     // border would have no line below itself to put one on.
     let block = Block::bordered()
-        .title(title)
+        .title(summary_title(funds))
         .padding(Padding::right(GUTTER));
     let inner = block.inner(area);
     frame.render_widget(block, area);
@@ -1011,6 +963,95 @@ fn render_summary(frame: &mut Frame, area: Rect, funds: &Funds) {
         bar_area,
     );
 }
+
+/// The summary's title: what it covers, and what this payday buys.
+///
+/// The Fund source's name is the one part that gives way when the whole runs
+/// past [`TITLE_TARGET`], and only down to [`SOURCE_FLOOR`]: an amount or a
+/// ticker cut short would read as another one, and a name does not.
+fn summary_title(funds: &Funds) -> String {
+    let source = funds.amount_source().map(crate::demo::text);
+    let title = title_naming(funds, source.as_deref());
+    let over = title.chars().count().saturating_sub(TITLE_TARGET);
+    match source {
+        Some(source) if over > 0 => title_naming(funds, Some(&shortened(&source, over))),
+        _ => title,
+    }
+}
+
+/// `name` with `over` characters fewer, the last of what is left a `…`, but
+/// never fewer than [`SOURCE_FLOOR`].
+fn shortened(name: &str, over: usize) -> String {
+    let length = name.chars().count();
+    let kept = length.saturating_sub(over).max(SOURCE_FLOOR);
+    if kept >= length {
+        return name.to_string();
+    }
+    let head = name.chars().take(kept - 1);
+    head.chain(std::iter::once('…')).collect()
+}
+
+/// [`summary_title`] with the Fund source drawn as `source`, already masked.
+fn title_naming(funds: &Funds, source: Option<&str>) -> String {
+    let mut title = match funds.allocation().coverage() {
+        None => "Allocation".to_string(),
+        Some(coverage) => format!("Allocation · {coverage}"),
+    };
+    // A recommendation is only ever computed off an amount, so the amount is
+    // there whenever one is.
+    let (Some((purchases, _)), Some(line)) = (funds.recommendation(), funds.investment_amount())
+    else {
+        return title;
+    };
+    // An amount `i` typed is marked where the amount is drawn, the way the
+    // Overview marks a scrubbed column: a figure that is not the Fund
+    // source's line must not read as it. One a payday already withdrew is said in
+    // words, since the Planning row can be showing another figure.
+    let mark = if funds.amount_override().is_some() {
+        OVERRIDDEN
+    } else if funds.is_withdrawn() {
+        WITHDRAWN
+    } else {
+        ""
+    };
+    // The total, and a single purchase, *are* the amount with its cents
+    // dropped, so they are masked off the amount's own value: keyed on
+    // the truncation, `mm --demo` would draw them with digits unrelated
+    // to the ones the Planning row shows for the same amount.
+    let whole = match purchases.as_slice() {
+        // A lone purchase is the total, so the total is not drawn beside it.
+        [_] => {
+            if let Some(source) = source {
+                title.push_str(&format!(" · {source}"));
+            }
+            Some(line)
+        }
+        _ => {
+            let source = source.map_or_else(String::new, |source| format!("{source} "));
+            title.push_str(&format!(
+                " · {source}${}{mark}",
+                crate::demo::whole_figure(line)
+            ));
+            None
+        }
+    };
+    for (row, amount) in &purchases {
+        title.push_str(&format!(
+            " · {}: ${}{}",
+            crate::demo::text(&row.ticker),
+            crate::demo::whole_figure(whole.unwrap_or(*amount)),
+            if whole.is_some() { mark } else { "" },
+        ));
+    }
+    title
+}
+
+/// The length the summary's title aims for, in characters as drawn.
+const TITLE_TARGET: usize = 80;
+
+/// The fewest characters of the Fund source's name the title keeps, its `…`
+/// included.
+const SOURCE_FLOOR: usize = 8;
 
 /// What follows the amount in the summary's title when `i` typed it rather
 /// than the Fund source supplying it -- the mark the Overview puts on a
@@ -1559,11 +1600,9 @@ mod tests {
         }
     }
 
-    /// A split payday heads its purchases with what they come to, which is
-    /// the Fund source's line with its cents dropped. The amounts are
-    /// `allocation`'s own three-way split over the same portfolio.
-    #[test]
-    fn a_split_purchase_is_titled_with_its_total_ahead_of_each_fund() {
+    /// Three funds in one account, each its own class, that a payday large
+    /// enough is split across.
+    fn funds_short_of_three_classes() -> Funds {
         let all = accounts();
         let whole = |class| {
             vec![Slice {
@@ -1584,12 +1623,106 @@ mod tests {
             fixture_row(2, AccountId(1), &all, "ISM", 3_000),
             fixture_row(3, AccountId(1), &all, "USB", 1_000),
         ]);
-        let mut investment = Investment {
+        funds
+    }
+
+    fn invested_from(source: &str) -> Investment {
+        Investment {
             account: AccountId(1),
             line: Some(Cents(500_050)),
-            source: Some("Boat".to_string()),
+            source: Some(source.to_string()),
             withdrawn: false,
-        };
+        }
+    }
+
+    /// The summary's title as the narrowest terminal draws it.
+    fn drawn_title(funds: &Funds) -> String {
+        let lines = drawn(funds, 24);
+        let line = lines.iter().find(|l| l.contains("Allocation"));
+        let line = line.unwrap_or_else(|| panic!("no summary: {lines:#?}"));
+        line.trim_matches(['┌', '─', '┐']).to_string()
+    }
+
+    #[test]
+    fn a_source_beside_one_purchase_is_named_whole() {
+        let mut funds = funds_short_of_three_classes();
+        funds.set_investment(Some(Investment {
+            line: Some(Cents::from_dollars(600)),
+            ..invested_from("Future Housing")
+        }));
+        assert_eq!(
+            drawn_title(&funds),
+            "Allocation · Future Housing · USB: $600"
+        );
+    }
+
+    /// Past the target even at the shortest name, so the rest is drawn whole.
+    #[test]
+    fn a_long_source_in_a_long_title_is_shortened_and_nothing_else_is() {
+        let mut funds = funds_short_of_three_classes();
+        let all = accounts();
+        let mut rows = funds.rows.clone();
+        rows.push(fixture_row(4, AccountId(2), &all, "UNC", 1_000));
+        funds.set_rows(rows);
+        funds.set_investment(Some(Investment {
+            withdrawn: true,
+            ..invested_from("Sailing Boat Funds")
+        }));
+
+        let title = drawn_title(&funds);
+
+        assert!(
+            title.starts_with("Allocation · 3 of 4 holdings · Sailing… $5,000 withdrawn · "),
+            "{title}"
+        );
+        let (purchases, _) = funds.recommendation().expect("a recommendation");
+        assert_eq!(purchases.len(), 3);
+        for (row, amount) in purchases {
+            let whole = format!(" · {}: ${}", row.ticker, crate::demo::whole_figure(amount));
+            assert!(title.contains(&whole), "{whole} is not in {title}");
+        }
+        assert!(title.chars().count() > TITLE_TARGET, "{title}");
+        assert_eq!(title, summary_title(&funds), "the border cut the title");
+    }
+
+    #[test]
+    fn a_title_past_its_target_costs_the_source_only_what_it_is_over_by() {
+        let mut funds = funds_short_of_three_classes();
+        // Eighteen characters, in a title that comes to eighty with them.
+        let whole = invested_from("Sailing Boat Funds");
+        funds.set_investment(Some(whole.clone()));
+        let title = drawn_title(&funds);
+        assert_eq!(title.chars().count(), TITLE_TARGET, "{title}");
+        assert!(title.contains("· Sailing Boat Funds $5,000 ·"), "{title}");
+
+        // One digit more on the total.
+        funds.set_investment(Some(Investment {
+            line: Some(Cents::from_dollars(10_000)),
+            ..whole
+        }));
+        let title = drawn_title(&funds);
+        assert_eq!(title.chars().count(), TITLE_TARGET, "{title}");
+        assert!(title.contains("· Sailing Boat"), "{title}");
+        assert!(title.contains("… $10,000 ·"), "{title}");
+    }
+
+    /// Characters rather than bytes, and a name already that short is whole.
+    #[test]
+    fn a_shortened_source_never_goes_under_its_floor() {
+        assert_eq!(shortened("Sailing Boat", 1), "Sailing Bo…");
+        assert_eq!(shortened("Sailing Boat", 40), "Sailing…");
+        assert_eq!(shortened("Épargne été", 40), "Épargne…");
+        assert_eq!(shortened("Vacation", 40), "Vacation");
+        assert_eq!(shortened("Boat", 40), "Boat");
+    }
+
+    /// A split payday heads its purchases with what they come to, which is
+    /// the Fund source's line with its cents dropped. The amounts are
+    /// `allocation`'s own three-way split over the same portfolio.
+    #[test]
+    fn a_split_purchase_is_titled_with_its_total_ahead_of_each_fund() {
+        let mut funds = funds_short_of_three_classes();
+        let mut investment = invested_from("Boat");
         funds.set_investment(Some(investment.clone()));
 
         let lines = drawn(&funds, 24);

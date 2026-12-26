@@ -123,7 +123,8 @@ goal it fills or switches it off, on a list that opens filtered to its goal's na
 clears it; `e` again, inside that list, renames the gate. A gate whose goal has been closed says so, and no payday is
 written until it is pointed at another. Where a line lands works the same way: one whose goal has
 been closed stops any payday it moves money in, until it is pointed at another goal or cleared, which
-makes its money a withdrawal.
+makes its money a withdrawal. A line that would land in checking, the account the payday leaves from,
+stops it too, until it is pointed at another destination; its row reads `paying account`.
 
 The splits are yours to change. On a split, `e` edits its percentage and name, `d` deletes it after a
 confirmation, and `Shift`+`↑`/`↓` moves it; `a`, on a split or on `Goals`, adds one at the end of the
@@ -244,8 +245,8 @@ account marked as the one the Fund source's line buys into (its `Default` on scr
 summary's title also names the source and says how to spend this payday's line —
 `Investment $3,891 · USM: $2,460 · ISM: $1,431` — and a `Δ After` column shows each class's gap once
 those purchases are made. `i` types another amount to divide in its place, and is the only way to get one while
-there is no Fund source. A class the portfolio is short of gets at least its target share, so it
-does not fall further behind as the portfolio grows — the one furthest short first, and only where
+there is no Fund source; choosing another source with `s` clears it. A class the portfolio is short
+of gets at least its target share, so it does not fall further behind as the portfolio grows — the one furthest short first, and only where
 the payday can deliver that share whole through a fund in the account; what is left goes where the
 gaps are widest. Each purchase is whole dollars and at least $500, so a small payday goes to one
 fund. The figure follows the Overview's scrub, as the Planning screen's does, and the recommendation
@@ -414,6 +415,11 @@ none, or more than one, the split becomes a withdrawal and `mm import` names it.
 fields before a `--replace`: without them it clears the data and stops after the accounts, and the
 next run is a first import again, which reads the workbook's percentages if the splits are still its
 three.
+
+A first import that reads those percentages also points `Future Housing` at the workbook's one
+`Down Payment` bucket, unless it already lands somewhere. One you left as a withdrawal on purpose is
+therefore pointed at that goal, and has to be cleared again under `Destinations`. Two such buckets
+stop the import, since either could be the one.
 
 The whole import runs in one SQL transaction, so a failure partway through
 (a half-filled bill row, a missing sheet) leaves the database exactly

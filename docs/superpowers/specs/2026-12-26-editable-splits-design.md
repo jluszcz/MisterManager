@@ -53,6 +53,11 @@ leaving out the checking account the payday comes from.
 A split naming a closed goal stops the payday when it moves money, as now. An account a split names
 cannot be archived. A goal a split names is left out of the Goals spread, as now.
 
+A payday is refused when a line that moves money would land in the account it leaves from, whether
+through a split's account, a line's goal or the Goals spread. The refusal names the line and says to
+point it at another destination. The Destinations block draws the line in red whatever it moves, and
+`Enter` explains it, as for a closed goal.
+
 ### Gates
 
 Emergency Fund and Roth, in their own priority order, each empty the first split before the second,
@@ -66,7 +71,15 @@ The Goals Floor is unchanged: at or below it, everything goes to Goals.
 The next investment is the Fund source's line. `s` on Funds opens a list of the splits, plus `None`,
 with the cursor on the current source; `Enter` sets it and `Esc` leaves it alone. Funds names the
 source split beside the amount, and nothing on Planning shows or sets it. With no Fund source, the
-planned amount is absent, and the amount typed with `i` still works. `INVESTMENT_ACCOUNT`, the account to buy in, stays a separate setting.
+planned amount is absent, and the amount typed with `i` still works. `INVESTMENT_ACCOUNT`, the account
+to buy in, stays a separate setting.
+
+Changing the Fund source clears the amount typed with `i`. `Enter` on the current source changes
+nothing, so it keeps that amount.
+
+The allocation title aims for 80 characters as drawn. A longer one shortens the split's name with a
+trailing `…`, only as far as it needs to and to no fewer than 8 characters. Amounts, tickers, the
+coverage note and `withdrawn` are never cut, so a title still too long is drawn whole.
 
 A pinned payday that repaid checking records what the Fund source invested, as it does now for
 Investment. Changing the Fund source, or deleting that split, clears that record.
@@ -114,8 +127,10 @@ three. No code identifies a split by its name after the import.
 ## Import
 
 - **First import.** When the list still holds exactly the three original names, the sheet's
-  percentages go into the active profile and Future Housing is pointed at the sheet's Down Payment
-  goal. Otherwise the list and percentages are kept, and `mm import` says it skipped the sheet's.
+  percentages go into the active profile. Future Housing is pointed at the sheet's Down Payment goal
+  when it is a withdrawal, one left so on purpose included, and two such goals refuse the import.
+  One that already lands in a goal or an account is left alone. A list with any other names is kept
+  with its percentages, and `mm import` says it skipped the sheet's.
 - **`--replace` over imported data** keeps the list, percentages, account destinations and Fund
   source.
   Goals are recreated, so a split's goal destination is reconnected when exactly one new open goal

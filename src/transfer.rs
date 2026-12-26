@@ -418,6 +418,9 @@ pub enum Landing {
     /// The line names a goal that has ended. No listing shows a closed goal, so
     /// money moved for one would have nothing on screen to say what it is for.
     Closed,
+    /// The money would land in the account the payday leaves from, which is no
+    /// transfer at all.
+    Source { account: Container },
 }
 
 impl Landing {
@@ -432,6 +435,7 @@ impl Landing {
                 | Landing::Nowhere
                 | Landing::Dangling { .. }
                 | Landing::Closed
+                | Landing::Source { .. }
         )
     }
 }
@@ -546,6 +550,9 @@ pub fn wiring(db: &Db) -> Result<Wired> {
         },
     };
 
+    // Tolerantly, like the claims: with no one account in the Checking band
+    // there is no plan, and that refusal is drawn in this block's place.
+    let from = source(db).ok();
     let lines = lines
         .iter()
         .map(|line| {
@@ -556,6 +563,16 @@ pub fn wiring(db: &Db) -> Result<Wired> {
                     .find(|(l, _)| l == line)
                     .map(|(_, landing)| landing.clone())
                     .expect("every non-plug line was resolved in the first pass"),
+            };
+            let landing = match landing {
+                Landing::Goal { container, .. }
+                | Landing::Account { account: container }
+                | Landing::Spread { container }
+                    if Some(container.id) == from =>
+                {
+                    Landing::Source { account: container }
+                }
+                landing => landing,
             };
             Wiring {
                 line: *line,
@@ -609,6 +626,10 @@ pub fn diagnose(
                 "{}.",
                 capitalized(&closed_line(&names.drawn(w.line)))
             ));
+            out.push(String::new());
+        }
+        if matches!(w.landing, Landing::Source { .. }) {
+            out.push(format!("{}.", capitalized(&into_source(w.line, &names))));
             out.push(String::new());
         }
         if let Landing::Dangling { key } = &w.landing {
@@ -962,7 +983,8 @@ pub fn debts(db: &Db, restored: Option<NaiveDate>) -> Result<Debts> {
             | Landing::Nowhere
             | Landing::Withdrawal
             | Landing::Dangling { .. }
-            | Landing::Closed => None,
+            | Landing::Closed
+            | Landing::Source { .. } => None,
         })
         .collect();
     Ok(Debts { owed, landings })
@@ -1005,6 +1027,30 @@ fn closed_line(line: &str) -> String {
     )
 }
 
+/// What to do about a line whose money would land in the account the payday
+/// leaves from, shared by the refusal and the details panel.
+fn into_source(line: Line, names: &Names) -> String {
+    let problem = format!(
+        "the {} line would land in the account the payday leaves from",
+        names.drawn(line)
+    );
+    match (line.destination(), line.gate()) {
+        // The plug has no destination to change, only the goals behind it.
+        (Destination::Spread, _) => format!(
+            "{problem}, because the goals it is spread over are held there: open goals for it in \
+             another account, and close those"
+        ),
+        (_, Some(_)) => format!(
+            "{problem}: point it at a goal in another account, in the Gates block of the \
+             Planning screen"
+        ),
+        (_, None) => format!(
+            "{problem}: point it at another destination, in the Destinations block of the \
+             Planning screen"
+        ),
+    }
+}
+
 /// What to do about each gate naming a closed goal, one sentence per gate.
 fn closed_gates(db: &Db) -> Result<Vec<String>> {
     let names = Names::load(db)?;
@@ -1045,6 +1091,9 @@ fn closed_gates(db: &Db) -> Result<Vec<String>> {
 /// refuses a dangling key and it is made here only when the plug is nonzero:
 /// demanding it up front would refuse a plan that resolves today, on the
 /// strength of a key belonging to a line moving nothing.
+///
+/// A line landing in [`source`] is refused rather than dropped or written:
+/// its two legs would cancel, and the money would read as moved.
 pub fn plan(db: &Db, lines: &Lines, spread: Option<&Asks>) -> Result<Vec<Row>> {
     // Ahead of the amounts, because a gate on a closed goal draws nothing: the
     // payday would resolve, with its money on the lines below the gate.
@@ -1063,6 +1112,7 @@ pub fn plan(db: &Db, lines: &Lines, spread: Option<&Asks>) -> Result<Vec<Row>> {
         names.splits().len() == lines.splits.len(),
         "the splits changed since the plan was computed"
     );
+    let from = source(db)?;
     for line in Line::all(names.splits()) {
         let cents = line.amount(lines);
         if cents == Cents::ZERO {
@@ -1075,6 +1125,7 @@ pub fn plan(db: &Db, lines: &Lines, spread: Option<&Asks>) -> Result<Vec<Row>> {
                     None => spread_container(db)?,
                 };
                 match container {
+                    Some(to) if to == from => bail!(into_source(line, &names)),
                     Some(to) => merge_transfer(&mut transfers, db, to, line, cents)?,
                     None => {
                         plug_error = Some(anyhow!(
@@ -1086,6 +1137,7 @@ pub fn plan(db: &Db, lines: &Lines, spread: Option<&Asks>) -> Result<Vec<Row>> {
                 }
             }
             _ => match destination_account(db, line, &names)? {
+                Some(to) if to == from => bail!(into_source(line, &names)),
                 Some(to) => merge_transfer(&mut transfers, db, to, line, cents)?,
                 None => withdrawals.push(Row::Withdrawal {
                     line,
@@ -1125,9 +1177,8 @@ pub fn plan(db: &Db, lines: &Lines, spread: Option<&Asks>) -> Result<Vec<Row>> {
 /// would write a zero row to the ledger -- neither shape `plan` itself
 /// produces, since it drops every zero-valued line before a `Row` is built.
 /// A `Row::Transfer` whose `to` equals `from` would likewise write a
-/// self-cancelling pair of legs; `plan` cannot construct one today, because
-/// every line's destination resolves to a goal's or account's own container,
-/// never to `from` itself.
+/// self-cancelling pair of legs; `plan` refuses a line landing in [`source`],
+/// so it never builds one.
 ///
 /// Under a pin, a payday that repays checking also records what it invested:
 /// see [`setting::key::PINNED_INVESTMENT`].
@@ -2458,6 +2509,110 @@ mod tests {
             ..lines()
         };
         assert!(plan(&db, &idle, None).is_ok(), "nothing moves through it");
+    }
+
+    fn checking_id(db: &db::Db) -> AccountId {
+        account::checking(db).unwrap().id
+    }
+
+    /// Red, explained, and refused naming the line, for one line whose money
+    /// would land where it leaves from.
+    fn assert_paid_from_itself(db: &db::Db, line: Line, name: &str, idle: &Lines) {
+        let landing = landing_of(db, line);
+        assert_eq!(
+            landing,
+            Landing::Source {
+                account: container(db, "CHK")
+            }
+        );
+        assert!(landing.breaks_the_plan());
+
+        let refusal = plan(db, &lines(), None).unwrap_err().to_string();
+        assert!(
+            refusal.contains(name) && refusal.contains("the payday leaves from"),
+            "{refusal}"
+        );
+        let text = diagnosed(db, &lines()).unwrap().join("\n");
+        assert_eq!(text.matches("the payday leaves from").count(), 1, "{text}");
+
+        assert!(plan(db, idle, None).is_ok(), "nothing moves through it");
+        assert!(
+            !diagnosed(db, idle).unwrap().is_empty(),
+            "the row is red whatever the amount"
+        );
+    }
+
+    #[test]
+    fn a_split_landing_in_the_account_a_payday_leaves_from_is_refused() {
+        let (db, _, _) = configured();
+        let to = split::Destination::Account(checking_id(&db));
+        split::set_destination(&db, split_named(&db, "Retirement"), to).unwrap();
+
+        let idle = Lines {
+            splits: [4_830, 0, 2_070].map(Cents::from_dollars).to_vec(),
+            ..lines()
+        };
+        let line = split_line(&db, "Retirement");
+        assert_paid_from_itself(&db, line, "Retirement line", &idle);
+    }
+
+    #[test]
+    fn a_line_whose_goal_sits_in_the_account_a_payday_leaves_from_is_refused() {
+        let (db, _, _) = configured();
+        let goal = insert_goal(&db, checking_id(&db), "Vacation");
+        setting::set(&db, key_of(Line::MomAndDad), goal).unwrap();
+        // Claimed, so that the plug keeps its one container.
+        let parked = goal_id(&db, "Mom & Dad");
+        split::set_destination(
+            &db,
+            split_named(&db, "Retirement"),
+            split::Destination::Goal(parked),
+        )
+        .unwrap();
+
+        let idle = Lines {
+            mom_and_dad: Cents::ZERO,
+            ..lines()
+        };
+        assert_paid_from_itself(&db, Line::MomAndDad, "Mom & Dad line", &idle);
+    }
+
+    /// Its destination row is read-only, so the Gates block is where to go.
+    #[test]
+    fn a_gate_whose_goal_sits_in_the_account_a_payday_leaves_from_is_refused() {
+        let (db, _, _) = configured();
+        let goal = insert_goal(&db, checking_id(&db), "Vacation");
+        let gate = Gate::EmergencyFund;
+        let parked = setting::get(&db, gate.key()).unwrap().unwrap();
+        setting::set(&db, gate.key(), goal).unwrap();
+        split::set_destination(
+            &db,
+            split_named(&db, "Retirement"),
+            split::Destination::Goal(parked),
+        )
+        .unwrap();
+        assert!(plan(&db, &lines(), None).is_ok(), "the gate draws nothing");
+
+        let mut drawing = lines();
+        drawing.gates = [Cents::from_dollars(100); crate::calc::planning::GATES];
+        let refusal = plan(&db, &drawing, None).unwrap_err().to_string();
+        assert!(refusal.contains("Emergency Fund line"), "{refusal}");
+        assert!(refusal.contains("Gates block"), "{refusal}");
+    }
+
+    #[test]
+    fn a_goals_spread_in_the_account_a_payday_leaves_from_is_refused() {
+        let (db, _, _) = configured();
+        for name in ["Lego", "Dropbox"] {
+            goal::close(&db, goal_id(&db, name)).unwrap();
+        }
+        insert_goal(&db, checking_id(&db), "Vacation");
+
+        let idle = Lines {
+            goals: Cents::ZERO,
+            ..lines()
+        };
+        assert_paid_from_itself(&db, Line::Goals, "Goals line", &idle);
     }
 
     #[test]

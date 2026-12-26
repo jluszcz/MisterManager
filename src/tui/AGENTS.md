@@ -535,7 +535,8 @@ or a result would expire on the frame it appeared in.
   day the balance was struck. The search reaches the fund name.
 - **The allocation summary and the recommendation are drawn only while no filter narrows the rows**
   (the recommendation, `Funds::recommendation`), because they are judged against the whole
-  portfolio. `i`'s override is view state, marked `*`, and `Esc` drops it last.
+  portfolio. `i`'s override is view state, marked `*`; `Esc` drops it last, and
+  choosing another Fund source drops it too.
 - **Accounts has no `Kind` column**: `Band` is total over the kind. **`Default` is the one column two
   kinds answer** (money-form source for cash, `INVESTMENT_ACCOUNT` for investment). **Tax treatment is
   asked only for an investment account**, on both forms, because the schema refuses that row
