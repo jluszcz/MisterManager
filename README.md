@@ -411,8 +411,10 @@ mm import --replace path/to/Money.xlsx
 
 A `--replace` keeps your splits: the list, every profile's percentages, the accounts they
 land in and which one is the Fund source, and does not read the workbook's. The goals are
-recreated, so a split that landed in one is pointed at the new goal of the same name. If there is
-none, or more than one, the split becomes a withdrawal and `mm import` names it. Set both `Savings`
+recreated, so a split that landed in one is pointed at the new goal of the same name. If a
+`Down Payment` bucket has been renamed, `Future Housing` follows it to the one bucket that still has
+those words in its name. A split with no goal to go to, or more than one, becomes a withdrawal and
+`mm import` names it. Set both `Savings`
 fields before a `--replace`: without them it clears the data and stops after the accounts, and the
 next run is a first import again, which reads the workbook's percentages if the splits are still its
 three.

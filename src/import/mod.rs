@@ -211,7 +211,7 @@ fn import_from(
             let accounts = account::list_ledger(db)?.len();
             // Against no goals at all, if the clear ran: every split that had
             // one has lost it, and the next run has no name left to match.
-            let now_withdrawals = reconnect(db, landed)?;
+            let now_withdrawals = reconnect(db, landed, None)?;
             restore_archived(db, &archived, today)?;
             return Ok(Report::AccountsOnly {
                 accounts,
@@ -235,7 +235,7 @@ fn import_from(
             future_housing = Some(id);
         }
         let savings = savings::import(db, sheets, today, &containers, future_housing)?;
-        let now_withdrawals = reconnect(db, landed)?;
+        let now_withdrawals = reconnect(db, landed, Some(containers.buckets.id))?;
 
         Ok(Report::Full(Full {
             ledger,
@@ -329,13 +329,30 @@ fn goal_splits(db: &Db) -> Result<Vec<(Split, String)>> {
 ///
 /// Goal names repeat, so two of that name are no better than none: choosing
 /// wrongly would send the split's money to the wrong goal without a word.
-fn reconnect(db: &Db, landed: Vec<(Split, String)>) -> Result<Vec<String>> {
+///
+/// Future Housing has a second way back when no goal has the name: the bucket
+/// it lands in gets renamed in the workbook, so where the old one was a Down
+/// Payment bucket, the one such goal in `buckets` is taken for it.
+fn reconnect(
+    db: &Db,
+    landed: Vec<(Split, String)>,
+    buckets: Option<AccountId>,
+) -> Result<Vec<String>> {
+    let down_payment = |name: &str| name.contains(savings::FUTURE_HOUSING_SUBSTRING);
     let goals = goal::all_with_balances(db)?;
     let mut lost = Vec::new();
     for (split, name) in landed {
-        let mut called = goals.iter().filter(|g| g.goal.name == name);
-        match (called.next(), called.next()) {
-            (Some(one), None) => {
+        let mut found: Vec<_> = goals.iter().filter(|g| g.goal.name == name).collect();
+        if found.is_empty() && split.name == SHEET_SPLITS[0] && down_payment(&name) {
+            found = goals
+                .iter()
+                .filter(|g| {
+                    Some(g.goal.container_account_id) == buckets && down_payment(&g.goal.name)
+                })
+                .collect();
+        }
+        match found[..] {
+            [one] => {
                 split::set_destination(db, split.id, Destination::Goal(one.goal.id))?;
             }
             _ => lost.push(split.name),
@@ -1299,6 +1316,67 @@ mod tests {
 
         assert_eq!(splits.now_withdrawals, ["Future Housing"]);
         assert_eq!(destination(&db, "Future Housing"), Destination::Withdrawal);
+    }
+
+    #[test]
+    fn a_replace_follows_future_housing_to_a_down_payment_bucket_renamed_in_the_sheet() {
+        let db = imported(&[], &["Home Down Payment"]);
+        split::delete(&db, split_named(&db, "Retirement")).unwrap();
+
+        // The goal block's is no candidate, as at a first import.
+        let splits = full(&db, &["Boat Down Payment"], &["Down Payment (House)"], true);
+
+        assert_eq!(splits, Splits::default());
+        assert_eq!(
+            destination(&db, "Future Housing"),
+            Destination::Goal(goal_named(&db, "Down Payment (House)"))
+        );
+    }
+
+    #[test]
+    fn a_replace_with_two_renamed_down_payment_buckets_leaves_future_housing_a_withdrawal() {
+        let db = imported(&[], &["Home Down Payment"]);
+
+        let buckets = ["Down Payment (House)", "Down Payment (Boat)"];
+        let splits = full(&db, &[], &buckets, true);
+
+        assert_eq!(splits.now_withdrawals, ["Future Housing"]);
+        assert_eq!(destination(&db, "Future Housing"), Destination::Withdrawal);
+    }
+
+    /// Only a split that landed in a Down Payment bucket is taken to another,
+    /// and only Future Housing.
+    #[test]
+    fn a_replace_sends_no_other_lost_split_to_the_down_payment_bucket() {
+        let db = imported(&["Vacation"], &["Home Down Payment"]);
+        let home = Destination::Goal(goal_named(&db, "Home Down Payment"));
+        let vacation = Destination::Goal(goal_named(&db, "Vacation"));
+        set_destination(&db, "Future Housing", vacation);
+        set_destination(&db, "Retirement", home);
+
+        let splits = full(&db, &[], &["Down Payment (House)"], true);
+
+        assert_eq!(splits.now_withdrawals, ["Future Housing", "Retirement"]);
+        for split in ["Future Housing", "Retirement"] {
+            assert_eq!(destination(&db, split), Destination::Withdrawal);
+        }
+    }
+
+    #[test]
+    fn a_replace_stopped_after_the_accounts_finds_future_housings_bucket_on_the_next_run() {
+        let db = imported(&[], &["Home Down Payment"]);
+        for block in Block::ALL {
+            setting::clear(&db, block.key()).unwrap();
+        }
+        import_into(&db, &[], &["Down Payment (House)"], true).unwrap();
+        configure_containers(&db);
+
+        full(&db, &[], &["Down Payment (House)"], false);
+
+        assert_eq!(
+            destination(&db, "Future Housing"),
+            Destination::Goal(goal_named(&db, "Down Payment (House)"))
+        );
     }
 
     /// The containers can be unset again on the Accounts screen, and the clear

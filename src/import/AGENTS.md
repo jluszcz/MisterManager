@@ -180,8 +180,10 @@ shares under them may have been edited since. That is the expected result, so no
 
 **A split's goal is the one thing a `--replace` has to find again**, and it is found by the old
 goal's exact name rather than by a substring, closed or not: `reconnect` takes it when exactly one
-new goal has that name. None or several makes the split a withdrawal, which `Splits::now_withdrawals`
-names. A split that landed in an account, or nowhere, is untouched and never listed.
+new goal has that name. Future Housing alone falls back to the substring, where its old goal matched
+it and no new goal has the name, because that bucket gets renamed in the sheet. None or several
+makes the split a withdrawal, which `Splits::now_withdrawals` names. A split that landed in an
+account, or nowhere, is untouched and never listed.
 
 ## Cell coercion
 

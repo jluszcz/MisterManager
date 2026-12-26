@@ -107,7 +107,7 @@ pub fn set_containers(db: &Db, containers: &Containers) -> Result<()> {
 const INTEREST_INELIGIBLE_SUBSTRING: &str = "Down Payment";
 
 /// What the bucket the Future Housing split lands in is called.
-const FUTURE_HOUSING_SUBSTRING: &str = "Down Payment";
+pub(super) const FUTURE_HOUSING_SUBSTRING: &str = "Down Payment";
 
 /// Where a matched goal's id is recorded.
 #[derive(Copy, Clone, Debug)]
