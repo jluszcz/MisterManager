@@ -53,10 +53,11 @@ leaving out the checking account the payday comes from.
 A split naming a closed goal stops the payday when it moves money, as now. An account a split names
 cannot be archived. A goal a split names is left out of the Goals spread, as now.
 
-A payday is refused when a line that moves money would land in the account it leaves from, whether
-through a split's account, a line's goal or the Goals spread. The refusal names the line and says to
-point it at another destination. The Destinations block draws the line in red whatever it moves, and
-`Enter` explains it, as for a closed goal.
+An account a split names can later become the checking account the payday leaves from. A payday that
+moves money through that split is refused, naming the split and saying to point it at another
+destination. The Destinations block draws the split in red whatever it moves, and `Enter` explains
+it, as for a closed goal. A line or split landing in a goal held in checking, and a Goals spread held
+there, plan and write as they always have.
 
 ### Gates
 

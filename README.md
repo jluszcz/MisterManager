@@ -123,8 +123,9 @@ goal it fills or switches it off, on a list that opens filtered to its goal's na
 clears it; `e` again, inside that list, renames the gate. A gate whose goal has been closed says so, and no payday is
 written until it is pointed at another. Where a line lands works the same way: one whose goal has
 been closed stops any payday it moves money in, until it is pointed at another goal or cleared, which
-makes its money a withdrawal. A line that would land in checking, the account the payday leaves from,
-stops it too, until it is pointed at another destination; its row reads `paying account`.
+makes its money a withdrawal. A split pointed straight at the account the payday leaves from, which
+happens when that account becomes the checking one, stops it too, until it is pointed at another
+destination; its row reads `paying account`.
 
 The splits are yours to change. On a split, `e` edits its percentage and name, `d` deletes it after a
 confirmation, and `Shift`+`↑`/`↓` moves it; `a`, on a split or on `Goals`, adds one at the end of the

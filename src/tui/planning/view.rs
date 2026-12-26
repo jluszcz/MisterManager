@@ -985,14 +985,14 @@ mod tests {
     }
 
     #[test]
-    fn a_line_landing_in_the_account_a_payday_leaves_from_says_so_in_red() {
+    fn a_split_landing_in_the_account_a_payday_leaves_from_says_so_in_red() {
         let planning = screen_with(
-            Line::Bills,
+            starting_split("Retirement"),
             Landing::Source {
                 account: container("Rainy Day"),
             },
         );
-        let row = destination(&planning, Line::Bills);
+        let row = destination(&planning, starting_split("Retirement"));
         assert_eq!(row.value, "paying account");
         assert_eq!(row.extra, "Rainy Day");
         assert_eq!(row.tone, Tone::Negative);

@@ -214,12 +214,12 @@ the code. The same rule governs each module `AGENTS.md` against the code beneath
   is a supported state — the money leaves the tracked system as a withdrawal. Dangling is corrupt,
   and `transfer::plan` refuses loudly rather than reinterpreting it as a withdrawal, which would
   move real money on the strength of a stale row. A key naming a closed goal is refused too, but
-  only when its line moves money; a gate's is refused whatever the amounts. A line that would move
-  money into the account the payday leaves from, the plug included, is refused as well. **A split's
-  destination is a column rather than a key, and foreign keys hold it**, so it can be unset or
-  closed and never dangling. `transfer::wiring` reads the same rules without enforcing them, because
-  the Planning screen has to *draw* a database `plan` would refuse; both go through
-  `transfer::resolve_line`, which is what makes them one set of rules.
+  only when its line moves money; a gate's is refused whatever the amounts. So is a split moving
+  money into an account that is now the one the payday leaves from, though a goal held there is not
+  refused. **A split's destination is a column rather than a key, and foreign keys hold it**, so it
+  can be unset or closed and never dangling. `transfer::wiring` reads the same rules without
+  enforcing them, because the Planning screen has to *draw* a database `plan` would refuse; both go
+  through `transfer::resolve_line`, which is what makes them one set of rules.
 - **Some keys are prefills rather than resolutions, and there a dangling id reads as unset.**
   `default_source::Source` (which account `t`'s and `p`'s `From` open on) and
   `key::INVESTMENT_ACCOUNT` spend nothing on the answer, and the screen a refusal would block is the
