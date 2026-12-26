@@ -711,15 +711,14 @@ impl App {
             .into_iter()
             .find(|p| p.active)
             .context("no active split profile")?;
-        let shares: Vec<String> = split::shares(&self.db, active.id)?
-            .into_iter()
-            .map(|(_, share)| format!("{}%", share.exact_percent()))
-            .collect();
-        let label = format!(
-            "{}  {}",
-            crate::demo::text(&active.name),
-            shares.join(" / ")
-        );
+        let mut label = crate::demo::text(&active.name).to_string();
+        for (split, share) in split::shares(&self.db, active.id)? {
+            label.push_str(&format!(
+                " · {} {}%",
+                crate::demo::text(&split.name),
+                share.exact_percent()
+            ));
+        }
         self.modal = Some(Modal::Confirm {
             action: Confirm::DeleteSplitProfile(active.id),
             label,
@@ -1592,6 +1591,28 @@ mod tests {
     }
 
     #[test]
+    fn deleting_a_profile_names_each_split_beside_its_share() {
+        let mut app = two_profile_app();
+        select_split(&mut app, Target::SplitProfile);
+        let active = db::split_profile::active(&app.db).unwrap();
+        let shares = db::split::shares(&app.db, active.id).unwrap();
+        assert!(!shares.is_empty());
+
+        press(&mut app, KeyCode::Char('d'));
+
+        let Some(Modal::Confirm { label, .. }) = &app.modal else {
+            panic!("no confirmation is open");
+        };
+        let mut parts = label.split(" · ");
+        assert_eq!(parts.next(), Some(active.name.as_str()));
+        let expected: Vec<String> = shares
+            .iter()
+            .map(|(split, share)| format!("{} {}%", split.name, share.exact_percent()))
+            .collect();
+        assert_eq!(parts.collect::<Vec<_>>(), expected);
+    }
+
+    #[test]
     fn d_on_the_only_profile_is_refused_without_a_dialog() {
         let mut app = planning_app();
         press(&mut app, KeyCode::Char('5'));
@@ -1624,6 +1645,7 @@ mod tests {
         };
         assert!(!label.contains("Default"), "{label}");
         assert!(label.contains(&*crate::demo::text("Default")), "{label}");
+        assert!(!label.contains("Investment"), "{label}");
     }
 
     /// The rename and add forms draw what they hold through the same mask
