@@ -45,9 +45,9 @@ pub struct WorksheetLine {
     pub name: String,
     pub amount: Cents,
     pub selected: bool,
-    /// What this line was prefilled with, kept as `w`'s weight after the
-    /// amount itself has been edited or zeroed. The per-paycheck ask on a
-    /// payday sheet, the policy's share on an interest one.
+    /// `w`'s weight, kept after the amount itself has been edited or zeroed.
+    /// The per-paycheck ask on a payday sheet, whatever a short payday
+    /// opened the line at, and the policy's share on an interest one.
     weight: Cents,
     /// Whether a digit has been typed since this amount was last set. A
     /// prefill is not "typed", so the first digit clears it instead of
@@ -219,6 +219,18 @@ impl Worksheet {
                 .unwrap_or(Cents::ZERO);
             line.weight = line.amount;
             line.typed = false;
+        }
+    }
+
+    /// Weigh each line for `w` apart from the amount it opened at, zero for
+    /// one `weights` does not mention.
+    pub fn set_weights(&mut self, weights: &[(GoalId, Cents)]) {
+        for line in &mut self.lines {
+            line.weight = weights
+                .iter()
+                .find(|(id, _)| *id == line.goal_id)
+                .map(|(_, c)| *c)
+                .unwrap_or(Cents::ZERO);
         }
     }
 
@@ -471,8 +483,8 @@ impl Worksheet {
         self.spread_weighted(|_| Cents(1))
     }
 
-    /// `w`: hand out what is left in the proportions the targeted lines were
-    /// prefilled with.
+    /// `w`: hand out what is left in proportion to what the targeted lines
+    /// weighed when the sheet opened.
     ///
     /// [`Worksheet::spread`] with the prefill's weights in place of equal
     /// ones, and additive for the same reason: both divide the *remaining*

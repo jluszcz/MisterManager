@@ -142,8 +142,7 @@ impl App {
     ///
     /// Each container's lines are the goals its own Planning lines name, at
     /// those lines' amounts; the container holding the unclaimed goals also
-    /// carries the plug, spread equally over them the way the worksheet's own
-    /// `s` spreads.
+    /// carries the plug, divided over them by [`calc::fit`].
     ///
     /// `date` is the transfer's, and each sheet opens on it: an allocation is
     /// the transfer read from the container's side, so a sheet left on today
@@ -164,16 +163,18 @@ impl App {
                 continue;
             };
             let mut shares: Vec<(GoalId, Cents)> = Vec::new();
+            let mut weights: Vec<(GoalId, Cents)> = Vec::new();
             for (line, amount) in lines {
                 match line.destination() {
                     Destination::Goal(key) => {
                         if let Some(id) = setting::get(&self.db, key)? {
                             add_share(&mut shares, id, *amount);
+                            add_share(&mut weights, id, *amount);
                         }
                     }
                     Destination::Spread => {
                         if spread_container == Some(*to) && *amount != Cents::ZERO {
-                            let asks: Vec<(i64, Cents)> = spread
+                            let asks: Vec<(i64, calc::Ask)> = spread
                                 .priced()
                                 .iter()
                                 .filter(|(goal, _)| goal.container_account_id == *to)
@@ -185,6 +186,9 @@ impl App {
                             // has to find a home for.
                             for (id, share) in calc::fit(*amount, &asks)? {
                                 add_share(&mut shares, GoalId(id), share);
+                            }
+                            for (id, ask) in asks {
+                                add_share(&mut weights, GoalId(id), ask.cents);
                             }
                         }
                     }
@@ -198,7 +202,13 @@ impl App {
             if !shares.is_empty() {
                 // Gross, because the repayment released its share of the pot
                 // in the container already.
-                out.push((*to, date, row.gross(), shares));
+                out.push(WorksheetPrefill {
+                    container: *to,
+                    date,
+                    pot: row.gross(),
+                    shares,
+                    weights,
+                });
             }
         }
         Ok(out)
@@ -2602,6 +2612,111 @@ mod tests {
         );
     }
 
+    /// A goal in Brokerage, where [`planning_app`]'s plug lands, due `days`
+    /// from today.
+    fn goal_due_in(app: &App, name: &str, base_cents: Cents, days: i64) -> GoalId {
+        let brokerage = account::by_code(&app.db, "BKR", Kind::Cash)
+            .unwrap()
+            .unwrap()
+            .id;
+        goal::insert(
+            &app.db,
+            &goal::NewGoal {
+                name: name.to_string(),
+                container_account_id: brokerage,
+                base_cents,
+                goal_date: Some(app.today + chrono::Duration::days(days)),
+                recurring_goal_id: None,
+                interest_eligible: true,
+                sort: 0,
+                taxed: false,
+                floating: false,
+                note: None,
+            },
+        )
+        .unwrap()
+    }
+
+    /// A plug too small for every ask completes the goal due before the next
+    /// paycheck and leaves the shortfall on the one with time to make it up.
+    #[test]
+    fn a_short_plug_prefills_the_goal_due_first_in_full() {
+        let mut app = planning_app();
+        app.screen = Screen::Planning;
+        let plug = computed_plan(&app, app.adhoc).lines.goals;
+        // An ask is whole dollars, so only a whole-dollar plug leaves exactly
+        // the $100 the roof is given.
+        assert_eq!(plug, plug.floor_to_dollar());
+        assert!(plug > Cents::from_dollars(100));
+        let soon = plug - Cents::from_dollars(100);
+        let couch = goal_due_in(&app, "Couch", soon, 7);
+        let roof = goal_due_in(&app, "Roof", Cents::from_dollars(500_000), 365);
+
+        press(&mut app, KeyCode::Char('t'));
+        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::Esc);
+
+        let sheet = worksheet(&app);
+        let amount = |id: GoalId| {
+            let lines = sheet.lines();
+            lines.iter().find(|l| l.goal_id == id).unwrap().amount
+        };
+        assert_eq!(amount(couch), soon);
+        assert_eq!(amount(roof), Cents::from_dollars(100));
+        assert_eq!(sheet.remaining(), Cents::ZERO);
+    }
+
+    /// `w` over goals a short plug opened at zero divides by what they asked,
+    /// rather than handing the first of them everything.
+    #[test]
+    fn w_divides_by_the_asks_of_goals_a_short_plug_opened_at_zero() {
+        let mut app = planning_app();
+        app.screen = Screen::Planning;
+        let plug = computed_plan(&app, app.adhoc).lines.goals;
+        let couch = goal_due_in(&app, "Couch", plug, 7);
+        let roof = goal_due_in(&app, "Roof", Cents::from_dollars(300_000), 365);
+        let trip = goal_due_in(&app, "Trip", Cents::from_dollars(100_000), 365);
+        let asked: Vec<(i64, Cents)> = app
+            .spread_asks()
+            .unwrap()
+            .priced()
+            .iter()
+            .filter(|(goal, _)| [roof, trip].contains(&goal.id))
+            .map(|(goal, ask)| (goal.id.0, ask.cents))
+            .collect();
+
+        press(&mut app, KeyCode::Char('t'));
+        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::Esc);
+
+        let amount = |app: &App, id: GoalId| {
+            let lines = worksheet(app).lines();
+            lines.iter().find(|l| l.goal_id == id).unwrap().amount
+        };
+        assert_eq!(amount(&app, couch), plug);
+        assert_eq!(amount(&app, roof), Cents::ZERO);
+        assert_eq!(amount(&app, trip), Cents::ZERO);
+
+        press(&mut app, KeyCode::Tab);
+        press(&mut app, KeyCode::Tab);
+        let order: Vec<GoalId> = worksheet(&app).lines().iter().map(|l| l.goal_id).collect();
+        for id in order {
+            if [roof, trip].contains(&id) {
+                press(&mut app, KeyCode::Char(' '));
+            }
+            press(&mut app, KeyCode::Down);
+        }
+        press(&mut app, KeyCode::Char('z'));
+        press(&mut app, KeyCode::Char('w'));
+
+        let expected = calc::pro_rata(worksheet(&app).amount(), &asked).unwrap();
+        assert_eq!(
+            [(roof.0, amount(&app, roof)), (trip.0, amount(&app, trip))],
+            expected[..]
+        );
+        assert!(expected.iter().all(|(_, share)| *share != Cents::ZERO));
+    }
+
     /// The plug's gap is the one figure on the Planning screen that comes
     /// from outside the waterfall: `transfer::spread_asks`, over the same
     /// goals `t`'s own prefill divides that line between. Asserted through
@@ -2754,7 +2869,7 @@ mod tests {
 
         // 1,000 taxed at 6.25% is 1,062.50, carried up to 1,063. Funded to
         // the base, the goal still lacks the $63 of tax.
-        assert_eq!(*ask, Cents::from_dollars(63));
+        assert_eq!(ask.cents, Cents::from_dollars(63));
     }
 
     /// An undated goal has no runway to divide, so it asks for nothing and

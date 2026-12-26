@@ -507,7 +507,8 @@ or a result would expire on the frame it appeared in.
 - **The line operators are live from the amount focus**; only the date focus types them as text.
 - **`z` zeroes the visible lines the selection does not cover, `s` spreads equally over the ticked
   ones, `w` by the weights they *opened* with** — so `w` reproduces the prefill's split over a
-  subset after `z`. All three stop at the filter. `interest_prefill` is consulted once, at open; the
+  subset after `z`. A payday line weighs its ask, not its amount, because a short plug opens some
+  goals at zero. All three stop at the filter. `interest_prefill` is consulted once, at open; the
   worksheet never reaches for the policy or the database itself.
 - **The allocation form draws its own pot line** (container and remainder, snapshotted at open),
   because `/N` cannot be in the help table it shares with forms that do not offer it.

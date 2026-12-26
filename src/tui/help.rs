@@ -752,7 +752,7 @@ const WORKSHEET: [Entry; 15] = [
     Entry {
         key: "w",
         label: Label::Hidden,
-        detail: "Spread what is left across the selected lines in the proportions they were prefilled with.",
+        detail: "Spread what is left across the selected lines in proportion to what each asked for or was prefilled with.",
     },
     Entry {
         key: "/N",
