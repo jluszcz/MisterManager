@@ -11,6 +11,7 @@ use mistermanager::db::account::{self, Group, Kind};
 use mistermanager::db::{AccountId, Db, setting};
 use mistermanager::savings_block::Block;
 use mistermanager::{db, import};
+use std::io::Write;
 use std::path::PathBuf;
 
 /// The workbook is personal data and is not in the repository. Tests that
@@ -87,7 +88,16 @@ fn missing(what: &str) {
     if std::env::var("MM_REQUIRE_WORKBOOK").as_deref() == Ok("1") {
         panic!("MM_REQUIRE_WORKBOOK=1 but {what}");
     }
-    eprintln!("skipping: {what} (set MM_REQUIRE_WORKBOOK=1 to fail instead of skip)");
+    announce(&format!(
+        "skipping: {what} (set MM_REQUIRE_WORKBOOK=1 to fail instead of skip)"
+    ));
+}
+
+/// A line on the process's own stderr. libtest captures `eprintln!` and drops
+/// it for a passing test, which is what every skip is; a direct write is not
+/// captured.
+fn announce(line: &str) {
+    writeln!(std::io::stderr(), "{line}").expect("stderr is writable");
 }
 
 /// Say what the Accounts screen would say, against a database that has
@@ -205,9 +215,9 @@ pub fn eve_is_comparable(today: NaiveDate, eve: NaiveDate) -> bool {
     if today != eve {
         return true;
     }
-    eprintln!(
+    announce(&format!(
         "skipping the Paycheck-Eve comparison: the workbook's today ({today}) is its own \
          Overview!E2, which the app rolls past by design"
-    );
+    ));
     false
 }

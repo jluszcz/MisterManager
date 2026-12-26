@@ -107,7 +107,6 @@ fn add_paycheck_rule(db: &db::Db, path: &Path) -> NaiveDate {
 #[test]
 fn the_waterfall_reproduces_the_workbooks_transfer_instructions() {
     let Some(path) = workbook() else {
-        eprintln!("skipping: Money.xlsx not found");
         return;
     };
     let db = db::open_in_memory().unwrap();

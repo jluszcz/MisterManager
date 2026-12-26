@@ -63,7 +63,6 @@ fn sorted(mut figures: Vec<Cents>) -> Vec<Cents> {
 #[test]
 fn every_cash_and_credit_balance_agrees_with_the_workbook() {
     let Some((db, mut sheets, _report)) = loaded() else {
-        eprintln!("skipping: Money.xlsx not found");
         return;
     };
 
