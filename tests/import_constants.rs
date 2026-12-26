@@ -29,7 +29,6 @@ fn codes(range: &import::SheetRange, column: usize) -> Vec<String> {
 #[test]
 fn every_code_becomes_an_account_named_by_itself_in_sheet_order() {
     let Some(path) = workbook() else {
-        eprintln!("skipping: Money.xlsx not found");
         return;
     };
     let db = db::open_in_memory().unwrap();

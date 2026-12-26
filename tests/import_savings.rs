@@ -70,7 +70,6 @@ fn loaded() -> Option<(db::Db, import::Sheets)> {
 #[test]
 fn the_bucket_container_reconciles_exactly() {
     let Some((db, _sheets)) = loaded() else {
-        eprintln!("skipping: Money.xlsx not found");
         return;
     };
     let buckets = container(&db, Block::Buckets);
@@ -278,7 +277,6 @@ fn catalog_splits_annual_from_biennial() {
 #[test]
 fn the_planning_gates_record_their_goal_ids() {
     let Some((db, _sheets)) = loaded() else {
-        eprintln!("skipping: Money.xlsx not found");
         return;
     };
 
