@@ -578,6 +578,89 @@ mod tests {
         assert_eq!(before, after, "Ctrl+Z zeroed the untargeted lines");
     }
 
+    /// The payday worksheet over `Couch` at nothing and `Vacation 2027` at
+    /// the whole 500.00 pot, open on its amount.
+    fn payday_app() -> App {
+        let mut app = app();
+        press(&mut app, KeyCode::Char('4'));
+        press(&mut app, KeyCode::Char('A'));
+        assert_eq!(worksheet(&app).focus(), worksheet_screen::Focus::Amount);
+        assert_eq!(worksheet(&app).amount(), Cents(50_000));
+        assert_eq!(line_amounts(&app), [Cents::ZERO, Cents(50_000)]);
+        app
+    }
+
+    fn line_amounts(app: &App) -> Vec<Cents> {
+        worksheet(app).lines().iter().map(|l| l.amount).collect()
+    }
+
+    #[test]
+    fn a_minus_unticks_every_line_and_moves_no_money() {
+        let mut app = payday_app();
+        press(&mut app, KeyCode::Char('*'));
+        assert_eq!(worksheet(&app).selected_count(), 2);
+
+        press(&mut app, KeyCode::Char('-'));
+
+        assert_eq!(worksheet(&app).selected_count(), 0);
+        assert_eq!(worksheet(&app).amount(), Cents(50_000));
+        assert_eq!(line_amounts(&app), [Cents::ZERO, Cents(50_000)]);
+    }
+
+    /// A bracket is a month on the date and nothing on the two digit focuses,
+    /// where a date moving unseen would stamp the batch with the wrong day.
+    #[test]
+    fn the_brackets_step_the_worksheets_date_a_month_only_while_it_has_focus() {
+        let mut app = payday_app();
+        for key in ['[', ']'] {
+            press(&mut app, KeyCode::Char(key));
+            assert_eq!(worksheet(&app).date_text(), "2026-08-15", "{key}");
+            assert_eq!(worksheet(&app).amount(), Cents(50_000), "{key}");
+        }
+
+        press(&mut app, KeyCode::Tab);
+        press(&mut app, KeyCode::Char(']'));
+        assert_eq!(worksheet(&app).date_text(), "2026-09-15");
+        press(&mut app, KeyCode::Char('['));
+        press(&mut app, KeyCode::Char('['));
+        assert_eq!(worksheet(&app).date_text(), "2026-07-15");
+    }
+
+    #[test]
+    fn back_tab_walks_the_worksheets_focuses_the_other_way_round() {
+        use worksheet_screen::Focus;
+
+        let mut app = payday_app();
+        for focus in [Focus::Lines, Focus::Date, Focus::Amount] {
+            press(&mut app, KeyCode::BackTab);
+            assert_eq!(worksheet(&app).focus(), focus);
+        }
+    }
+
+    /// `Backspace` takes one digit or character off what has focus, and
+    /// leaves the other two alone.
+    #[test]
+    fn backspace_takes_the_last_digit_off_whatever_the_worksheet_has_focused() {
+        let mut app = payday_app();
+        press(&mut app, KeyCode::Backspace);
+        assert_eq!(worksheet(&app).amount(), Cents(5_000));
+        assert_eq!(worksheet(&app).date_text(), "2026-08-15");
+        assert_eq!(line_amounts(&app), [Cents::ZERO, Cents(50_000)]);
+
+        press(&mut app, KeyCode::Tab);
+        press(&mut app, KeyCode::Backspace);
+        assert_eq!(worksheet(&app).date_text(), "2026-08-1");
+        assert_eq!(worksheet(&app).amount(), Cents(5_000));
+
+        press(&mut app, KeyCode::Tab);
+        press(&mut app, KeyCode::End);
+        let date = worksheet(&app).date_text();
+        press(&mut app, KeyCode::Backspace);
+        assert_eq!(line_amounts(&app), [Cents::ZERO, Cents(5_000)]);
+        assert_eq!(worksheet(&app).amount(), Cents(5_000));
+        assert_eq!(worksheet(&app).date_text(), date);
+    }
+
     /// Over-allocating would hand out money the container does not hold, and
     /// the failure has to reach the status line rather than the panic hook.
     #[test]

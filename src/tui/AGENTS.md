@@ -342,7 +342,9 @@ or a result would expire on the frame it appeared in.
   screen sweep (`a_demo_leaves_no_figure_on_any_screen`, `…_no_name_…`) and a form sweep over every
   key that opens a form on a row, since a form prefills from the row and is where a real figure most
   likely leaks. An absence check over an empty table passes for free, so the screen sweep runs on
-  `app_with_two_rows_on_every_list` and the form sweep asserts a modal opened.
+  `app_with_two_rows_on_every_list` and the form sweep first draws each modal unmasked, to see the
+  word it will look for. **A modal that can draw a name or a figure owes `DEMO_MODALS`
+  (`app/mod.rs`) an entry**; nothing enforces it.
 
 ## Colour
 

@@ -1329,6 +1329,81 @@ mod tests {
         assert!(app.modal.is_none());
     }
 
+    /// The Cash ledger's `a` form with `Whole` typed into its description and
+    /// three suggestions drawn under it. Three, because the choice wraps and
+    /// over two rows `↑` and `↓` are the same key.
+    fn app_with_suggestions_drawn() -> App {
+        let mut app = app();
+        let checking = account::list_by_kind(&app.db, Kind::Cash).unwrap()[0].id;
+        write(&app.db, checking, day(2026, 8, 9), -700, "Whole Bakery");
+        write(&app.db, checking, day(2026, 8, 8), -900, "Whole Hardware");
+        press(&mut app, KeyCode::Char('2'));
+        press(&mut app, KeyCode::Char('a'));
+        focus(&mut app, TxnField::Description);
+        type_str(&mut app, "Whole");
+        let screen = drawn(&mut app);
+        assert_eq!(app.popup.visible(), 3, "{screen}");
+        for name in ["Whole Foods", "Whole Bakery", "Whole Hardware"] {
+            assert!(screen.contains(name), "{name} was not drawn:\n{screen}");
+        }
+        app
+    }
+
+    fn suggested(app: &App) -> &str {
+        &app.popup
+            .selected()
+            .expect("a suggestion is selected")
+            .description
+    }
+
+    #[test]
+    fn the_arrows_move_the_choice_in_the_popup_and_leave_the_form_alone() {
+        let mut app = app_with_suggestions_drawn();
+        let listed: Vec<String> = app
+            .popup
+            .suggestions()
+            .iter()
+            .map(|hit| hit.description.clone())
+            .collect();
+        assert_eq!(suggested(&app), listed[0]);
+
+        press(&mut app, KeyCode::Down);
+        assert_eq!(suggested(&app), listed[1]);
+        press(&mut app, KeyCode::Down);
+        assert_eq!(suggested(&app), listed[2]);
+        press(&mut app, KeyCode::Up);
+        assert_eq!(suggested(&app), listed[1]);
+
+        assert_eq!(form(&app).focus, TxnField::Description);
+        assert_eq!(form(&app).description(), "Whole");
+    }
+
+    /// `Enter` saves the form and `Tab` leaves the field everywhere but here,
+    /// so each must be shown to have done neither.
+    #[test]
+    fn enter_and_tab_each_accept_the_chosen_suggestion_and_keep_the_form_where_it_was() {
+        for key in [KeyCode::Enter, KeyCode::Tab] {
+            let mut app = app_with_suggestions_drawn();
+            let before = txn::count(&app.db).unwrap();
+            let first = suggested(&app).to_string();
+            press(&mut app, KeyCode::Down);
+            let chosen = app.popup.selected().unwrap().clone();
+            assert_ne!(chosen.description, first);
+
+            press(&mut app, key);
+
+            assert_eq!(form(&app).focus, TxnField::Description, "{key:?}");
+            assert_eq!(form(&app).description(), chosen.description, "{key:?}");
+            assert_eq!(
+                form(&app).display(TxnField::Amount).plain_text(),
+                chosen.cents.unwrap().to_string(),
+                "{key:?}"
+            );
+            assert!(!app.popup.is_open(), "{key:?} left the popup up");
+            assert_eq!(txn::count(&app.db).unwrap(), before, "{key:?} wrote a row");
+        }
+    }
+
     /// A popup whose rows were all clipped away captures no keys, so `Esc`
     /// must reach the modal rather than being swallowed by an invisible list.
     #[test]
