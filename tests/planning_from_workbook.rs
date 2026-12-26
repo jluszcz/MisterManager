@@ -158,14 +158,14 @@ fn the_waterfall_reproduces_the_workbooks_transfer_instructions() {
             "D29"
         );
         assert_eq!(
-            computed.lines.future_housing
+            Line::FutureHousing.amount(&computed.lines)
                 + computed.lines.mom_and_dad
                 + computed.lines.gates[Gate::EmergencyFund.index()],
             sheet_cents(&planning, 33, 3),
             "D34"
         );
         assert_eq!(
-            computed.lines.retirement + computed.lines.investment,
+            Line::Retirement.amount(&computed.lines) + Line::Investment.amount(&computed.lines),
             sheet_cents(&planning, 37, 3),
             "D38"
         );

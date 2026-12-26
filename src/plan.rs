@@ -58,9 +58,7 @@ pub fn settings_from_db(db: &Db) -> Result<PlanSettings> {
         bill_payment_pct: s.get_or(key::BILL_PAYMENT_PCT, BasisPoints(4_000))?,
         mom_and_dad_annual: s.get_or(key::MOM_AND_DAD_ANNUAL, dollars(12_000))?,
         goals_floor: s.get_or(key::GOALS_FLOOR, dollars(400))?,
-        future_housing_pct: split.future_housing,
-        retirement_pct: split.retirement,
-        investment_pct: split.investment,
+        splits: vec![split.future_housing, split.retirement, split.investment],
     })
 }
 
@@ -594,9 +592,8 @@ mod tests {
         // The Roth fills out of Future Housing first, which keeps the rest of
         // its share, floored.
         assert_eq!(
-            plan.lines.future_housing,
-            (settings.future_housing_pct.of(plan.remainder) - Cents::from_dollars(1_000))
-                .floor_to_dollar()
+            Line::FutureHousing.amount(&plan.lines),
+            (settings.splits[0].of(plan.remainder) - Cents::from_dollars(1_000)).floor_to_dollar()
         );
     }
 
@@ -673,7 +670,7 @@ mod tests {
         assert_eq!(settings.target, Cents::from_dollars(10_000));
         assert_eq!(settings.buffer, Cents::from_dollars(5_000));
         assert_eq!(settings.periods_per_year, 26);
-        assert_eq!(settings.future_housing_pct, BasisPoints(3_000));
+        assert_eq!(settings.splits[0], BasisPoints(3_000));
 
         setting::set(&db, key::PLANNING_TARGET, Cents::from_dollars(9_000)).unwrap();
         assert_eq!(
@@ -708,9 +705,9 @@ mod tests {
 
         let s = settings_from_db(&db).unwrap();
 
-        assert_eq!(s.future_housing_pct, BasisPoints(1_000));
-        assert_eq!(s.retirement_pct, BasisPoints(4_000));
-        assert_eq!(s.investment_pct, BasisPoints(2_000));
+        assert_eq!(s.splits[0], BasisPoints(1_000));
+        assert_eq!(s.splits[1], BasisPoints(4_000));
+        assert_eq!(s.splits[2], BasisPoints(2_000));
     }
 
     /// A share below zero is the one the set rule cannot catch: it makes
@@ -1037,7 +1034,7 @@ mod tests {
         assert_eq!(invested(&db, today), Some(d(600)));
 
         unpin(&db).unwrap();
-        let line = computed(&db, today).lines.investment;
+        let line = Line::Investment.amount(&computed(&db, today).lines);
         assert_eq!(invested(&db, today).unwrap_or(Cents::ZERO), line);
     }
 

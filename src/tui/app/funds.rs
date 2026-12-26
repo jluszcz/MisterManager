@@ -384,6 +384,7 @@ mod tests {
     use crate::db::fund_mix::{self, AssetClass, Slice};
     use crate::db::setting::{self, key};
     use crate::money::Cents;
+    use crate::plan_line::Line;
     use crate::rate::BasisPoints;
     use crate::test_support::day;
     use crate::tui::app::test_support;
@@ -1023,7 +1024,7 @@ mod tests {
         let settings = crate::plan::settings_from_db(&app.db).unwrap();
         let plan = crate::plan::compute_from_db(&app.db, &settings, app.adhoc).unwrap();
         assert!(
-            plan.lines.investment > Cents::ZERO,
+            Line::Investment.amount(&plan.lines) > Cents::ZERO,
             "the fixture's plan invests nothing"
         );
 
@@ -1037,12 +1038,12 @@ mod tests {
         assert_eq!(tickers, ["USB"]);
         assert_eq!(
             recommendation.total(),
-            plan.lines.investment.trunc_to_dollar()
+            Line::Investment.amount(&plan.lines).trunc_to_dollar()
         );
 
         test_support::press(&mut app, KeyCode::Char('7'));
         let screen = test_support::drawn(&mut app);
-        let dollars = plan.lines.investment.to_whole_dollars();
+        let dollars = Line::Investment.amount(&plan.lines).to_whole_dollars();
         assert!(screen.contains(&format!("· USB: ${dollars}")), "{screen}");
         assert!(
             !screen.contains(&format!("${dollars} · USB")),

@@ -11,6 +11,7 @@ use crate::db::setting::{self, key};
 use crate::db::{AccountId, Db};
 use crate::money::Cents;
 use crate::plan;
+use crate::plan_line::Line;
 use crate::rate::BasisPoints;
 use anyhow::Result;
 use chrono::NaiveDate;
@@ -97,7 +98,8 @@ fn planned_investment(db: &Db, adhoc: NaiveDate) -> Option<Cents> {
     if plan.gates.contains(&GateState::Closed) {
         return None;
     }
-    (plan.lines.investment > Cents::ZERO).then_some(plan.lines.investment)
+    (Line::Investment.amount(&plan.lines) > Cents::ZERO)
+        .then_some(Line::Investment.amount(&plan.lines))
 }
 
 #[cfg(test)]

@@ -73,9 +73,9 @@ excess_used     = pinned excess + back to checking when the pin is above zero,
 = remainder
 
   remainder ≤ goals_floor  → all of it to Goals
-  otherwise                → future housing %, retirement %, investment %,
-                             each capped by what the ones above it left,
-                             and Goals takes whatever percentage is left
+  otherwise                → each split's %, in list order, each capped by
+                             what the ones above it left, and Goals takes
+                             whatever percentage is left
 
 then, against the excess itself:
 
@@ -160,8 +160,9 @@ A gate is its place in the priority order and nothing more: `calc` takes `GateSt
 `Gate::index` and the owner's order (`gate::PRIORITY`). `plan.rs` resolves each from goal ids in
 `setting` — never by name.
 
-- **Each gate takes what its goal still needs and no more**, out of the future housing share, then
-  retirement, then investment — so a split giving any of the three nothing still fills it.
+- **Each gate takes what its goal still needs and no more**, out of the splits in list order — so a
+  split giving any of them nothing still fills it, and Goals is never drawn on. `calc` takes any
+  number of splits; `plan::settings_from_db` lists future housing, retirement, investment.
 - **A gate on a closed goal draws nothing, and `transfer::plan` refuses the payday.** The waterfall
   is still drawn, because the Gates block is where the gate is pointed elsewhere.
 - **A gate's line is summed first and floored once**, so separate floors don't leak a dollar out of

@@ -91,15 +91,17 @@ impl Line {
     /// fields. `calc` cannot name `Line` — that would put a `Key<GoalId>`,
     /// and so the database, inside a module that must not have one.
     pub fn amount(self, lines: &Lines) -> Cents {
+        // `plan::settings_from_db` lists the splits in this order.
+        let split = |i: usize| lines.splits.get(i).copied().unwrap_or_default();
         match self {
             Line::Bills => lines.bills,
             Line::CurrentHousing => lines.current_housing,
             Line::Goals => lines.goals,
             Line::Gate(gate) => lines.gates[gate.index()],
-            Line::FutureHousing => lines.future_housing,
+            Line::FutureHousing => split(0),
             Line::MomAndDad => lines.mom_and_dad,
-            Line::Retirement => lines.retirement,
-            Line::Investment => lines.investment,
+            Line::Retirement => split(1),
+            Line::Investment => split(2),
         }
     }
 
@@ -315,10 +317,8 @@ mod tests {
             current_housing: Cents(2),
             goals: Cents(3),
             gates: [Cents(4), Cents(7)],
-            future_housing: Cents(5),
+            splits: vec![Cents(5), Cents(8), Cents(9)],
             mom_and_dad: Cents(6),
-            retirement: Cents(8),
-            investment: Cents(9),
         };
         let mut amounts: Vec<i64> = Line::ALL.iter().map(|l| l.amount(&lines).0).collect();
         amounts.sort_unstable();

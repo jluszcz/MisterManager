@@ -634,31 +634,24 @@ pub fn rows(input: &Input) -> Vec<Row> {
         target: Some(Target::SplitProfile),
         ..Row::heading(&format!("Split · {}", input.split_profile))
     });
-    for (line, cents, pct, target) in [
-        (
-            Line::FutureHousing,
-            p.future_housing,
-            s.future_housing_pct,
-            Some(Target::FutureHousingPct),
-        ),
-        (
-            Line::Retirement,
-            p.retirement,
-            s.retirement_pct,
-            Some(Target::RetirementPct),
-        ),
-        (
-            Line::Investment,
-            p.investment,
-            s.investment_pct,
-            Some(Target::InvestmentPct),
-        ),
-        // The plug takes what the other three leave, so there is no share of
-        // its own to type.
-        (Line::Goals, p.goals, s.goals_pct(), None),
-    ] {
-        rows.push(Row::split(line.label(), cents, pct, target, 1));
+    // In the order `plan::settings_from_db` lists the splits.
+    let splits = [
+        (Line::FutureHousing, Target::FutureHousingPct),
+        (Line::Retirement, Target::RetirementPct),
+        (Line::Investment, Target::InvestmentPct),
+    ];
+    for ((line, target), (cents, pct)) in splits.into_iter().zip(p.splits.iter().zip(&s.splits)) {
+        rows.push(Row::split(line.label(), *cents, *pct, Some(target), 1));
     }
+    // The plug takes what the others leave, so there is no share of its own to
+    // type.
+    rows.push(Row::split(
+        Line::Goals.label(),
+        p.goals,
+        s.goals_pct(),
+        None,
+        1,
+    ));
 
     rows
 }
@@ -719,9 +712,7 @@ mod tests {
             bill_payment_pct: BasisPoints(5_000),
             mom_and_dad_annual: d(12_000),
             goals_floor: d(500),
-            future_housing_pct: BasisPoints(3_500),
-            retirement_pct: BasisPoints(1_500),
-            investment_pct: BasisPoints(1_500),
+            splits: vec![BasisPoints(3_500), BasisPoints(1_500), BasisPoints(1_500)],
         }
     }
 
@@ -1109,7 +1100,7 @@ mod tests {
     fn only_a_line_landing_in_an_account_carries_its_own_gap() {
         let mut plan = plan();
         plan.shortfall.bills = Cents::from_dollars(237);
-        plan.shortfall.retirement = Cents::from_dollars(11);
+        plan.shortfall.splits[1] = Cents::from_dollars(11);
         let settings = settings();
         let transfers = vec![
             Transfer {

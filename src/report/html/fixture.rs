@@ -134,9 +134,7 @@ pub(super) fn plan_view() -> PlanView {
         bill_payment_pct: BasisPoints(4_000),
         mom_and_dad_annual: dollars(12_000),
         goals_floor: dollars(400),
-        future_housing_pct: BasisPoints(3_000),
-        retirement_pct: BasisPoints(2_000),
-        investment_pct: BasisPoints(1_000),
+        splits: vec![BasisPoints(3_000), BasisPoints(2_000), BasisPoints(1_000)],
     };
     let inputs = PlanInputs {
         checking_at_adhoc: dollars(20_000),

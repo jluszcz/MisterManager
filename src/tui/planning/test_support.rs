@@ -28,9 +28,7 @@ pub(super) fn settings() -> PlanSettings {
         bill_payment_pct: BasisPoints(5_000),
         mom_and_dad_annual: d(12_000),
         goals_floor: d(500),
-        future_housing_pct: BasisPoints(3_500),
-        retirement_pct: BasisPoints(1_500),
-        investment_pct: BasisPoints(1_500),
+        splits: vec![BasisPoints(3_500), BasisPoints(1_500), BasisPoints(1_500)],
     }
 }
 
@@ -86,9 +84,11 @@ pub(super) fn transfers(plan: &Plan) -> Vec<transfer::Row> {
             to: crate::db::AccountId(2),
             name: "Brokerage".to_string(),
             color: None,
-            cents: l.future_housing + l.mom_and_dad + l.gates[Gate::EmergencyFund.index()],
+            cents: Line::FutureHousing.amount(l)
+                + l.mom_and_dad
+                + l.gates[Gate::EmergencyFund.index()],
             lines: vec![
-                (Line::FutureHousing, l.future_housing),
+                (Line::FutureHousing, Line::FutureHousing.amount(l)),
                 (Line::MomAndDad, l.mom_and_dad),
                 (
                     Line::Gate(Gate::EmergencyFund),
@@ -101,10 +101,10 @@ pub(super) fn transfers(plan: &Plan) -> Vec<transfer::Row> {
             to: crate::db::AccountId(3),
             name: "Nest Egg".to_string(),
             color: None,
-            cents: l.retirement + l.investment,
+            cents: Line::Retirement.amount(l) + Line::Investment.amount(l),
             lines: vec![
-                (Line::Retirement, l.retirement),
-                (Line::Investment, l.investment),
+                (Line::Retirement, Line::Retirement.amount(l)),
+                (Line::Investment, Line::Investment.amount(l)),
             ],
             repaid: Vec::new(),
         },

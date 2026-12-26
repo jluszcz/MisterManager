@@ -813,7 +813,7 @@ mod tests {
     fn t_builds_its_transfers_from_the_scrubbed_plan() {
         let mut app = planning_app_with_a_row_after_today();
         scrub_past_the_rent(&mut app);
-        let expected = computed_plan(&app, app.adhoc).lines.future_housing;
+        let expected = Line::FutureHousing.amount(&computed_plan(&app, app.adhoc).lines);
 
         press(&mut app, KeyCode::Char('5'));
         press(&mut app, KeyCode::Char('t'));
@@ -1290,7 +1290,7 @@ mod tests {
 
         assert_eq!(active_name(&app), "Maxed");
         assert_eq!(
-            plan::settings_from_db(&app.db).unwrap().retirement_pct,
+            plan::settings_from_db(&app.db).unwrap().splits[1],
             BasisPoints(4_000)
         );
         assert_ne!(planning_row(&app, "Retirement").value, before);
@@ -2588,7 +2588,7 @@ mod tests {
         let sheet = worksheet(&app);
         assert_eq!(
             sheet.amount(),
-            plan.lines.future_housing + plan.lines.mom_and_dad + plan.lines.goals
+            Line::FutureHousing.amount(&plan.lines) + plan.lines.mom_and_dad + plan.lines.goals
         );
 
         let line = |id: GoalId| {
@@ -2598,7 +2598,10 @@ mod tests {
                 .find(|l| l.goal_id == id)
                 .unwrap_or_else(|| panic!("no worksheet line for goal {id}"))
         };
-        assert_eq!(line(down_payment).amount, plan.lines.future_housing);
+        assert_eq!(
+            line(down_payment).amount,
+            Line::FutureHousing.amount(&plan.lines)
+        );
 
         // Each asked for the $1,000 it lacks and got it, whole.
         assert_eq!(line(lego).amount, Cents::from_dollars(1_000));

@@ -1568,10 +1568,8 @@ mod tests {
             current_housing: Cents::from_dollars(693),
             goals: Cents::from_dollars(4_832),
             gates: Default::default(),
-            future_housing: Cents::from_dollars(4_830),
+            splits: [4_830, 2_070, 2_070].map(Cents::from_dollars).to_vec(),
             mom_and_dad: Cents::from_dollars(461),
-            retirement: Cents::from_dollars(2_070),
-            investment: Cents::from_dollars(2_070),
         }
     }
 
@@ -2572,7 +2570,7 @@ mod tests {
         let checking = account::insert(&db, "CHK", "Everyday", Kind::Cash, 0, None).unwrap();
         account::set_group(&db, checking, Group::Checking).unwrap();
         let l = Lines {
-            retirement: Cents::from_dollars(100),
+            splits: [0, 100, 0].map(Cents::from_dollars).to_vec(),
             ..Lines::default()
         };
 
@@ -2591,8 +2589,7 @@ mod tests {
         let checking = account::insert(&db, "CHK", "Everyday", Kind::Cash, 0, None).unwrap();
         account::set_group(&db, checking, Group::Checking).unwrap();
         let l = Lines {
-            retirement: Cents::from_dollars(100),
-            investment: Cents::from_dollars(100),
+            splits: [0, 100, 100].map(Cents::from_dollars).to_vec(),
             ..Lines::default()
         };
 
