@@ -20,7 +20,7 @@
 //! one-off -- it is what keeps the staleness bounded, and never doing it is
 //! what would turn "frozen" into a trap.
 
-use anyhow::Result;
+use anyhow::{Result, anyhow, ensure};
 use jluszcz_finance_utils::sqlite::{Migration, Schema};
 use rusqlite::{Connection, OptionalExtension};
 
@@ -563,7 +563,116 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         // Nothing to move: every account is in use until the owner says not.
         data: None,
     },
+    Migration {
+        version: 27,
+        // The splits as a list the owner edits, shared by every profile, with
+        // what each profile gives each one beside it. The two indexes are what
+        // hold a name to one split in any case, and the Fund source to at most
+        // one of them.
+        sql: "CREATE TABLE split (
+                id INTEGER PRIMARY KEY,
+                name TEXT NOT NULL CHECK (length(trim(name)) > 0),
+                sort INTEGER NOT NULL,
+                goal_id INTEGER REFERENCES goal(id),
+                account_id INTEGER REFERENCES account(id),
+                fund_source INTEGER NOT NULL DEFAULT 0 CHECK (fund_source IN (0, 1)),
+                CHECK (goal_id IS NULL OR account_id IS NULL)
+              );
+              CREATE UNIQUE INDEX split_name ON split (name COLLATE NOCASE);
+              CREATE UNIQUE INDEX split_one_fund_source ON split (fund_source)
+                WHERE fund_source = 1;
+              CREATE TABLE split_share (
+                split_profile_id INTEGER NOT NULL REFERENCES split_profile(id),
+                split_id INTEGER NOT NULL REFERENCES split(id),
+                bp INTEGER NOT NULL CHECK (bp BETWEEN 0 AND 10000),
+                PRIMARY KEY (split_profile_id, split_id)
+              )",
+        data: Some(seed_splits),
+    },
 ];
+
+/// Arm 27's data half: the three fixed splits become the list's first three
+/// rows, with every profile's share of each and the destination its setting
+/// names.
+///
+/// A fresh database has the seeded `Default` profile and no destination set,
+/// so it gets three withdrawals.
+fn seed_splits(conn: &Connection) -> Result<()> {
+    // Name, share column, destination column, the table that column
+    // references, destination setting, and whether it is the Fund source.
+    const SPLITS: [(&str, &str, &str, &str, &str, bool); 3] = [
+        (
+            "Future Housing",
+            "future_housing_bp",
+            "goal_id",
+            "goal",
+            "planning.goal.down_payment_id",
+            false,
+        ),
+        (
+            "Retirement",
+            "retirement_bp",
+            "account_id",
+            "account",
+            "planning.account.retirement_id",
+            false,
+        ),
+        (
+            "Investment",
+            "investment_bp",
+            "account_id",
+            "account",
+            "planning.account.investment_id",
+            true,
+        ),
+    ];
+    for (sort, (name, share, column, table, key, fund_source)) in (0_i64..).zip(SPLITS) {
+        let destination = split_destination(conn, key, table)?;
+        conn.execute(
+            &format!(
+                "INSERT INTO split (name, sort, {column}, fund_source) VALUES (?1, ?2, ?3, ?4)"
+            ),
+            (name, sort, destination, fund_source),
+        )?;
+        conn.execute(
+            &format!(
+                "INSERT INTO split_share (split_profile_id, split_id, bp)
+                 SELECT id, ?1, {share} FROM split_profile"
+            ),
+            [conn.last_insert_rowid()],
+        )?;
+    }
+    Ok(())
+}
+
+/// The row of `table` that `key` names, or `None` where the key is unset.
+///
+/// Refuses a value naming no row, by key: read as unset, it would turn that
+/// split's money into a withdrawal without a word. The chain's own reference
+/// check would catch a dangling id too, but can only name the tables.
+fn split_destination(conn: &Connection, key: &str, table: &str) -> Result<Option<i64>> {
+    let stored: Option<String> = conn
+        .query_row("SELECT value FROM setting WHERE key = ?1", [key], |r| {
+            r.get(0)
+        })
+        .optional()?;
+    let Some(stored) = stored else {
+        return Ok(None);
+    };
+    let id: i64 = stored
+        .parse()
+        .map_err(|_| anyhow!("setting {key} is not an integer: {stored:?}"))?;
+    let exists: bool = conn.query_row(
+        &format!("SELECT EXISTS (SELECT 1 FROM {table} WHERE id = ?1)"),
+        [id],
+        |r| r.get(0),
+    )?;
+    ensure!(
+        exists,
+        "setting {key} names {table} {id}, which is not there"
+    );
+    Ok(Some(id))
+}
 
 /// Arm 23's data half: the three stored splits become the one active
 /// profile, and the keys go.
@@ -836,6 +945,107 @@ mod tests {
             .unwrap();
         apply(&conn, SCHEMA, MIGRATIONS).unwrap();
         conn
+    }
+
+    /// A database brought to just below the split arm, given `rows`, then
+    /// taken through that arm and no further.
+    fn at_split_arm(rows: &str) -> (Connection, Result<()>) {
+        const SPLIT_AT: i64 = 27;
+        let at = MIGRATIONS
+            .iter()
+            .position(|arm| arm.version == SPLIT_AT)
+            .expect("the arm that adds split");
+        let conn = Connection::open_in_memory().unwrap();
+        apply(&conn, SCHEMA, &MIGRATIONS[..at]).unwrap();
+        conn.execute_batch(rows).unwrap();
+        let applied = apply(&conn, SCHEMA, &MIGRATIONS[..=at]);
+        (conn, applied)
+    }
+
+    /// Name, goal, account and Fund source flag of every split, in order.
+    fn splits(conn: &Connection) -> Vec<(String, Option<i64>, Option<i64>, bool)> {
+        conn.prepare("SELECT name, goal_id, account_id, fund_source FROM split ORDER BY sort")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    }
+
+    /// One profile's shares, in split order.
+    fn shares_of(conn: &Connection, profile: &str) -> Vec<i64> {
+        conn.prepare(
+            "SELECT bp FROM split_share
+               JOIN split ON split.id = split_id
+               JOIN split_profile ON split_profile.id = split_profile_id
+              WHERE split_profile.name = ?1 ORDER BY split.sort",
+        )
+        .unwrap()
+        .query_map([profile], |r| r.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap()
+    }
+
+    #[test]
+    fn the_split_arm_carries_every_profiles_shares_and_each_destination() {
+        let (conn, applied) = at_split_arm(
+            "INSERT INTO account (id, code, name, kind, grp)
+               VALUES (7, 'SAV', 'Rainy Day', 'cash', 'savings');
+             INSERT INTO goal (id, name, container_account_id, base_cents)
+               VALUES (5, 'Vacation', 7, 100000);
+             INSERT INTO split_profile (name, future_housing_bp, retirement_bp, investment_bp)
+               VALUES ('Maxed', 1000, 4000, 2000);
+             INSERT INTO setting (key, value) VALUES
+               ('planning.goal.down_payment_id', '5'),
+               ('planning.account.retirement_id', '7')",
+        );
+        applied.unwrap();
+        assert_eq!(
+            splits(&conn),
+            [
+                ("Future Housing".to_string(), Some(5), None, false),
+                ("Retirement".to_string(), None, Some(7), false),
+                ("Investment".to_string(), None, None, true),
+            ]
+        );
+        assert_eq!(shares_of(&conn, "Default"), [3_000, 2_000, 1_000]);
+        assert_eq!(shares_of(&conn, "Maxed"), [1_000, 4_000, 2_000]);
+    }
+
+    #[test]
+    fn the_split_arm_gives_a_fresh_database_three_withdrawals() {
+        let (conn, applied) = at_split_arm("");
+        applied.unwrap();
+        assert_eq!(
+            splits(&conn),
+            [
+                ("Future Housing".to_string(), None, None, false),
+                ("Retirement".to_string(), None, None, false),
+                ("Investment".to_string(), None, None, true),
+            ]
+        );
+        assert_eq!(shares_of(&conn, "Default"), [3_000, 2_000, 1_000]);
+    }
+
+    /// Dropping the setting instead would turn that split's money into a
+    /// withdrawal without a word.
+    #[test]
+    fn the_split_arm_refuses_a_destination_naming_a_row_that_is_gone() {
+        for key in [
+            "planning.goal.down_payment_id",
+            "planning.account.retirement_id",
+            "planning.account.investment_id",
+        ] {
+            for value in ["999", "gone"] {
+                let (conn, applied) = at_split_arm(&format!(
+                    "INSERT INTO setting (key, value) VALUES ('{key}', '{value}')"
+                ));
+                let err = format!("{:#}", applied.unwrap_err());
+                assert!(err.contains(key), "{value}: {err}");
+                assert_eq!(version(&conn), 26, "the database is left as it was");
+            }
+        }
     }
 
     fn seeded(conn: &Connection) -> (String, i64, i64, i64, i64) {

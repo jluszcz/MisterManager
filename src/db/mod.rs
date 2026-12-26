@@ -25,12 +25,13 @@ mod migration;
 pub mod recurring_goal;
 pub mod recurring_txn;
 pub mod setting;
+pub mod split;
 pub mod split_profile;
 pub mod txn;
 
 pub use id::{
     AccountId, AllocationId, BatchId, BillId, GoalId, HoldingId, RecurringGoalId, RecurringTxnId,
-    SplitProfileId, TxnId,
+    SplitId, SplitProfileId, TxnId,
 };
 
 use anyhow::{Context, Result};
@@ -123,7 +124,7 @@ pub use jluszcz_finance_utils::sqlite::snapshot;
 /// deleted explicitly anyway so this order is self-documenting rather than
 /// relying on a cascade a reader has to go look up.
 ///
-/// **Six tables the schema creates are deliberately not here.** `account`
+/// **Eight tables the schema creates are deliberately not here.** `account`
 /// holds the owner's own naming, banding and ordering, which the import no
 /// longer supplies — it writes a row per code and nothing more — so clearing
 /// it would throw that away on every `--replace`. `recurring_txn` only
@@ -137,7 +138,10 @@ pub use jluszcz_finance_utils::sqlite::snapshot;
 /// there because a fund's past balances exist nowhere else, so nothing could
 /// put them back. `split_profile` is the owner's set of named splits, of
 /// which the sheet carries one unnamed set: the import writes that set into
-/// the active profile rather than clearing the rest.
+/// the active profile rather than clearing the rest. `split` and
+/// `split_share` are the list those profiles divide over, the owner's too; a
+/// split's `goal_id` is the one part of them that names a cleared row, so
+/// [`clear_imported_data`] empties it.
 ///
 /// `balance_snapshot` *is* here, though the import never writes it: every
 /// figure in it is the ledger's, so a replace that rewrites the ledger leaves
@@ -172,6 +176,8 @@ const PRESERVED_TABLES: &[&str] = &[
     "fund_mix",
     "holding_snapshot",
     "split_profile",
+    "split",
+    "split_share",
 ];
 
 /// Whether this database already holds imported data.
@@ -182,12 +188,19 @@ pub fn has_imported_data(db: &Db) -> Result<bool> {
     Ok(txn::count(db)? > 0 || goal::count(db)? > 0)
 }
 
-/// Empty every table an import writes to, leaving `PRESERVED_TABLES`
-/// exactly as they were.
+/// Empty every table an import writes to, leaving `PRESERVED_TABLES` as they
+/// were but for a split's goal, which goes with the goals: a split that
+/// landed in one is a withdrawal afterwards.
 ///
 /// Not wrapped in its own transaction: the only caller runs it inside the
 /// import's, and [`Db::transaction`] is not reentrant.
 pub fn clear_imported_data(db: &Db) -> Result<()> {
+    db.conn
+        .execute(
+            "UPDATE split SET goal_id = NULL WHERE goal_id IS NOT NULL",
+            [],
+        )
+        .context("letting go of the goals splits land in")?;
     for table in IMPORTED_TABLES {
         db.conn
             .execute(&format!("DELETE FROM {table}"), [])
@@ -557,6 +570,43 @@ mod tests {
         for table in PRESERVED_TABLES {
             assert!(!IMPORTED_TABLES.contains(table), "{table} is in both lists");
         }
+    }
+
+    /// The split is the owner's and outlives the goal it lands in, so the
+    /// reference has to go before the goals do. A split landing in an account
+    /// keeps it: accounts survive the clear.
+    #[test]
+    fn clearing_imported_data_lets_go_of_the_goals_splits_land_in_and_keeps_their_accounts() {
+        let db = open_in_memory().unwrap();
+        let savings =
+            account::insert(&db, "SAV", "Rainy Day", account::Kind::Cash, 0, None).unwrap();
+        let goal_id = goal::insert(
+            &db,
+            &goal::NewGoal {
+                name: "Vacation".to_string(),
+                container_account_id: savings,
+                base_cents: crate::money::Cents::from_dollars(1_000),
+                goal_date: None,
+                recurring_goal_id: None,
+                interest_eligible: true,
+                sort: 0,
+                taxed: false,
+                floating: false,
+                note: None,
+            },
+        )
+        .unwrap();
+        let before = split::list(&db).unwrap();
+        split::set_destination(&db, before[0].id, split::Destination::Goal(goal_id)).unwrap();
+        split::set_destination(&db, before[1].id, split::Destination::Account(savings)).unwrap();
+
+        clear_imported_data(&db).unwrap();
+
+        let after = split::list(&db).unwrap();
+        assert_eq!(after.len(), before.len());
+        assert_eq!(after[0].destination, split::Destination::Withdrawal);
+        assert_eq!(after[1].destination, split::Destination::Account(savings));
+        assert_eq!(goal::count(&db).unwrap(), 0);
     }
 
     /// Every table in `IMPORTED_TABLES` empties and every table in

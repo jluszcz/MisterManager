@@ -234,7 +234,8 @@ the code. The same rule governs each module `AGENTS.md` against the code beneath
   **`--replace` clears `IMPORTED_TABLES` and keeps `PRESERVED_TABLES`**, and the two must cover every
   table the schema creates (`every_table_the_schema_creates_is_either_cleared_or_deliberately_kept`).
   What is preserved is what the owner set and the sheet does not carry — `account`, `recurring_txn`
-  (losing the paycheck flag would move the waterfall's excess), `split_profile`, `holding`,
+  (losing the paycheck flag would move the waterfall's excess), `split_profile`,
+  `split` (but not the goal a split lands in, which goes with the goals), `split_share`, `holding`,
   `fund_mix`, `holding_snapshot`. `setting` is cleared, so `mm import` carries across by hand the
   keys the sheet does not hold (`Source`, `INVESTMENT_ACCOUNT`, `ANNUAL_SALARY`, the gate priority
   and names). `balance_snapshot` is cleared although the import never writes it, because every figure
