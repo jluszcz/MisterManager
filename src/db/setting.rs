@@ -312,6 +312,14 @@ pub mod key {
     /// import, which transcribes `Planning!D3` and has no date to go with it,
     /// so the drift line must render without one.
     pub const PINNED_AT: Key<NaiveDate> = Key::new("plan.pinned_at");
+    /// What the last payday written under the pin put on the `Investment`
+    /// line, when it repaid checking.
+    ///
+    /// Writing that payday clears the debt it planned, so the pinned plan no
+    /// longer says what left to be invested. `transfer::execute` writes it,
+    /// `plan::pin` and `plan::unpin` clear it, and `fund::investment` is its
+    /// one reader.
+    pub const PINNED_INVESTMENT: Key<Cents> = Key::new("plan.pinned_investment_cents");
     /// `Planning!E19`.
     pub const BILL_PAYMENT_CAP: Key<Cents> = Key::new("planning.bill_payment_cap");
     /// `Planning!E20`.
@@ -561,6 +569,7 @@ mod tests {
             key::PLANNING_BUFFER.name(),
             key::PINNED_EXCESS.name(),
             key::PINNED_AT.name(),
+            key::PINNED_INVESTMENT.name(),
             key::BILL_PAYMENT_CAP.name(),
             key::MOM_AND_DAD_ANNUAL.name(),
             key::GOALS_FLOOR.name(),

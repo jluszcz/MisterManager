@@ -48,7 +48,8 @@ pub fn targets_from_db(db: &Db, today: NaiveDate) -> Result<calc_fund::Targets> 
 ///
 /// `adhoc` for the reason `plan::compute_from_db` takes it: the figure is the
 /// one on the Planning screen's `Investment` row, and that row follows the
-/// scrub.
+/// scrub. A payday written under a pin that repaid checking is the exception:
+/// see [`investment_line`].
 pub fn investment(db: &Db, adhoc: NaiveDate) -> Result<Option<(AccountId, Option<Cents>)>> {
     let Some(id) = setting::get(db, key::INVESTMENT_ACCOUNT)? else {
         return Ok(None);
@@ -59,12 +60,23 @@ pub fn investment(db: &Db, adhoc: NaiveDate) -> Result<Option<(AccountId, Option
     {
         return Ok(None);
     }
-    Ok(Some((id, investment_line(db, adhoc))))
+    Ok(Some((id, investment_line(db, adhoc)?)))
 }
 
 /// What the waterfall puts on the `Investment` line, when that is money it
 /// is actually moving.
-fn investment_line(db: &Db, adhoc: NaiveDate) -> Option<Cents> {
+///
+/// What a pinned payday recorded comes first. That money has already left, and
+/// the plan it left under counted a debt that writing the payday cleared, so
+/// planning again would leave part of it uninvested.
+fn investment_line(db: &Db, adhoc: NaiveDate) -> Result<Option<Cents>> {
+    if let Some(written) = setting::get(db, key::PINNED_INVESTMENT)? {
+        return Ok(Some(written));
+    }
+    Ok(planned_investment(db, adhoc))
+}
+
+fn planned_investment(db: &Db, adhoc: NaiveDate) -> Option<Cents> {
     // Both reads are the plan's, and the Planning screen reports either
     // failing in place of the plan rather than failing the reload -- so
     // neither may fail it from here.

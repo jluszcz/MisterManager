@@ -623,9 +623,8 @@ impl App {
     /// say a pin has gone stale, and the answer to a stale pin is a fresh
     /// one. Clearing is [`App::unpin`], on its own key.
     ///
-    /// Both keys move together: a date with no amount would render a line
-    /// about a plan that is not pinned, so `PINNED_AT` advances to today with
-    /// the figure and the drift starts again from zero.
+    /// `PINNED_AT` advances to today with the figure, so the drift starts
+    /// again from zero.
     ///
     /// Refused while the screen has no live view: `set_unavailable` leaves
     /// `excess_actual` holding whatever the last successful view left there,
@@ -638,8 +637,7 @@ impl App {
         }
         let was_pinned = self.planning.is_pinned();
         let pinned = self.planning.excess_actual().floor_to_dollar();
-        setting::set(&self.db, key::PINNED_EXCESS, pinned)?;
-        setting::set(&self.db, key::PINNED_AT, self.today)?;
+        plan::pin(&self.db, pinned, self.today)?;
         // Named apart so a press that replaced a pin does not read as one
         // that made the first: the figure below the plan has just changed
         // under the owner, and "pinned" alone would not say so.
@@ -657,7 +655,7 @@ impl App {
     /// Without it a pin is permanent, and `excess_used` would run off a
     /// frozen figure that never tracks reality again.
     ///
-    /// Needs no live view, unlike [`App::pin`] -- it only clears two keys, and
+    /// Needs no live view, unlike [`App::pin`] -- it only clears keys, and
     /// refusing here would strand a pin behind a footer still offering to
     /// remove it.
     fn unpin(&mut self) -> Result<()> {
@@ -665,8 +663,7 @@ impl App {
             self.status = "nothing pinned".to_string();
             return Ok(());
         }
-        setting::clear(&self.db, key::PINNED_EXCESS)?;
-        setting::clear(&self.db, key::PINNED_AT)?;
+        plan::unpin(&self.db)?;
         self.status = "unpinned".to_string();
         self.reload()
     }
