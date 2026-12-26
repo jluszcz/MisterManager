@@ -862,7 +862,7 @@ mod tests {
     /// carries none, which is what lets this run offline and still exercise
     /// the refusal.
     #[test]
-    fn a_refresh_with_nothing_to_fetch_defers_no_work() {
+    fn a_refresh_with_no_sec_contact_names_the_setting_and_defers_no_work() {
         let mut app = test_support::app_with_holdings();
         test_support::press(&mut app, KeyCode::Char('7'));
 
