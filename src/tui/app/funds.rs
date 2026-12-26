@@ -1125,6 +1125,23 @@ mod tests {
         assert!(!screen.contains('*'), "{screen}");
     }
 
+    /// The Planning row can show another figure by then, so the amount says
+    /// what it is -- unless `i` typed over it, which is no payday's.
+    #[test]
+    fn an_amount_a_payday_already_withdrew_is_labelled_until_one_is_typed_over_it() {
+        let mut app = app_recommending();
+        setting::set(&app.db, key::PINNED_INVESTMENT, Cents::from_dollars(1_500)).unwrap();
+        app.reload().unwrap();
+        test_support::press(&mut app, KeyCode::Char('7'));
+        let screen = test_support::drawn(&mut app);
+        assert!(screen.contains("USB: $1,500 withdrawn"), "{screen}");
+
+        override_amount(&mut app, "1234");
+        let screen = test_support::drawn(&mut app);
+        assert!(screen.contains("USB: $1,234*"), "{screen}");
+        assert!(!screen.contains("withdrawn"), "{screen}");
+    }
+
     /// The override is view state, so a reload -- every write on any screen
     /// ends in one -- must not take it back to the line.
     #[test]
@@ -1207,7 +1224,11 @@ mod tests {
     fn a_typed_amount_is_recommended_when_the_line_carries_nothing() {
         let mut app = app_recommending();
         let account = app.funds.investment_account().expect("an account");
-        app.funds.set_investment(Some((account, None)));
+        app.funds.set_investment(Some(crate::fund::Investment {
+            account,
+            line: None,
+            withdrawn: false,
+        }));
         assert!(app.funds.recommendation().is_none());
 
         app.funds

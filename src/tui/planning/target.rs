@@ -143,12 +143,7 @@ impl Target {
             }
             Target::RetirementPct => write_split(db, Line::Retirement, raw, |s| &mut s.retirement),
             Target::InvestmentPct => write_split(db, Line::Investment, raw, |s| &mut s.investment),
-            // Both keys, for the reason `p` moves both: a date with no amount
-            // would render a line about a plan that is not pinned.
-            Target::PinnedExcess => {
-                setting::set(db, key::PINNED_EXCESS, parse_pinned_excess(raw)?)?;
-                setting::set(db, key::PINNED_AT, today)
-            }
+            Target::PinnedExcess => crate::plan::pin(db, parse_pinned_excess(raw)?, today),
             // `e` on a bill opens the bill's own form, which writes the whole
             // row through `bill::update`; no one-field editor reaches here.
             Target::Bill(_) => bail!("a bill is edited through its form"),

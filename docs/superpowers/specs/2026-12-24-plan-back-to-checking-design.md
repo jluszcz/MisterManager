@@ -53,7 +53,8 @@ With a real excess of $4,000, $1,000 owed and 70% of the plan landing in the con
 
 ## Known limits
 
-- After the payday is written, a pinned plan falls back to the pin alone.
+- After the payday is written, a pinned plan falls back to the pin alone. Funds keeps the
+  Investment amount the payday wrote.
 - A goal closed back to checking between two runs of one payday changes the plan the warning
   rebuilds, so that second run may go unwarned.
 

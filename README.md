@@ -233,6 +233,10 @@ purchase is whole dollars and at least $500, so a small payday goes to one fund.
 the Overview's scrub, as the Planning screen's does, and the recommendation is judged against the
 whole portfolio — so it is drawn only while no filter narrows the list.
 
+A pinned payday that repays checking is the exception: once written, the amount it withdrew for
+`Investment` stands on Funds, marked `withdrawn`, until the plan is re-pinned, unpinned, or another
+payday is written.
+
 ### `8` Retirement
 
 Retirement savings against an age rule: 3× salary and 10% of it tax-free by 35, 5–6× and 15–20% by

@@ -223,6 +223,33 @@ pub fn check_pinned_excess(db: &Db) -> Result<()> {
     Ok(())
 }
 
+/// Pin the excess the waterfall runs off, as of `today`.
+///
+/// The keys move together: a date with no amount would render a line about a
+/// plan that is not pinned, and what a payday invested under the pin this one
+/// replaces says nothing about the new one.
+///
+/// **Must be called at top level, not inside another [`Db::transaction`].**
+pub fn pin(db: &Db, excess: Cents, today: NaiveDate) -> Result<()> {
+    db.transaction(|db| {
+        setting::clear(db, key::PINNED_INVESTMENT)?;
+        setting::set(db, key::PINNED_EXCESS, excess)?;
+        setting::set(db, key::PINNED_AT, today)
+    })
+}
+
+/// Put the waterfall back on the live balance, clearing what [`pin`] and the
+/// paydays written under it left.
+///
+/// **Must be called at top level, not inside another [`Db::transaction`].**
+pub fn unpin(db: &Db) -> Result<()> {
+    db.transaction(|db| {
+        setting::clear(db, key::PINNED_INVESTMENT)?;
+        setting::clear(db, key::PINNED_EXCESS)?;
+        setting::clear(db, key::PINNED_AT)
+    })
+}
+
 /// Run the Planning waterfall against imported settings and balances.
 ///
 /// `adhoc` is the date the checking balance is quoted at -- [`crate::projection::Dates::adhoc`]
@@ -319,7 +346,7 @@ mod tests {
     use crate::db::GoalId;
     use crate::db::account::{Group, Kind};
     use crate::db::goal::NewGoal;
-    use crate::plan_line::Line;
+    use crate::plan_line::{Destination, Line};
     use crate::test_support::day;
 
     /// A goal the database does not have configured must leave its gate off,
@@ -925,5 +952,104 @@ mod tests {
         let written = day(2026, 8, 14);
         let found = found_after_a_pinned_run(&db, today, written, day(2026, 8, 17));
         assert!(found.is_empty(), "{found:?}");
+    }
+
+    /// Write the payday `db` plans, pinned or not, on `today`.
+    fn write_payday(db: &Db, today: NaiveDate) {
+        let rows = transfer::plan(db, &computed(db, today).lines, None).unwrap();
+        transfer::execute(db, transfer::source(db).unwrap(), today, &rows).unwrap();
+    }
+
+    fn invested(db: &Db, adhoc: NaiveDate) -> Option<Cents> {
+        crate::fund::investment(db, adhoc).unwrap().unwrap().line
+    }
+
+    fn with_an_investment_account(db: &Db) {
+        let id = account::insert(
+            db,
+            "BRK",
+            "Holdings",
+            Kind::Investment,
+            3,
+            Some(account::TaxTreatment::Taxable),
+        )
+        .unwrap();
+        setting::set(db, key::INVESTMENT_ACCOUNT, id).unwrap();
+    }
+
+    /// The withdrawal carried a share of what was owed, and writing it cleared
+    /// the debt: the money to invest is what left, not what the pin alone says.
+    #[test]
+    fn funds_invests_what_a_pinned_payday_withdrew_after_it_repaid_checking() {
+        let d = Cents::from_dollars;
+        let (db, today) = owing_a_thousand(30);
+        with_an_investment_account(&db);
+        pin(&db, d(4_000), today).unwrap();
+        assert_eq!(invested(&db, today), Some(d(1_500)));
+
+        write_payday(&db, today);
+
+        assert_eq!(invested(&db, today), Some(d(1_500)));
+    }
+
+    /// The same money, landing in a tracked account the debt is netted off.
+    #[test]
+    fn funds_invests_the_whole_line_when_its_transfer_repaid_checking() {
+        let d = Cents::from_dollars;
+        let (db, today) = owing_a_thousand(30);
+        with_an_investment_account(&db);
+        let savings = account::by_code(&db, "SAV", Kind::Cash).unwrap().unwrap();
+        let Destination::Account(landing) = Line::Investment.destination() else {
+            panic!("the Investment line lands in an account");
+        };
+        setting::set(&db, landing, savings.id).unwrap();
+        pin(&db, d(4_000), today).unwrap();
+
+        write_payday(&db, today);
+
+        assert_eq!(invested(&db, today), Some(d(1_500)));
+    }
+
+    /// The next payday owes nothing, so the plan it is written from is the
+    /// pin's own and the last one's figure is not this one's.
+    #[test]
+    fn a_later_pinned_payday_that_repays_nothing_replaces_what_funds_invests() {
+        let d = Cents::from_dollars;
+        let (db, today) = owing_a_thousand(30);
+        with_an_investment_account(&db);
+        pin(&db, d(4_000), today).unwrap();
+        write_payday(&db, today);
+
+        write_payday(&db, day(2026, 8, 28));
+
+        assert_eq!(invested(&db, today), Some(d(1_200)));
+    }
+
+    #[test]
+    fn replacing_or_clearing_the_pin_puts_funds_back_on_the_plan() {
+        let d = Cents::from_dollars;
+        let (db, today) = owing_a_thousand(30);
+        with_an_investment_account(&db);
+        pin(&db, d(4_000), today).unwrap();
+        write_payday(&db, today);
+
+        pin(&db, d(2_000), today).unwrap();
+        assert_eq!(invested(&db, today), Some(d(600)));
+
+        unpin(&db).unwrap();
+        let line = computed(&db, today).lines.investment;
+        assert_eq!(invested(&db, today).unwrap_or(Cents::ZERO), line);
+    }
+
+    /// Off the live balance the payday is its own excess spent, and no figure
+    /// outlives it.
+    #[test]
+    fn an_unpinned_payday_leaves_funds_following_the_plan() {
+        let (db, today) = owing_a_thousand(30);
+        with_an_investment_account(&db);
+
+        write_payday(&db, today);
+
+        assert_eq!(setting::get(&db, key::PINNED_INVESTMENT).unwrap(), None);
     }
 }

@@ -39,6 +39,7 @@ use crate::db::account;
 use crate::db::account::TaxTreatment;
 use crate::db::fund_mix::Slice;
 use crate::db::{AccountId, HoldingId};
+use crate::fund::Investment;
 use crate::money::Cents;
 use crate::rate::BasisPoints;
 use anyhow::{Context, Result, ensure};
@@ -108,7 +109,7 @@ pub struct Funds {
     /// carries this payday -- `crate::fund::investment`'s answer, handed in
     /// because `Funds` holds no `Db`. The line is `None` when the waterfall
     /// is moving nothing on it.
-    investment: Option<(AccountId, Option<Cents>)>,
+    investment: Option<Investment>,
     /// An amount typed with `i` in place of the line, until `Esc` clears it.
     ///
     /// View state, like the Overview's scrub: it survives a reload, since the
@@ -175,7 +176,7 @@ impl Funds {
 
     /// Take the account the `Investment` line buys into and its amount, as
     /// `crate::fund::investment` read them.
-    pub fn set_investment(&mut self, investment: Option<(AccountId, Option<Cents>)>) {
+    pub fn set_investment(&mut self, investment: Option<Investment>) {
         self.investment = investment;
         self.recompute_recommendation();
     }
@@ -183,14 +184,20 @@ impl Funds {
     /// The account the recommendation buys into, or `None` when none is
     /// chosen -- in which case there is nothing for `i` to override.
     pub fn investment_account(&self) -> Option<AccountId> {
-        self.investment.map(|(account, _)| account)
+        self.investment.map(|i| i.account)
     }
 
     /// The amount the recommendation divides: the typed override when there
     /// is one, the Planning `Investment` line otherwise.
     pub fn investment_amount(&self) -> Option<Cents> {
-        let (_, line) = self.investment?;
-        self.amount_override.or(line)
+        let investment = self.investment?;
+        self.amount_override.or(investment.line)
+    }
+
+    /// Whether [`Funds::investment_amount`] is what a payday already withdrew,
+    /// which an amount typed over it is not.
+    fn is_withdrawn(&self) -> bool {
+        self.amount_override.is_none() && self.investment.is_some_and(|i| i.withdrawn)
     }
 
     /// The amount `i` typed, or `None` while the line is what is divided.
@@ -264,7 +271,7 @@ impl Funds {
         self.recommendation = self
             .investment
             .zip(amount)
-            .and_then(|((account, _), amount)| {
+            .and_then(|(investment, amount)| {
                 let held: Vec<Held<'_>> = self
                     .rows
                     .iter()
@@ -279,7 +286,7 @@ impl Funds {
                     .rows
                     .iter()
                     .enumerate()
-                    .filter(|(_, row)| row.account_id == account)
+                    .filter(|(_, row)| row.account_id == investment.account)
                     .map(|(i, _)| i)
                     .collect();
                 allocation::recommend(&held, &candidates, amount, self.targets)
@@ -926,9 +933,12 @@ fn render_summary(frame: &mut Frame, area: Rect, funds: &Funds) {
     if let (Some((purchases, _)), Some(line)) = (&recommendation, funds.investment_amount()) {
         // An amount `i` typed is marked where the amount is drawn, the way the
         // Overview marks a scrubbed column: a figure that is not the Planning
-        // line must not read as it.
+        // line must not read as it. One a payday already withdrew is said in
+        // words, since the Planning row can be showing another figure.
         let mark = if funds.amount_override().is_some() {
             OVERRIDDEN
+        } else if funds.is_withdrawn() {
+            WITHDRAWN
         } else {
             ""
         };
@@ -986,6 +996,9 @@ fn render_summary(frame: &mut Frame, area: Rect, funds: &Funds) {
 /// than the Planning line supplying it -- the mark the Overview puts on a
 /// scrubbed column.
 const OVERRIDDEN: &str = "*";
+
+/// What follows it instead when a payday already withdrew it.
+const WITHDRAWN: &str = " withdrawn";
 
 /// What the summary heads the Δ each class would carry once this payday's
 /// `Investment` money is in the recommended fund.
@@ -1551,13 +1564,28 @@ mod tests {
             fixture_row(2, AccountId(1), &all, "ISM", 3_000),
             fixture_row(3, AccountId(1), &all, "USB", 1_000),
         ]);
-        funds.set_investment(Some((AccountId(1), Some(Cents(500_050)))));
+        let mut investment = Investment {
+            account: AccountId(1),
+            line: Some(Cents(500_050)),
+            withdrawn: false,
+        };
+        funds.set_investment(Some(investment));
 
         let lines = drawn(&funds, 24);
         assert!(
             lines
                 .iter()
                 .any(|l| l.contains("· $5,000 · ISM: $1,920 · USB: $1,700 · USM: $1,380")),
+            "{lines:#?}"
+        );
+
+        investment.withdrawn = true;
+        funds.set_investment(Some(investment));
+        let lines = drawn(&funds, 24);
+        assert!(
+            lines.iter().any(
+                |l| l.contains("· $5,000 withdrawn · ISM: $1,920 · USB: $1,700 · USM: $1,380")
+            ),
             "{lines:#?}"
         );
     }

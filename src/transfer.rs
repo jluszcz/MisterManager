@@ -76,6 +76,19 @@ impl Row {
         }
     }
 
+    /// What this row carries for `line`, before any repayment is netted off.
+    fn carried(&self, line: Line) -> Cents {
+        match self {
+            Row::Transfer { lines, .. } => lines
+                .iter()
+                .filter(|(l, _)| *l == line)
+                .map(|(_, cents)| *cents)
+                .sum(),
+            Row::Withdrawal { line: l, cents } if *l == line => *cents,
+            Row::Withdrawal { .. } => Cents::ZERO,
+        }
+    }
+
     /// What the row's lines come to, whatever part of it stays in checking.
     pub fn gross(&self) -> Cents {
         self.cents() + self.repaid()
@@ -1067,6 +1080,9 @@ pub fn plan(db: &Db, lines: &Lines, spread: Option<&Asks>) -> Result<Vec<Row>> {
 /// self-cancelling pair of legs; `plan` cannot construct one today, because
 /// every line's destination resolves to a goal's or account's own container,
 /// never to `from` itself.
+///
+/// Under a pin, a payday that repays checking also records what it invested:
+/// see [`setting::key::PINNED_INVESTMENT`].
 pub fn execute(db: &Db, from: AccountId, date: NaiveDate, rows: &[Row]) -> Result<()> {
     db.transaction(|db| {
         for row in rows {
@@ -1122,8 +1138,24 @@ pub fn execute(db: &Db, from: AccountId, date: NaiveDate, rows: &[Row]) -> Resul
                 }
             }
         }
-        Ok(())
+        record_investment(db, rows)
     })
+}
+
+/// Keep what a pinned payday put on the `Investment` line once writing it has
+/// cleared the debt that line was planned with.
+///
+/// Cleared by any other payday, whose own plan still answers.
+fn record_investment(db: &Db, rows: &[Row]) -> Result<()> {
+    let key = setting::key::PINNED_INVESTMENT;
+    let pinned = setting::get(db, setting::key::PINNED_EXCESS)?.is_some();
+    let repaid: Cents = rows.iter().map(Row::repaid).sum();
+    let invested: Cents = rows.iter().map(|r| r.carried(Line::Investment)).sum();
+    if pinned && repaid > Cents::ZERO && invested > Cents::ZERO {
+        setting::set(db, key, invested)
+    } else {
+        setting::clear(db, key)
+    }
 }
 
 /// A card payment, and the deduction it makes from [`Line::Bills`]' goal when

@@ -33,6 +33,17 @@ pub fn targets_from_db(db: &Db, today: NaiveDate) -> Result<calc_fund::Targets> 
     Ok(calc_fund::targets(age, intl))
 }
 
+/// Where the Planning waterfall's `Investment` line is bought into, and what
+/// there is to buy with.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct Investment {
+    pub account: AccountId,
+    pub line: Option<Cents>,
+    /// Whether `line` is what a payday already withdrew rather than what the
+    /// plan says now. The two can differ, so the Funds screen labels it.
+    pub withdrawn: bool,
+}
+
 /// The account the Planning waterfall's `Investment` line is bought into,
 /// beside what the waterfall puts on that line at `adhoc` -- or `None` when
 /// no account is chosen (or one chosen that is gone, or is no longer an
@@ -46,10 +57,15 @@ pub fn targets_from_db(db: &Db, today: NaiveDate) -> Result<calc_fund::Targets> 
 /// stands in for the line and needs somewhere to be bought into whatever the
 /// waterfall says.
 ///
-/// `adhoc` for the reason `plan::compute_from_db` takes it: the figure is the
-/// one on the Planning screen's `Investment` row, and that row follows the
-/// scrub.
-pub fn investment(db: &Db, adhoc: NaiveDate) -> Result<Option<(AccountId, Option<Cents>)>> {
+/// `adhoc` for the reason `plan::compute_from_db` takes it: a planned figure
+/// is the one on the Planning screen's `Investment` row, and that row follows
+/// the scrub.
+///
+/// What a pinned payday recorded comes ahead of the plan and follows neither.
+/// That money has already left, and the plan it left under counted a debt that
+/// writing the payday cleared, so planning again would leave part of it
+/// uninvested.
+pub fn investment(db: &Db, adhoc: NaiveDate) -> Result<Option<Investment>> {
     let Some(id) = setting::get(db, key::INVESTMENT_ACCOUNT)? else {
         return Ok(None);
     };
@@ -59,12 +75,17 @@ pub fn investment(db: &Db, adhoc: NaiveDate) -> Result<Option<(AccountId, Option
     {
         return Ok(None);
     }
-    Ok(Some((id, investment_line(db, adhoc))))
+    let written = setting::get(db, key::PINNED_INVESTMENT)?;
+    Ok(Some(Investment {
+        account: id,
+        line: written.or_else(|| planned_investment(db, adhoc)),
+        withdrawn: written.is_some(),
+    }))
 }
 
 /// What the waterfall puts on the `Investment` line, when that is money it
 /// is actually moving.
-fn investment_line(db: &Db, adhoc: NaiveDate) -> Option<Cents> {
+fn planned_investment(db: &Db, adhoc: NaiveDate) -> Option<Cents> {
     // Both reads are the plan's, and the Planning screen reports either
     // failing in place of the plan rather than failing the reload -- so
     // neither may fail it from here.
