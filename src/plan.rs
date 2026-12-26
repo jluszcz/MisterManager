@@ -228,18 +228,26 @@ pub fn check_pinned_excess(db: &Db) -> Result<()> {
 /// The keys move together: a date with no amount would render a line about a
 /// plan that is not pinned, and what a payday invested under the pin this one
 /// replaces says nothing about the new one.
+///
+/// **Must be called at top level, not inside another [`Db::transaction`].**
 pub fn pin(db: &Db, excess: Cents, today: NaiveDate) -> Result<()> {
-    setting::clear(db, key::PINNED_INVESTMENT)?;
-    setting::set(db, key::PINNED_EXCESS, excess)?;
-    setting::set(db, key::PINNED_AT, today)
+    db.transaction(|db| {
+        setting::clear(db, key::PINNED_INVESTMENT)?;
+        setting::set(db, key::PINNED_EXCESS, excess)?;
+        setting::set(db, key::PINNED_AT, today)
+    })
 }
 
 /// Put the waterfall back on the live balance, clearing what [`pin`] and the
 /// paydays written under it left.
+///
+/// **Must be called at top level, not inside another [`Db::transaction`].**
 pub fn unpin(db: &Db) -> Result<()> {
-    setting::clear(db, key::PINNED_INVESTMENT)?;
-    setting::clear(db, key::PINNED_EXCESS)?;
-    setting::clear(db, key::PINNED_AT)
+    db.transaction(|db| {
+        setting::clear(db, key::PINNED_INVESTMENT)?;
+        setting::clear(db, key::PINNED_EXCESS)?;
+        setting::clear(db, key::PINNED_AT)
+    })
 }
 
 /// Run the Planning waterfall against imported settings and balances.
@@ -953,7 +961,7 @@ mod tests {
     }
 
     fn invested(db: &Db, adhoc: NaiveDate) -> Option<Cents> {
-        crate::fund::investment(db, adhoc).unwrap().unwrap().1
+        crate::fund::investment(db, adhoc).unwrap().unwrap().line
     }
 
     fn with_an_investment_account(db: &Db) {

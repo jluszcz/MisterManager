@@ -451,8 +451,9 @@ the code. The same rule governs each module `AGENTS.md` against the code beneath
   buffer. So the lines total `excess_used`, but what leaves checking never passes `Plan::pinnable`.
   A pin holds `pinnable` and never the debt, or the debt is counted twice. Writing a pinned payday
   clears the debt its lines were planned with, so `key::PINNED_INVESTMENT` keeps the `Investment`
-  amount it wrote and Funds reads that over the plan. A pin is set and cleared only through
-  `plan::pin` and `plan::unpin`, which drop it.
+  amount it wrote and Funds reads that over the plan. `plan::pin` and `plan::unpin` drop it, so a pin
+  is set and cleared through them; the import alone writes `PINNED_EXCESS` directly, where no
+  payday has been written yet.
 - **A container's goals are two blocks, and `goal.sort` orders only the first.** Undated goals lead
   by `sort`; dated goals follow soonest first, with `sort` only a tiebreak. `goal::list` and
   `all_with_balances` state it as one `ORDER BY`. `goal::reorder` refuses a dated goal;

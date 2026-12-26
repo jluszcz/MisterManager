@@ -234,7 +234,8 @@ the Overview's scrub, as the Planning screen's does, and the recommendation is j
 whole portfolio — so it is drawn only while no filter narrows the list.
 
 A pinned payday that repays checking is the exception: once written, the amount it withdrew for
-`Investment` stands on Funds until the plan is re-pinned, unpinned, or another payday is written.
+`Investment` stands on Funds, marked `withdrawn`, until the plan is re-pinned, unpinned, or another
+payday is written.
 
 ### `8` Retirement
 
