@@ -376,7 +376,7 @@ fn an_import_with_unresolved_containers_creates_accounts_and_stops() {
     let report = import::import_all(&db, &path, today, false).unwrap();
 
     match report {
-        import::Report::AccountsOnly { accounts } => assert!(accounts > 0),
+        import::Report::AccountsOnly { accounts, .. } => assert!(accounts > 0),
         import::Report::Full(_) => panic!("an unconfigured database imported Savings"),
     }
     assert!(goal::count(&db).unwrap() == 0, "goals were imported");

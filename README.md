@@ -128,10 +128,10 @@ The split's shares belong to a named **split profile** — one for while a 401k 
 one for once it is maxed, say — and the Split heading names the one in use. With the cursor in the Split
 block, `←`/`→` switches profiles, `a` adds one copied from the current one, `d` deletes the current
 one, and `e` on the heading renames it; elsewhere `a` and `d` add and delete bills. A switch is
-live: the waterfall, `t` and the report all divide by the profile showing. An import writes the
-workbook's split into the current profile and leaves the others alone; it needs the splits the
-workbook has cells for (`Future Housing`, `Retirement` and `Investment`) and skips the percentages
-without them.
+live: the waterfall, `t` and the report all divide by the profile showing. The first import writes
+the workbook's split into the current profile and leaves the others alone, as long as the splits are
+still the three the workbook has cells for (`Future Housing`, `Retirement` and `Investment`). If you
+have changed that list it keeps yours, and says the percentages were not read.
 
 `p` pins the excess so the plan stops moving underneath a payday; pressing it again re-pins at
 whatever the excess reads now, and `P` unpins. `Excess (Used)` is an editable constant like any
@@ -395,6 +395,11 @@ the previously imported data and import fresh:
 ```bash
 mm import --replace path/to/Money.xlsx
 ```
+
+A `--replace` keeps your splits: the list, every profile's percentages, the accounts they
+land in and which one is the Fund source, and does not read the workbook's. The goals are
+recreated, so a split that landed in one is pointed at the new goal of the same name. If there is
+none, or more than one, the split becomes a withdrawal and `mm import` names it.
 
 The whole import runs in one SQL transaction, so a failure partway through
 (a half-filled bill row, a missing sheet) leaves the database exactly

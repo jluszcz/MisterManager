@@ -1,5 +1,5 @@
 use super::cell::{self, as_i64, as_rate_bp};
-use super::{SheetRange, Sheets, sheet};
+use super::{SheetRange, Workbook, sheet};
 use crate::db::Db;
 use crate::db::account::{self, Kind};
 use crate::db::setting::{self, key};
@@ -19,7 +19,7 @@ use anyhow::{Context, Result, ensure};
 ///
 /// One code can appear in both columns -- a checking account and a card at
 /// the same bank -- which is why accounts are keyed by `(code, kind)`.
-pub fn import(db: &Db, sheets: &mut Sheets) -> Result<()> {
+pub fn import(db: &Db, sheets: &mut impl Workbook) -> Result<()> {
     import_range(db, &sheet(sheets, "Constants")?)
 }
 

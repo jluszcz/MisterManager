@@ -1,5 +1,5 @@
 use super::cell::{self, as_cents, as_text};
-use super::{SheetRange, Sheets, sheet};
+use super::{SheetRange, Workbook, sheet};
 use crate::db::account::{self, Account};
 use crate::db::goal::{self, NewGoal};
 use crate::db::recurring_goal::{self, Cadence};
@@ -294,13 +294,18 @@ fn bucket_rows(range: &SheetRange) -> Result<Vec<BucketRow>> {
 /// interest posting is a judgment about that account rather than a fact the
 /// sheet carries, so it is typed on the Accounts screen and left alone by
 /// every import after the row's first insert.
+///
+/// `future_housing` is the split to point at the Down Payment bucket, or
+/// `None` where the splits' destinations are not the sheet's to set.
 pub fn import(
     db: &Db,
-    sheets: &mut Sheets,
+    sheets: &mut impl Workbook,
     today: NaiveDate,
     containers: &Containers,
+    future_housing: Option<SplitId>,
 ) -> Result<Imported> {
-    import_range(db, &sheet(sheets, "Savings")?, today, containers)
+    let range = sheet(sheets, "Savings")?;
+    import_range(db, &range, today, containers, future_housing)
 }
 
 fn import_range(
@@ -308,6 +313,7 @@ fn import_range(
     range: &SheetRange,
     today: NaiveDate,
     containers: &Containers,
+    future_housing: Option<SplitId>,
 ) -> Result<Imported> {
     let at = |row: usize, col: usize| cell::at(range, row, col);
 
@@ -320,8 +326,7 @@ fn import_range(
     // Dental" in the wrong block cannot hijack a line's destination.
     let mut roth = GoalMatch::gate(Gate::Roth);
     let mut emergency = GoalMatch::gate(Gate::EmergencyFund);
-    let mut future_housing = super::sheet_splits(&split::list(db)?)
-        .map(|[future_housing, ..]| GoalMatch::future_housing(future_housing));
+    let mut future_housing = future_housing.map(GoalMatch::future_housing);
     let matched = |line: Line| -> GoalMatch {
         let (key, substring) = line
             .owned_goal()
@@ -761,7 +766,7 @@ mod tests {
         }
         let today = NaiveDate::from_ymd_opt(2026, 8, 12).unwrap();
 
-        let report = import_range(db, &sheet, today, &containers)?;
+        let report = import_range(db, &sheet, today, &containers, None)?;
         Ok((containers, report))
     }
 

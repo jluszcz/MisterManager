@@ -238,7 +238,8 @@ the code. The same rule governs each module `AGENTS.md` against the code beneath
   table the schema creates (`every_table_the_schema_creates_is_either_cleared_or_deliberately_kept`).
   What is preserved is what the owner set and the sheet does not carry — `account`, `recurring_txn`
   (losing the paycheck flag would move the waterfall's excess), `split_profile`,
-  `split` (but not the goal a split lands in, which goes with the goals), `split_share`, `holding`,
+  `split` (a goal it lands in is recreated, so the import finds that again by name or makes the split
+  a withdrawal and says so), `split_share`, `holding`,
   `fund_mix`, `holding_snapshot`. `setting` is cleared, so `mm import` carries across by hand the
   keys the sheet does not hold (`Source`, `INVESTMENT_ACCOUNT`, `ANNUAL_SALARY`, the gate priority
   and names). `balance_snapshot` is cleared although the import never writes it, because every figure
@@ -388,9 +389,9 @@ the code. The same rule governs each module `AGENTS.md` against the code beneath
   computed from, so a `Line` is built from the same read as the `Lines` it is asked about.
   `transfer::plan` and `plan::compute_restoring` refuse a list of another length, and nothing reads
   a missing split as zero. A missing active profile is corrupt, not unconfigured — the writers
-  never leave none. An import writes the sheet's one unnamed set into the active profile, while the
-  list still holds the three names the sheet has cells for. **The shares are
-  bounded one at a time and as a set, at both writers** (the form and the import), because
+  never leave none. A first import writes the sheet's one unnamed set into the active profile, if
+  the list is exactly the three names the sheet has cells for; no later one touches the shares.
+  **The shares are bounded one at a time and as a set, at both writers** (the form and the import), because
   `BasisPoints::of` hands a negative share to a line unclamped and nothing reads a line's sign; the
   clamp in `calc::planning` is a silent backstop for a database written before those rules. They
   are `BasisPoints`, so a split can carry a fraction of a point.

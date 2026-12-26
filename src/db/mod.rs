@@ -137,8 +137,8 @@ pub use jluszcz_finance_utils::sqlite::snapshot;
 /// survive it untouched, the same as `account` does. `holding_snapshot` is
 /// there because a fund's past balances exist nowhere else, so nothing could
 /// put them back. `split_profile` is the owner's set of named splits, of
-/// which the sheet carries one unnamed set: the import writes that set into
-/// the active profile rather than clearing the rest. `split` and
+/// which the sheet carries one unnamed set: a first import writes that set
+/// into the active profile, and a replace leaves them all alone. `split` and
 /// `split_share` are the list those profiles divide over, the owner's too; a
 /// split's `goal_id` is the one part of them that names a cleared row, so
 /// [`clear_imported_data`] empties it.
@@ -190,7 +190,7 @@ pub fn has_imported_data(db: &Db) -> Result<bool> {
 
 /// Empty every table an import writes to, leaving `PRESERVED_TABLES` as they
 /// were but for a split's goal, which goes with the goals: a split that
-/// landed in one is a withdrawal afterwards.
+/// landed in one is a withdrawal until the import reconnects it.
 ///
 /// Not wrapped in its own transaction: the only caller runs it inside the
 /// import's, and [`Db::transaction`] is not reentrant.
