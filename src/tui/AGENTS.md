@@ -51,8 +51,10 @@ holds the split up. The divergences so far:
 
 - **`n` creates a goal on Savings**, because `a` there is the allocation the screen is mostly used for.
 - **`l` links a recurring-goal entry to an existing goal** — no relative elsewhere.
-- **`i` on Funds overrides the `Investment` amount** — *investment*; `e` is the selected holding's,
+- **`i` on Funds overrides the Fund source's amount** — *investment*; `e` is the selected holding's,
   and `i` on Savings (interest) is an unrelated action on another screen.
+- **`s` on Funds chooses the Fund source** — *source*. It is a setting of the screen, not of a
+  holding, so `e` is not free for it, and it works with no holding and no investment account.
 - **`{`/`}` step the end of Retirement's chart window** where `[`/`]` step its start — the month keys
   shifted for the window's other edge. **`w` types both edges**; `E` would read as the full form of
   what `e` edits rather than a second object.

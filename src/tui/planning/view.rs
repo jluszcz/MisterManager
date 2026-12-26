@@ -1251,14 +1251,13 @@ mod tests {
     #[test]
     fn a_percentage_row_prefills_the_bare_number_and_shows_the_sign() {
         let planning = screen();
-        let target = Target::Split(starting_split("Future Housing").split().unwrap());
-        let split = planning
+        let bills = planning
             .rows()
             .iter()
-            .find(|r| r.editable == Some(Editable::Constant(target)))
+            .find(|r| r.editable == Some(Editable::Constant(Target::BillPaymentPct)))
             .unwrap();
-        assert_eq!(split.extra, "35%");
-        assert_eq!(split.edit, "35");
+        assert_eq!(bills.extra, "50%");
+        assert_eq!(bills.edit, "50");
     }
 
     #[test]

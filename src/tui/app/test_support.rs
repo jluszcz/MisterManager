@@ -17,6 +17,7 @@ use crate::money::Cents;
 use crate::plan_line::{Destination, Line};
 use crate::test_support::{day, split_named, walk_until};
 use crate::tui::MIN_WIDTH;
+use crate::tui::fund_source;
 use crate::tui::goal_form::GoalForm;
 use crate::tui::history::{History, Mode};
 use crate::tui::ledger_form::{TxnField, TxnForm};
@@ -195,6 +196,12 @@ open_modal!(
     Destination,
     destination::Chooser,
     "destination chooser"
+);
+open_modal!(
+    fund_source,
+    FundSource,
+    fund_source::Chooser,
+    "Fund source list"
 );
 
 /// The goal form that is open, whether `n` put it up alone or `e` opened the

@@ -36,10 +36,13 @@ pub fn targets_from_db(db: &Db, today: NaiveDate) -> Result<calc_fund::Targets> 
 
 /// Where the Fund source's line of the waterfall is bought into, and what
 /// there is to buy with.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Investment {
     pub account: AccountId,
     pub line: Option<Cents>,
+    /// The Fund source's stored name, for the Funds screen to draw beside
+    /// `line`. `None` when no split is the source.
+    pub source: Option<String>,
     /// Whether `line` is what a payday already withdrew rather than what the
     /// plan says now. The two can differ, so the Funds screen labels it.
     pub withdrawn: bool,
@@ -76,17 +79,19 @@ pub fn investment(db: &Db, adhoc: NaiveDate) -> Result<Option<Investment>> {
     {
         return Ok(None);
     }
-    let Some(source) = split::fund_source(db)? else {
+    let Some(source) = split::list(db)?.into_iter().find(|s| s.fund_source) else {
         return Ok(Some(Investment {
             account: id,
             line: None,
+            source: None,
             withdrawn: false,
         }));
     };
     let written = setting::get(db, key::PINNED_INVESTMENT)?;
     Ok(Some(Investment {
         account: id,
-        line: written.or_else(|| planned_investment(db, source, adhoc)),
+        line: written.or_else(|| planned_investment(db, source.id, adhoc)),
+        source: Some(source.name),
         withdrawn: written.is_some(),
     }))
 }
@@ -175,6 +180,7 @@ mod tests {
         setting::set(&db, key::INVESTMENT_ACCOUNT, id).unwrap();
         let sourced = investment(&db, today).unwrap().unwrap();
         assert!(sourced.line.is_some(), "the fixture plans an investment");
+        assert_eq!(sourced.source.as_deref(), Some("Investment"));
 
         split::set_fund_source(&db, None).unwrap();
 
@@ -183,6 +189,7 @@ mod tests {
             Some(Investment {
                 account: id,
                 line: None,
+                source: None,
                 withdrawn: false,
             })
         );

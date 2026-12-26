@@ -15,6 +15,7 @@ use super::cursor::Scroll;
 use super::destination;
 use super::form::{self, FormFields, ValueForm};
 use super::fund::{self as fund_screen, HoldingForm};
+use super::fund_source;
 use super::goal_form::{self, AllocationForm, CloseForm, GoalForm, GoalTransferForm};
 use super::help::Topic;
 use super::history::{self, History, Mode as HistoryMode};
@@ -81,6 +82,9 @@ pub(super) enum Modal {
     /// `l` on Recurring Goals: the open goals no entry claims, one of which
     /// the selected entry is about to claim.
     Link(Linker),
+    /// `s` on Funds: the splits, and none of them, one of which is where the
+    /// next investment comes from.
+    FundSource(fund_source::Chooser),
     /// `Enter` on Planning: why the transfers are unresolved, at the length
     /// a panel can hold rather than the length a table cell can.
     Details(&'static str, Vec<String>),
@@ -126,6 +130,7 @@ impl Modal {
             Modal::ExtendRecurringTxns(form) => Some(form),
             Modal::Destination(_) => None,
             Modal::Link(_) => None,
+            Modal::FundSource(_) => None,
             Modal::Details(..) => None,
             Modal::RecurringGoalEntry(form) => Some(form),
             Modal::PlanTransfers(_) => None,
@@ -161,6 +166,7 @@ impl Modal {
             Modal::Destination(_) => Topic::Destination,
             Modal::Link(linker) if linker.is_searching() => Topic::LinkSearch,
             Modal::Link(_) => Topic::Link,
+            Modal::FundSource(_) => Topic::FundSource,
             Modal::Details(..) => Topic::Details,
             Modal::Confirm { .. } => Topic::Confirm,
             Modal::Txn(_) | Modal::Transfer(_) | Modal::RecurringTxn(_) => Topic::SuggestForm,
@@ -223,7 +229,7 @@ pub(super) enum ValueTarget {
     /// writes nothing and reloads nothing.
     Reconcile(AccountId),
     /// `i` on Funds: the amount the recommendation divides in place of the
-    /// Planning `Investment` line. View state on `Funds`, so committing it
+    /// Fund source's line. View state on `Funds`, so committing it
     /// writes nothing and reloads nothing.
     InvestmentAmount,
 }
@@ -430,6 +436,10 @@ pub(super) fn render(frame: &mut Frame, modal: &mut Option<Modal>, popup: &Autoc
             viewport = Some(link::render(frame, linker));
             0
         }
+        Some(Modal::FundSource(chooser)) => {
+            viewport = Some(fund_source::render(frame, chooser));
+            0
+        }
         Some(Modal::Details(title, lines)) => {
             planning::render_details(frame, title, lines);
             0
@@ -512,6 +522,7 @@ pub(super) fn render(frame: &mut Frame, modal: &mut Option<Modal>, popup: &Autoc
             Some(Modal::Picker(p)) => p.record_viewport(viewport),
             Some(Modal::Destination(chooser)) => chooser.record_viewport(viewport),
             Some(Modal::Link(linker)) => linker.record_viewport(viewport),
+            Some(Modal::FundSource(chooser)) => chooser.record_viewport(viewport),
             Some(Modal::History(h)) => h.record_viewport(viewport),
             _ => {}
         }

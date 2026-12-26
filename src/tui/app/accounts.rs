@@ -261,7 +261,7 @@ impl App {
     /// follow the row's own. `a` writes none of them -- a new
     /// account takes its kind's default band, no color, no interest policy,
     /// no `Savings` block, neither money form's default and not the
-    /// `Investment` line's, and `e`
+    /// Fund source's, and `e`
     /// is where it is placed -- except the tax treatment, which `a` writes
     /// itself for an investment account (see `commit_new_account`) because
     /// the schema's paired `CHECK` will not let the row exist without one.

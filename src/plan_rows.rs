@@ -267,7 +267,8 @@ pub struct Row {
     /// what it edits.
     pub target: Option<Target>,
     /// What an editor prefills its field with: the stored value, unformatted
-    /// for a percentage and with its cents for an amount.
+    /// for a percentage and with its cents for an amount. Empty on a row that
+    /// is not edited as one bare figure.
     ///
     /// Deliberately not what the row *displays*. Both sinks floor every
     /// figure to a whole dollar, and prefilling the floored text would make
@@ -355,13 +356,13 @@ impl Row {
     }
 
     /// A figure the waterfall computed, with the percentage that produced it
-    /// beside it. Editing the row edits the percentage, which is why the
-    /// prefill is the share rather than the amount.
+    /// beside it. No prefill: `Bill Payments` alone is edited as a bare
+    /// percentage and adds its own, where a split's form reads its share from
+    /// the database and Goals has nothing to type.
     fn split(label: &str, value: Cents, pct: BasisPoints, target: Target, depth: u8) -> Row {
         Row {
             extra: Extra::Percent(pct),
             target: Some(target),
-            edit: pct.exact_percent(),
             ..Row::figure(label, value, depth)
         }
     }
@@ -599,13 +600,16 @@ pub fn rows(input: &Input) -> Vec<Row> {
 
     rows.push(Row::blank());
     rows.push(Row::heading("Waterfall"));
-    rows.push(Row::split(
-        "Bill Payments",
-        p.bill_payments,
-        s.bill_payment_pct,
-        Target::BillPaymentPct,
-        1,
-    ));
+    rows.push(Row {
+        edit: s.bill_payment_pct.exact_percent(),
+        ..Row::split(
+            "Bill Payments",
+            p.bill_payments,
+            s.bill_payment_pct,
+            Target::BillPaymentPct,
+            1,
+        )
+    });
     rows.push(
         Row::money("Cap", s.bill_payment_cap, Target::BillPaymentCap, 2)
             .counted(marked(Target::BillPaymentCap)),
@@ -988,7 +992,7 @@ mod tests {
             at(&rows, "Target").edit,
             Cents::from_dollars(10_000).to_string()
         );
-        // A split is typed as its share, not as the amount it produced.
+        // A percentage is typed as the share, not as the amount it produced.
         assert_eq!(at(&rows, "Bill Payments").edit, "50");
         assert_eq!(
             at(&rows, "Bill Payments").extra,

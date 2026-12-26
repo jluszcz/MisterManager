@@ -17,6 +17,7 @@ pub mod autocomplete;
 pub mod destination;
 pub mod form;
 pub mod fund;
+pub mod fund_source;
 pub mod goal_form;
 mod help;
 mod history;

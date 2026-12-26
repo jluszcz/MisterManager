@@ -328,8 +328,9 @@ the code. The same rule governs each module `AGENTS.md` against the code beneath
 - **The Fund source's line is split across the chosen account's funds, judged against the whole
   portfolio**, in `allocation::recommend` alone. It is drawn on Funds and deliberately not in the
   report, which is read rather than acted on. The line is that of the one split marked
-  `split.fund_source`, and with none marked nothing is recommended. The account is
-  `key::INVESTMENT_ACCOUNT` — not the split's own destination, which names where the *cash* lands.
+  `split.fund_source`, and with none marked nothing is recommended. Funds chooses it, and names it
+  beside the amount it supplied but never beside one typed. The account is `key::INVESTMENT_ACCOUNT`
+  — not the split's own destination, which names where the *cash* lands.
 - **A refresh is atomic across every ticker but tolerant of any one of them.** `mix::refresh`
   fetches with no transaction open (a write lock across blocking HTTP would cost something and buy
   nothing), then writes all of them in one. A failed fetch keeps that ticker's previous mix; a
@@ -463,10 +464,10 @@ the code. The same rule governs each module `AGENTS.md` against the code beneath
   where `transfer::Debts::absorbed` does: past that, the other lines would spend the target and
   buffer. So the lines total `excess_used`, but what leaves checking never passes `Plan::pinnable`.
   A pin holds `pinnable` and never the debt, or the debt is counted twice. Writing a pinned payday
-  clears the debt its lines were planned with, so `key::PINNED_INVESTMENT` keeps the `Investment`
-  amount it wrote and Funds reads that over the plan. `plan::pin` and `plan::unpin` drop it, so a pin
-  is set and cleared through them; the import alone writes `PINNED_EXCESS` directly, where no
-  payday has been written yet.
+  clears the debt its lines were planned with, so `key::PINNED_INVESTMENT` keeps the amount it wrote
+  for the Fund source and Funds reads that over the plan. `plan::pin` and `plan::unpin` drop it, so
+  a pin is set and cleared through them, and so does moving the Fund source in `db::split`; the
+  import alone writes `PINNED_EXCESS` directly, where no payday has been written yet.
 - **A container's goals are two blocks, and `goal.sort` orders only the first.** Undated goals lead
   by `sort`; dated goals follow soonest first, with `sort` only a tiebreak. `goal::list` and
   `all_with_balances` state it as one `ORDER BY`. `goal::reorder` refuses a dated goal;

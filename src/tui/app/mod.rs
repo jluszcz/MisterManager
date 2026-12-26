@@ -653,7 +653,7 @@ impl App {
         // The Overview is not the only screen quoting a balance at this date:
         // Planning's `Excess (Actual)` is the checking balance there, and the
         // payday `t` writes is computed from it -- and the Funds screen's
-        // recommendation spends that payday's `Investment` line.
+        // recommendation spends the Fund source's line of that payday.
         self.reload_planning()?;
         self.reload_investment()
     }
@@ -1026,6 +1026,7 @@ impl App {
             Some(Modal::Picker(_)) => self.picker_key(key),
             Some(Modal::Destination(_)) => self.destination_key(key),
             Some(Modal::Link(_)) => self.link_key(key),
+            Some(Modal::FundSource(_)) => self.fund_source_key(key),
             Some(Modal::Details(..)) => {
                 if key.code == KeyCode::Esc {
                     self.close_modal();
@@ -1991,6 +1992,7 @@ mod tests {
             ('5', KeyCode::Char('t')),
             ('7', KeyCode::Char('e')),
             ('7', KeyCode::Char('d')),
+            ('7', KeyCode::Char('s')),
             ('6', KeyCode::Char('a')),
             ('6', KeyCode::Char('s')),
             ('9', KeyCode::Char('a')),
@@ -2122,6 +2124,7 @@ mod tests {
             ('5', KeyCode::Char('t')),
             ('7', KeyCode::Char('e')),
             ('7', KeyCode::Char('d')),
+            ('7', KeyCode::Char('s')),
             ('6', KeyCode::Char('a')),
             ('6', KeyCode::Char('s')),
             ('9', KeyCode::Char('a')),
@@ -2470,7 +2473,7 @@ mod tests {
         );
         assert_eq!(
             footer_of(&mut app, '7'),
-            "Tab acct · Esc clear · / search · a holding · G all"
+            "Tab acct · Esc clear · / search · a holding · G all · s source"
         );
         assert_eq!(
             footer_of(&mut app, '6'),
@@ -3180,7 +3183,9 @@ mod tests {
             ),
             (
                 Topic::Funds,
-                &["Tab", "BackTab", "Esc", "/", "a", "e", "d", "g", "G", "i"],
+                &[
+                    "Tab", "BackTab", "Esc", "/", "a", "e", "d", "g", "G", "s", "i",
+                ],
             ),
             (Topic::RecurringTxns, &["a", "e", "d", "g", "G", "x", "P"]),
             (
@@ -3272,7 +3277,7 @@ mod tests {
     ///   cancels.
     #[test]
     fn every_key_a_modal_handler_matches_appears_in_its_table() {
-        let handlers: [(Topic, &[&str]); 15] = [
+        let handlers: [(Topic, &[&str]); 16] = [
             (
                 Topic::Worksheet,
                 &[
@@ -3296,6 +3301,7 @@ mod tests {
             (Topic::Picker, &["Space", "Enter", "Esc"]),
             (Topic::Destination, &["/", "Enter", "Esc", "e"]),
             (Topic::Link, &["/", "Enter", "Esc", "u"]),
+            (Topic::FundSource, &["Enter", "Esc"]),
             (
                 Topic::LinkSearch,
                 &["Ctrl+A/E/B/F/W/U/K/D", "Enter", "Esc", "Backspace", "F1"],

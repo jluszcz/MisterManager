@@ -18,8 +18,8 @@
 //! decided here is only what a terminal has to decide: the bar's glyphs, the
 //! column widths, and how many lines the panel may take off the list.
 //!
-//! The panel also says where this payday's `Investment` money is best spent:
-//! the funds in the account that line buys into, and how many whole dollars
+//! The panel also says where the Fund source's money is best spent this payday:
+//! the funds in the account its line buys into, and how many whole dollars
 //! each, that leave the portfolio nearest the age rule. The choosing is
 //! [`allocation::recommend`]'s; what is decided here is that it is drawn only
 //! while the summary is the whole portfolio's, since the purchases are judged
@@ -105,8 +105,8 @@ pub struct Funds {
     /// a narrowing that moved one and not the other would put a portfolio's
     /// composition over one account's holdings.
     allocation: Allocation,
-    /// The account the Planning `Investment` line buys into and what it
-    /// carries this payday -- `crate::fund::investment`'s answer, handed in
+    /// The account the Fund source's line buys into, what it is called and
+    /// what it carries this payday -- `crate::fund::investment`'s answer, handed in
     /// because `Funds` holds no `Db`. The line is `None` when the waterfall
     /// is moving nothing on it.
     investment: Option<Investment>,
@@ -174,7 +174,7 @@ impl Funds {
         self.recompute_recommendation();
     }
 
-    /// Take the account the `Investment` line buys into and its amount, as
+    /// Take the account the Fund source's line buys into and its amount, as
     /// `crate::fund::investment` read them.
     pub fn set_investment(&mut self, investment: Option<Investment>) {
         self.investment = investment;
@@ -184,20 +184,29 @@ impl Funds {
     /// The account the recommendation buys into, or `None` when none is
     /// chosen -- in which case there is nothing for `i` to override.
     pub fn investment_account(&self) -> Option<AccountId> {
-        self.investment.map(|i| i.account)
+        self.investment.as_ref().map(|i| i.account)
     }
 
     /// The amount the recommendation divides: the typed override when there
-    /// is one, the Planning `Investment` line otherwise.
+    /// is one, the Fund source's line otherwise.
     pub fn investment_amount(&self) -> Option<Cents> {
-        let investment = self.investment?;
+        let investment = self.investment.as_ref()?;
         self.amount_override.or(investment.line)
     }
 
     /// Whether [`Funds::investment_amount`] is what a payday already withdrew,
     /// which an amount typed over it is not.
     fn is_withdrawn(&self) -> bool {
-        self.amount_override.is_none() && self.investment.is_some_and(|i| i.withdrawn)
+        self.amount_override.is_none() && self.investment.as_ref().is_some_and(|i| i.withdrawn)
+    }
+
+    /// The split [`Funds::investment_amount`] came off, by its stored name.
+    /// A typed amount came off none.
+    fn amount_source(&self) -> Option<&str> {
+        match self.amount_override {
+            Some(_) => None,
+            None => self.investment.as_ref()?.source.as_deref(),
+        }
     }
 
     /// The amount `i` typed, or `None` while the line is what is divided.
@@ -247,7 +256,7 @@ impl Funds {
         &self.allocation
     }
 
-    /// The funds to buy with this payday's `Investment` money, each beside
+    /// The funds to buy with this payday's money, each beside
     /// its amount, and what they would leave -- or `None` while the filters
     /// narrow the summary, since the Δ it would be read beside is then one
     /// account's rather than the portfolio the purchases are judged against.
@@ -264,33 +273,34 @@ impl Funds {
         Some((purchases, recommendation))
     }
 
-    /// Where the `Investment` line's money leaves the portfolio nearest its
+    /// Where the Fund source's money leaves the portfolio nearest its
     /// targets, over every row rather than the visible ones.
     fn recompute_recommendation(&mut self) {
         let amount = self.investment_amount();
-        self.recommendation = self
-            .investment
-            .zip(amount)
-            .and_then(|(investment, amount)| {
-                let held: Vec<Held<'_>> = self
-                    .rows
-                    .iter()
-                    .map(|row| Held {
-                        balance: row.balance,
-                        treatment: row.tax_treatment,
-                        tax_free: row.tax_free,
-                        mix: self.mixes.get(&row.ticker).map(Vec::as_slice),
-                    })
-                    .collect();
-                let candidates: Vec<usize> = self
-                    .rows
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, row)| row.account_id == investment.account)
-                    .map(|(i, _)| i)
-                    .collect();
-                allocation::recommend(&held, &candidates, amount, self.targets)
-            });
+        self.recommendation =
+            self.investment
+                .as_ref()
+                .zip(amount)
+                .and_then(|(investment, amount)| {
+                    let held: Vec<Held<'_>> = self
+                        .rows
+                        .iter()
+                        .map(|row| Held {
+                            balance: row.balance,
+                            treatment: row.tax_treatment,
+                            tax_free: row.tax_free,
+                            mix: self.mixes.get(&row.ticker).map(Vec::as_slice),
+                        })
+                        .collect();
+                    let candidates: Vec<usize> = self
+                        .rows
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, row)| row.account_id == investment.account)
+                        .map(|(i, _)| i)
+                        .collect();
+                    allocation::recommend(&held, &candidates, amount, self.targets)
+                });
     }
 
     fn recompute_allocation(&mut self) {
@@ -932,8 +942,8 @@ fn render_summary(frame: &mut Frame, area: Rect, funds: &Funds) {
     // there whenever one is.
     if let (Some((purchases, _)), Some(line)) = (&recommendation, funds.investment_amount()) {
         // An amount `i` typed is marked where the amount is drawn, the way the
-        // Overview marks a scrubbed column: a figure that is not the Planning
-        // line must not read as it. One a payday already withdrew is said in
+        // Overview marks a scrubbed column: a figure that is not the Fund
+        // source's line must not read as it. One a payday already withdrew is said in
         // words, since the Planning row can be showing another figure.
         let mark = if funds.amount_override().is_some() {
             OVERRIDDEN
@@ -942,15 +952,25 @@ fn render_summary(frame: &mut Frame, area: Rect, funds: &Funds) {
         } else {
             ""
         };
+        let source = funds.amount_source().map(crate::demo::text);
         // The total, and a single purchase, *are* the amount with its cents
         // dropped, so they are masked off the amount's own value: keyed on
         // the truncation, `mm --demo` would draw them with digits unrelated
         // to the ones the Planning row shows for the same amount.
         let whole = match purchases.as_slice() {
             // A lone purchase is the total, so the total is not drawn beside it.
-            [_] => Some(line),
+            [_] => {
+                if let Some(source) = source {
+                    title.push_str(&format!(" · {source}"));
+                }
+                Some(line)
+            }
             _ => {
-                title.push_str(&format!(" · ${}{mark}", crate::demo::whole_figure(line)));
+                let source = source.map_or_else(String::new, |source| format!("{source} "));
+                title.push_str(&format!(
+                    " · {source}${}{mark}",
+                    crate::demo::whole_figure(line)
+                ));
                 None
             }
         };
@@ -993,7 +1013,7 @@ fn render_summary(frame: &mut Frame, area: Rect, funds: &Funds) {
 }
 
 /// What follows the amount in the summary's title when `i` typed it rather
-/// than the Planning line supplying it -- the mark the Overview puts on a
+/// than the Fund source supplying it -- the mark the Overview puts on a
 /// scrubbed column.
 const OVERRIDDEN: &str = "*";
 
@@ -1001,7 +1021,7 @@ const OVERRIDDEN: &str = "*";
 const WITHDRAWN: &str = " withdrawn";
 
 /// What the summary heads the Δ each class would carry once this payday's
-/// `Investment` money is in the recommended fund.
+/// money is in the recommended funds.
 const AFTER: &str = "Δ After";
 
 /// The fewest lines the list is left before the summary gives up the screen
@@ -1540,7 +1560,7 @@ mod tests {
     }
 
     /// A split payday heads its purchases with what they come to, which is
-    /// the `Investment` line with its cents dropped. The amounts are
+    /// the Fund source's line with its cents dropped. The amounts are
     /// `allocation`'s own three-way split over the same portfolio.
     #[test]
     fn a_split_purchase_is_titled_with_its_total_ahead_of_each_fund() {
@@ -1567,15 +1587,16 @@ mod tests {
         let mut investment = Investment {
             account: AccountId(1),
             line: Some(Cents(500_050)),
+            source: Some("Boat".to_string()),
             withdrawn: false,
         };
-        funds.set_investment(Some(investment));
+        funds.set_investment(Some(investment.clone()));
 
         let lines = drawn(&funds, 24);
         assert!(
             lines
                 .iter()
-                .any(|l| l.contains("· $5,000 · ISM: $1,920 · USB: $1,700 · USM: $1,380")),
+                .any(|l| l.contains("· Boat $5,000 · ISM: $1,920 · USB: $1,700 · USM: $1,380")),
             "{lines:#?}"
         );
 
@@ -1583,9 +1604,10 @@ mod tests {
         funds.set_investment(Some(investment));
         let lines = drawn(&funds, 24);
         assert!(
-            lines.iter().any(
-                |l| l.contains("· $5,000 withdrawn · ISM: $1,920 · USB: $1,700 · USM: $1,380")
-            ),
+            lines
+                .iter()
+                .any(|l| l
+                    .contains("· Boat $5,000 withdrawn · ISM: $1,920 · USB: $1,700 · USM: $1,380")),
             "{lines:#?}"
         );
     }

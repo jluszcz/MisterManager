@@ -172,6 +172,8 @@ pub(super) enum Topic {
     /// `l` on Recurring Goals: the open goals the selected entry could be
     /// linked to.
     Link,
+    /// `s` on Funds: the splits the next investment could come from.
+    FundSource,
     /// `Enter` on Planning: the long form of a failure the screen only had a
     /// table cell for.
     Details,
@@ -400,7 +402,7 @@ const PLANNING: [Entry; 10] = [
     },
 ];
 
-const FUNDS: [Entry; 10] = [
+const FUNDS: [Entry; 11] = [
     filter_entry(
         ACCOUNT_FILTER,
         "Cycle the account filter: All, then one entry per investment account.",
@@ -412,7 +414,7 @@ const FUNDS: [Entry; 10] = [
     },
     filter_entry(
         CLEAR_FILTER,
-        "Clear a kept search if one is narrowing the list; otherwise return the account filter to All; otherwise put back the Planning Investment line in place of an amount 'i' typed.",
+        "Clear a kept search if one is narrowing the list; otherwise return the account filter to All; otherwise put back the Fund source's line in place of an amount 'i' typed.",
     ),
     filter_entry(
         SEARCH_FILTER,
@@ -444,9 +446,14 @@ const FUNDS: [Entry; 10] = [
         detail: "Refresh every ticker any holding names.",
     },
     Entry {
+        key: "s",
+        label: Label::Own("source"),
+        detail: "Choose the Fund source: the split whose line on Planning is the amount to invest, or None. Its name is drawn beside that amount.",
+    },
+    Entry {
         key: "i",
         label: Label::Own("invest"),
-        detail: "Type the amount the recommendation divides, in place of the Planning Investment line -- marked * while it stands. Nothing is written: Esc, or an empty field, puts the line back.",
+        detail: "Type the amount the recommendation divides, in place of the Fund source's line -- marked * while it stands. Nothing is written: Esc, or an empty field, puts the line back.",
     },
 ];
 
@@ -458,9 +465,9 @@ const FUNDS: [Entry; 10] = [
 /// run and what survives it would be answering a question that build cannot
 /// be asked. What is left is true of both, and is what the key does.
 #[cfg(feature = "import")]
-const ACCOUNT_EDIT: &str = "Edit the selected account: its name, color and band; for a cash account, how interest is divided, which Savings block it holds (what the first mm import waits on), and whether 't' and 'p' open on it; for an investment account, its tax treatment and tax-free part, whether it is retirement, and whether the Investment line buys into it. The code and the kind are set by 'a'. All of it survives a --replace.";
+const ACCOUNT_EDIT: &str = "Edit the selected account: its name, color and band; for a cash account, how interest is divided, which Savings block it holds (what the first mm import waits on), and whether 't' and 'p' open on it; for an investment account, its tax treatment and tax-free part, whether it is retirement, and whether the Fund source buys into it. The code and the kind are set by 'a'. All of it survives a --replace.";
 #[cfg(not(feature = "import"))]
-const ACCOUNT_EDIT: &str = "Edit the selected account: its name, its color, its Overview band, and -- for a cash account -- how an interest posting is divided, which block of the Savings sheet it is the container for, and whether 't' and 'p' open on it; for an investment account, its tax treatment and tax-free part, whether it is retirement, and whether the Investment line buys into it. The code and the kind are set by 'a', not here.";
+const ACCOUNT_EDIT: &str = "Edit the selected account: its name, its color, its Overview band, and -- for a cash account -- how an interest posting is divided, which block of the Savings sheet it is the container for, and whether 't' and 'p' open on it; for an investment account, its tax treatment and tax-free part, whether it is retirement, and whether the Fund source buys into it. The code and the kind are set by 'a', not here.";
 
 /// Four keys, and no `d`. An account is created here or by the workbook
 /// naming it, and deleting one would orphan every transaction, goal and
@@ -838,6 +845,19 @@ const LINK: [Entry; 4] = [
     },
 ];
 
+const FUND_SOURCE: [Entry; 2] = [
+    Entry {
+        key: "Enter",
+        label: Label::Hidden,
+        detail: "Invest the line of the split under the cursor from now on, or no line on None. The list opens on the current source.",
+    },
+    Entry {
+        key: "Esc",
+        label: Label::Hidden,
+        detail: "Close without changing the source.",
+    },
+];
+
 const DETAILS: [Entry; 1] = [Entry {
     key: "Esc",
     label: Label::Hidden,
@@ -1057,6 +1077,7 @@ impl Topic {
             | Topic::LinkSearch => &SEARCH,
             Topic::Destination => &DESTINATION,
             Topic::Link => &LINK,
+            Topic::FundSource => &FUND_SOURCE,
             Topic::Details => &DETAILS,
             Topic::Worksheet => &WORKSHEET,
             Topic::Picker => &PICKER,
@@ -1089,6 +1110,7 @@ impl Topic {
             Topic::Destination => "Where a line lands",
             Topic::LinkSearch => "Link search",
             Topic::Link => "Link a recurring goal",
+            Topic::FundSource => "Fund source",
             Topic::Details => "Why the transfers are unresolved",
             Topic::Worksheet => "Worksheet",
             Topic::Picker => "Recurring goal picker",
@@ -1137,6 +1159,7 @@ impl Topic {
             | Topic::Picker
             | Topic::Destination
             | Topic::Link
+            | Topic::FundSource
             | Topic::Details
             | Topic::Confirm
             | Topic::History
@@ -1179,6 +1202,7 @@ impl Topic {
             | Topic::Picker
             | Topic::Destination
             | Topic::Link
+            | Topic::FundSource
             | Topic::Details
             | Topic::Confirm
             | Topic::History
@@ -1223,6 +1247,7 @@ impl Topic {
             | Topic::Picker
             | Topic::Destination
             | Topic::Link
+            | Topic::FundSource
             | Topic::Details
             | Topic::History
             | Topic::Confirm => false,
@@ -1434,7 +1459,7 @@ mod tests {
 
     /// Every topic there is. `SCREENS` stays separate because only those nine
     /// join a footer.
-    const ALL: [Topic; 26] = [
+    const ALL: [Topic; 27] = [
         Topic::Overview,
         Topic::Ledger,
         Topic::Savings,
@@ -1455,6 +1480,7 @@ mod tests {
         Topic::Picker,
         Topic::Destination,
         Topic::Link,
+        Topic::FundSource,
         Topic::Details,
         Topic::Confirm,
         Topic::History,
@@ -1633,7 +1659,7 @@ mod tests {
         );
         assert_eq!(
             Topic::Funds.footer(),
-            "Tab acct · Esc clear · / search · a/e/d holding · g refresh · G all · i invest"
+            "Tab acct · Esc clear · / search · a/e/d holding · g refresh · G all · s source · i invest"
         );
         assert_eq!(
             Topic::RecurringTxns.footer(),

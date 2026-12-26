@@ -125,9 +125,10 @@ pub struct Splits {
 /// and that mapping is not in the workbook. So this looks: with the mapping
 /// configured it runs the whole import in one pass, and without it, it writes
 /// the accounts and stops, reporting [`Report::AccountsOnly`] for the caller
-/// to turn into "go and configure them". Only the first import against an
-/// empty database is ever two steps -- the mapping survives every later run,
-/// including a `--replace`.
+/// to turn into "go and configure them". The mapping survives every later run,
+/// including a `--replace`, so once it is set no import is two steps. A
+/// `--replace` run while it is unset clears the data and stops the same way,
+/// and the run after it counts as a first import.
 ///
 /// Refuses to import into a database that already holds transactions or
 /// goals: re-running an import is not additive, so doing so unconditionally

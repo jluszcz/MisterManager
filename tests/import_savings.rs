@@ -440,7 +440,7 @@ fn an_import_with_resolved_containers_completes_in_one_pass() {
 
 /// The other three Accounts-screen settings that live in `setting` rather
 /// than on the row: which account `t` and `p` open their `From` on, and which
-/// one the Planning `Investment` line buys into.
+/// one the Fund source's line buys into.
 ///
 /// They are the owner's, they are set on the screen whose every other field
 /// survives a `--replace`, and the accounts they name survive it too -- so a
