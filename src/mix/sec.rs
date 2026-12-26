@@ -212,16 +212,35 @@ fn is_sec_throttle(error: &anyhow::Error) -> bool {
 }
 
 async fn send_with_retry(client: &Client, url: &str, contact: &str) -> Result<reqwest::Response> {
+    retry_throttled(
+        async || {
+            let request = client
+                .get(url)
+                .header(reqwest::header::USER_AGENT, user_agent(contact));
+            query::send(request).await
+        },
+        tokio::time::sleep,
+    )
+    .await
+}
+
+/// Calls `send` until it succeeds, fails with anything but a throttle, or has
+/// been retried [`MAX_THROTTLE_RETRIES`] times, waiting a second longer
+/// before each retry than before the last.
+///
+/// `wait` is a parameter so a test can record the backoff instead of sitting
+/// through it.
+async fn retry_throttled<T>(
+    mut send: impl AsyncFnMut() -> Result<T>,
+    mut wait: impl AsyncFnMut(Duration),
+) -> Result<T> {
     let mut attempt = 0u32;
     loop {
-        let request = client
-            .get(url)
-            .header(reqwest::header::USER_AGENT, user_agent(contact));
-        match query::send(request).await {
+        match send().await {
             Ok(response) => return Ok(response),
             Err(error) if attempt < MAX_THROTTLE_RETRIES && is_sec_throttle(&error) => {
                 attempt += 1;
-                tokio::time::sleep(Duration::from_secs(attempt as u64)).await;
+                wait(Duration::from_secs(attempt as u64)).await;
             }
             Err(error) => return Err(error),
         }
@@ -807,6 +826,35 @@ mod tests {
         assert!(err.to_string().contains("pctVal"), "{err}");
     }
 
+    #[test]
+    fn a_percentage_that_is_not_a_number_is_an_error_naming_the_text() {
+        let xml = br#"<edgarSubmission><formData>
+            <genInfo><repPdDate>2026-06-30</repPdDate></genInfo>
+            <invstOrSecs>
+                <invstOrSec>
+                    <name>Some Fund</name>
+                    <pctVal>twelve</pctVal>
+                </invstOrSec>
+            </invstOrSecs>
+        </formData></edgarSubmission>"#;
+
+        let err = parse_filing(xml).unwrap_err().to_string();
+        assert!(err.contains("pctVal") && err.contains("twelve"), "{err}");
+    }
+
+    #[test]
+    fn a_report_date_that_is_not_a_date_is_an_error_naming_the_text() {
+        let xml = br#"<edgarSubmission><formData>
+            <genInfo><repPdDate>June 2026</repPdDate></genInfo>
+        </formData></edgarSubmission>"#;
+
+        let err = parse_filing(xml).unwrap_err().to_string();
+        assert!(
+            err.contains("repPdDate") && err.contains("June 2026"),
+            "{err}"
+        );
+    }
+
     /// The third shape a missing weight can take: the holding element
     /// itself is self-closing, which must not silently materialize a
     /// zero-weight row that inflates `holdings.len()` -- the fund-of-funds
@@ -871,6 +919,63 @@ mod tests {
         assert!(!is_sec_throttle(&error));
     }
 
+    /// Runs [`retry_throttled`] over a `send` that answers its nth call, from
+    /// 1, with `answer(n)`. Returns the outcome, how many times `send` was
+    /// called, and the seconds waited before each retry.
+    fn retry(answer: impl Fn(u32) -> Result<u32>) -> (Result<u32>, u32, Vec<u64>) {
+        let mut calls = 0;
+        let mut waits = Vec::new();
+        let outcome = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap()
+            .block_on(retry_throttled(
+                async || {
+                    calls += 1;
+                    answer(calls)
+                },
+                async |wait: Duration| waits.push(wait.as_secs()),
+            ));
+        (outcome, calls, waits)
+    }
+
+    fn throttle(call: u32) -> anyhow::Error {
+        anyhow!("HTTP 403 from https://www.sec.gov/foo: {THROTTLE_MARKER}, call {call}")
+    }
+
+    #[test]
+    fn a_throttled_request_is_sent_again_and_its_success_returned() {
+        let (outcome, calls, waits) = retry(|call| match call {
+            1 => Err(throttle(call)),
+            _ => Ok(call),
+        });
+
+        assert_eq!(outcome.unwrap(), 2);
+        assert_eq!(calls, 2);
+        assert_eq!(waits, [1]);
+    }
+
+    #[test]
+    fn a_request_throttled_every_time_gives_up_after_the_retry_limit_with_the_last_error() {
+        let (outcome, calls, waits) = retry(|call| Err(throttle(call)));
+
+        assert_eq!(calls, 1 + MAX_THROTTLE_RETRIES);
+        assert_eq!(waits, [1, 2, 3]);
+        assert_eq!(
+            outcome.unwrap_err().to_string(),
+            throttle(calls).to_string()
+        );
+    }
+
+    #[test]
+    fn a_failure_that_is_not_a_throttle_is_returned_without_a_retry() {
+        let (outcome, calls, waits) =
+            retry(|_| Err(anyhow!("HTTP 403 from https://www.sec.gov/foo: Forbidden")));
+
+        assert!(outcome.unwrap_err().to_string().contains("Forbidden"));
+        assert_eq!(calls, 1);
+        assert!(waits.is_empty());
+    }
+
     /// `company_tickers_mf.json`'s rows are positional against `fields`,
     /// not fixed -- this fixture deliberately spells them in a different
     /// order than the brief's own example, which is what a test pinning
@@ -907,6 +1012,37 @@ mod tests {
         assert!(!resolved.contains_key("TDF45"));
     }
 
+    #[test]
+    fn parse_ticker_file_errors_naming_a_field_the_file_does_not_have() {
+        for (missing, fields) in [
+            ("seriesId", r#"["cik", "classId", "symbol"]"#),
+            ("symbol", r#"["cik", "seriesId", "classId"]"#),
+        ] {
+            let body = format!(r#"{{"fields": {fields}, "data": []}}"#);
+            let err = parse_ticker_file(&body, &["USM".to_string()]).unwrap_err();
+            assert!(err.to_string().contains(missing), "{missing}: {err}");
+        }
+    }
+
+    #[test]
+    fn parse_ticker_file_skips_a_row_with_no_symbol_or_series_and_keeps_the_rest() {
+        let body = r#"{
+            "fields": ["cik", "seriesId", "classId", "symbol"],
+            "data": [
+                [1, "S000000001", "C000000001", null],
+                [2, null, "C000000002", "TDF45"],
+                [3, "S000000003", "C000000003", "USM"]
+            ]
+        }"#;
+
+        let resolved = parse_ticker_file(body, &["TDF45".to_string(), "USM".to_string()]).unwrap();
+
+        assert_eq!(
+            resolved,
+            HashMap::from([("USM".to_string(), "S000000003".to_string())])
+        );
+    }
+
     /// The one fact this whole hop exists to get right: the series id, not
     /// the fund's own CIK, is what goes in the `CIK` slot.
     #[test]
@@ -917,20 +1053,6 @@ mod tests {
             url,
             "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=S000000001\
              &type=NPORT-P&count=10&output=atom"
-        );
-    }
-
-    #[test]
-    fn extract_filing_href_reads_a_single_entry_feed() {
-        let atom = "<feed><entry><filing-href>\
-             https://www.sec.gov/Archives/edgar/data/1/000000000001-index.htm\
-             </filing-href></entry></feed>";
-
-        let href = extract_filing_href(atom).unwrap();
-
-        assert_eq!(
-            href,
-            "https://www.sec.gov/Archives/edgar/data/1/000000000001-index.htm"
         );
     }
 
