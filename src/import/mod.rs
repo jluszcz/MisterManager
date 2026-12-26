@@ -1523,8 +1523,9 @@ mod tests {
         held
     }
 
-    /// An imported database with a transaction, a bill and a salary in it, none
-    /// of which the fixture workbook would put back.
+    /// An imported database with a transaction and a bill the fixture workbook
+    /// would not put back, a salary, and an archived account, which an import
+    /// opens before anything can refuse it.
     fn in_use() -> Db {
         let db = imported(&["Vacation"], &["Home Down Payment"]);
         let checking = account::by_code(&db, "CHK", account::Kind::Cash).unwrap();
@@ -1538,6 +1539,8 @@ mod tests {
         };
         bill::insert(&db, &rent).unwrap();
         setting::set(&db, key::ANNUAL_SALARY, Cents::from_dollars(100_000)).unwrap();
+        let card = account::insert(&db, "CC1", "Card One", account::Kind::Credit, 0, None).unwrap();
+        account::set_archived(&db, card, true).unwrap();
         db
     }
 
@@ -1572,8 +1575,8 @@ mod tests {
         for (name, rows, message) in [
             (
                 "Cash",
-                [(50, "CHK"), (75, "CC1")],
-                r#"Cash!C3: no Cash account with code "CC1""#,
+                [(50, "CHK"), (75, "CC2")],
+                r#"Cash!C3: no Cash account with code "CC2""#,
             ),
             (
                 "Credit",
