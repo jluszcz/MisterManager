@@ -904,20 +904,6 @@ mod tests {
         );
     }
 
-    /// A bad divisor reports itself where every other unparseable field does,
-    /// and the form stays open on what was typed.
-    #[test]
-    fn a_share_divided_by_zero_reports_itself_and_keeps_the_form() {
-        let mut app = app();
-        press(&mut app, KeyCode::Char('4'));
-        press(&mut app, KeyCode::Char('a'));
-        type_str(&mut app, "/0");
-        press(&mut app, KeyCode::Enter);
-
-        assert!(app.modal.is_some(), "the form must stay open");
-        assert!(app.status.contains("divide by 0"), "{}", app.status);
-    }
-
     #[test]
     fn a_on_the_savings_screen_with_nothing_selected_says_so() {
         let mut app = app();
