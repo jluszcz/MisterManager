@@ -166,7 +166,7 @@ pub(super) enum Topic {
     LinkSearch,
     Worksheet,
     Picker,
-    /// `e` on a Planning destination row: the goals one line could be
+    /// `e` on a Planning destination row: the places one line could be
     /// pointed at.
     Destination,
     /// `l` on Recurring Goals: the open goals the selected entry could be
@@ -351,7 +351,7 @@ const PLANNING: [Entry; 10] = [
     Entry {
         key: "e",
         label: Label::Own("edit"),
-        detail: "Edit the selected row: a constant is typed into a field, a bill opens its full form, a destination is chosen from a list of goals, and the Split heading renames the split profile. A gate's goal and name are set in the Gates block. A figure typed into Excess (Used) pins it, in whole dollars and without what is owed back to checking, which is added on top. The splits may not total over 100.",
+        detail: "Edit the selected row: a constant is typed into a field, a bill opens its full form, a destination is chosen from a list, and the Split heading renames the split profile. A gate's goal and name are set in the Gates block. A figure typed into Excess (Used) pins it, in whole dollars and without what is owed back to checking, which is added on top. The splits may not total over 100.",
     },
     Entry {
         key: "a",
@@ -796,12 +796,12 @@ const DESTINATION: [Entry; 4] = [
     Entry {
         key: "/",
         label: Label::Hidden,
-        detail: "Filter the goals by name as you type. The withdrawal row survives every search, so clearing a line's destination never depends on what the goals are called.",
+        detail: "Filter the list by name as you type. The withdrawal row survives every search, so clearing a line's destination never depends on what the goals are called.",
     },
     Entry {
         key: "Enter",
         label: Label::Hidden,
-        detail: "Point this line at the goal under the cursor, storing its id rather than its name. The list opens on the goal the line already names, or on the withdrawal when it names none.",
+        detail: "Point this line at the row under the cursor, storing its id rather than its name. A split is offered cash accounts as well as goals. The list opens on what the line already names, or on the withdrawal when it names none.",
     },
     Entry {
         key: "Esc",

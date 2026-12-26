@@ -60,7 +60,7 @@ pub(super) fn other_bills() -> Vec<Bill> {
     ]
 }
 
-/// Three transfers grouping the plan's nine lines the way the workbook's
+/// Three transfers grouping the plan's lines the way the workbook's
 /// own Rainy Day/Brokerage/Nest Egg containers do, built by hand rather than
 /// through `transfer::plan` -- these tests hand-build a `Plan` with no
 /// `Db` behind it, and the destination block only ever renders what it is

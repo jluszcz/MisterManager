@@ -115,7 +115,8 @@ rather than a plausible one.
 fixture takes a code and gets the name rather than restating the pairing — and a code outside
 either panics rather than being quietly named something new. Those builders, `day`,
 `walk_until!`, and the helpers that find a split's id or line by name are the whole of what
-`mod tests` blocks share: what a module *chose* stays in the module, which is why each `today()` is still local.
+`mod tests` blocks share: what a module *chose* stays in the module, which is why each `today()` is
+still local.
 
 The one exception is `src/tui/app/`, a *family* rather than a second crate-wide seam: its screen
 modules test one `App` against one fixture database, whose rows are dated by hand around the
@@ -215,8 +216,9 @@ the code. The same rule governs each module `AGENTS.md` against the code beneath
   move real money on the strength of a stale row. A key naming a closed goal is refused too, but only
   when its line moves money; a gate's is refused whatever the amounts. **A split's destination is a
   column rather than a key, and foreign keys hold it**, so it can be unset or closed and never
-  dangling. `transfer::wiring` reads the same rules without enforcing them, because the Planning screen has to *draw* a database `plan` would refuse; both go
-  through `transfer::resolve_line`, which is what makes them one set of rules.
+  dangling. `transfer::wiring` reads the same rules without enforcing them, because the Planning
+  screen has to *draw* a database `plan` would refuse; both go through `transfer::resolve_line`,
+  which is what makes them one set of rules.
 - **Some keys are prefills rather than resolutions, and there a dangling id reads as unset.**
   `default_source::Source` (which account `t`'s and `p`'s `From` open on) and
   `key::INVESTMENT_ACCOUNT` spend nothing on the answer, and the screen a refusal would block is the

@@ -440,6 +440,9 @@ or a result would expire on the frame it appeared in.
 - **Some destination rows are read-only.** The plug has no destination of its own; Roth and
   Emergency Fund share their gate's key, so a pick there would decide the gate — it is changed from
   the Gates block, and a destination row must not become a quieter second door to it.
+- **Only a split is offered accounts in the destination list**, because a fixed line and a gate are
+  keys holding a goal. The accounts are the open cash ones outside the Checking band, plus whichever
+  the split already names, so that the list can open on it.
 - **The Split block answers `←`/`→`, `a` and `d` for the split profile** (`Target::in_split_block`);
   everywhere else on the screen `a`/`d` act on bills. A switch is live, not a preview.
 

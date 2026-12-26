@@ -22,7 +22,7 @@ use chrono::NaiveDate;
 /// What `e` acts on, for the rows it acts on at all.
 ///
 /// The two are edited in different ways -- a constant is typed into a
-/// one-field form, a destination is chosen from the goals that exist -- and
+/// one-field form, a destination is chosen from a list -- and
 /// both are reached by the same key, because both are "change the thing the
 /// cursor is on".
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]

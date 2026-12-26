@@ -610,10 +610,10 @@ mod tests {
         }
     }
 
-    /// The nine lines are the whole of the allocation: `lines.goals` is the
-    /// plug that absorbs every other line's flooring, so the lines total
-    /// exactly what there was to spend -- and with an excess ample enough to
-    /// pay the fixed bills in full, no line is cut to get there.
+    /// The lines are the whole of the allocation: `lines.goals` is the plug
+    /// that absorbs every other line's flooring, so the lines total exactly
+    /// what there was to spend -- and with an excess ample enough to pay the
+    /// fixed bills in full, no line is cut to get there.
     #[test]
     fn the_lines_account_for_every_dollar_of_the_excess_used() {
         let plan = compute(&plan_settings(), &plan_inputs()).unwrap();
@@ -621,9 +621,10 @@ mod tests {
         assert_eq!(plan.shortfall.total(), Cents::ZERO);
     }
 
-    /// A split no gate draws on is its whole share under one destination: `plan.splits[0]` is the raw share, and
-    /// `lines.splits[0]` floors that whole share to the dollar exactly
-    /// once, at the line itself rather than at any component of it.
+    /// A split no gate draws on is its whole share under one destination:
+    /// `plan.splits[0]` is the raw share, and `lines.splits[0]` floors that
+    /// whole share to the dollar exactly once, at the line itself rather than
+    /// at any component of it.
     #[test]
     fn future_housing_is_the_whole_share_floored_once() {
         let settings = plan_settings();

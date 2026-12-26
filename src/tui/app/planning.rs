@@ -8,8 +8,9 @@
 use super::{
     App, DUPLICATE_SCAN_DAYS, Move, NOTHING_SELECTED, WorksheetPrefill, add_share, destination,
 };
+use crate::db::account::{Group, Kind};
 use crate::db::setting::{self, key};
-use crate::db::{GoalId, account, bill, goal, split, split_profile};
+use crate::db::{AccountId, GoalId, account, bill, goal, split, split_profile};
 use crate::gate::{self, Gate, Priority};
 use crate::money::Cents;
 use crate::plan_line::{Destination, Line, Names};
@@ -231,7 +232,7 @@ impl App {
     }
 
     /// `e` on Planning: a constant is typed into a one-field form, a
-    /// destination is chosen from the goals that exist.
+    /// destination is chosen from a list.
     ///
     /// `Planning::selected` only ever returns a row carrying one or the
     /// other, so the row's own values come out together with it or not at
@@ -361,7 +362,9 @@ impl App {
         transfer::spread_asks(&self.db, self.today, self.paydays()?)
     }
 
-    /// The goals this line could point at, with the withdrawal among them.
+    /// The places this line could point at, with the withdrawal among them:
+    /// goals, and for a split the open cash accounts too, less the ones in the
+    /// Checking band, which is where the money leaves from.
     ///
     /// Every open goal, not the ones in some container the line already
     /// favours: which container a line lands in is a consequence of the goal
@@ -395,6 +398,24 @@ impl App {
         let mut chooser = destination::Chooser::new(line, label, offered, current);
         if line.gate().is_some() {
             chooser = chooser.for_gate(goal.as_deref());
+        }
+        if let Destination::Split(id) = line.destination() {
+            let current = match split::get(&self.db, id)?.destination {
+                split::Destination::Account(account) => Some(account),
+                split::Destination::Goal(_) | split::Destination::Withdrawal => None,
+            };
+            // The band rather than `account::checking`, which errors on a
+            // band holding none or several -- a state the screen explains.
+            // The one already named stays, for the list to open on.
+            let offered = accounts
+                .iter()
+                .filter(|a| {
+                    Some(a.id) == current
+                        || (a.kind == Kind::Cash && !a.archived && a.group != Group::Checking)
+                })
+                .map(|a| (a.id, a.name.as_str().to_string()))
+                .collect();
+            chooser = chooser.with_accounts(offered, current).naming(accounts);
         }
         self.modal = Some(Modal::Destination(chooser));
         Ok(())
@@ -437,8 +458,8 @@ impl App {
         Ok(())
     }
 
-    /// Write the chosen goal's **id** under this line's key or onto its split,
-    /// or clear it.
+    /// Write the chosen **id** under this line's key or onto its split, or
+    /// clear it.
     ///
     /// The id, never the name: goal names are not unique, and the whole
     /// reason this is a list is that what the owner picked is a specific row
@@ -461,6 +482,14 @@ impl App {
             }
             Destination::Spread => bail!("{} holds no goal to point", names.drawn(line)),
         };
+        let point_at_account = |account: AccountId| match line.destination() {
+            Destination::Split(id) => {
+                split::set_destination(&self.db, id, split::Destination::Account(account))
+            }
+            Destination::Goal(_) | Destination::Spread => {
+                bail!("{} cannot land in an account", names.drawn(line))
+            }
+        };
         let status = match chosen {
             None => return self.nothing_selected(),
             Some(destination::Choice::Unset) => {
@@ -469,6 +498,10 @@ impl App {
                     Some(_) => format!("{} gate off", names.drawn(line)),
                     None => format!("{} now leaves the tracked system", names.drawn(line)),
                 }
+            }
+            Some(destination::Choice::Account { id, name, .. }) => {
+                point_at_account(id)?;
+                format!("{} → {}", names.drawn(line), crate::demo::text(&name))
             }
             Some(destination::Choice::Goal { id, name, .. }) => {
                 // Each gate draws what its goal needs, so two on one goal would
@@ -1920,6 +1953,167 @@ mod tests {
             setting::get(&app.db, key).unwrap(),
             Some(closed),
             "a bare Enter cleared a destination nobody questioned"
+        );
+    }
+
+    fn account_id(app: &App, code: &str) -> AccountId {
+        account::by_code(&app.db, code, Kind::Cash)
+            .unwrap()
+            .unwrap_or_else(|| panic!("no cash account {code}"))
+            .id
+    }
+
+    fn point(app: &mut App, name: &str, to: split::Destination) {
+        split::set_destination(&app.db, split_named(&app.db, name), to).unwrap();
+        app.reload().unwrap();
+    }
+
+    fn destination_of(app: &App, name: &str) -> split::Destination {
+        split::get(&app.db, split_named(&app.db, name))
+            .unwrap()
+            .destination
+    }
+
+    /// Whatever a split names -- nothing, a goal, an account on offer or the
+    /// checking account, which is not -- the list opens on it.
+    #[test]
+    fn e_then_enter_on_a_split_changes_nothing_whatever_it_names() {
+        let mut app = planning_app();
+        let destinations = [
+            split::Destination::Withdrawal,
+            split::Destination::Goal(goal_named(&app, "Lego")),
+            split::Destination::Account(account_id(&app, "SAV")),
+            split::Destination::Account(account_id(&app, "CHK")),
+        ];
+        press(&mut app, KeyCode::Char('5'));
+        for to in destinations {
+            point(&mut app, "Retirement", to);
+            press(&mut app, KeyCode::Home);
+            let line = split_line(&app.db, "Retirement");
+            cursor_to(&mut app, line);
+
+            press(&mut app, KeyCode::Char('e'));
+            press(&mut app, KeyCode::Enter);
+
+            assert!(app.modal.is_none(), "{}", app.status);
+            assert_eq!(destination_of(&app, "Retirement"), to);
+        }
+    }
+
+    fn open_list(app: &mut App, name: &str) {
+        press(app, KeyCode::Char('5'));
+        press(app, KeyCode::Home);
+        let line = split_line(&app.db, name);
+        cursor_to(app, line);
+        press(app, KeyCode::Char('e'));
+    }
+
+    fn offered_accounts(app: &App) -> Vec<AccountId> {
+        destination(app)
+            .choices()
+            .iter()
+            .filter_map(|c| match c {
+                destination::Choice::Account { id, .. } => Some(*id),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_split_is_offered_open_cash_accounts_but_not_checking_or_an_archived_one() {
+        let mut app = planning_app();
+        let gone = account::insert(&app.db, "NST", "Nest Egg", Kind::Cash, 9, None).unwrap();
+        account::set_archived(&app.db, gone, true).unwrap();
+        account::insert(&app.db, "CC1", "Card One", Kind::Credit, 0, None).unwrap();
+        app.reload().unwrap();
+
+        open_list(&mut app, "Retirement");
+
+        let expected: Vec<AccountId> = account::list_open_by_kind(&app.db, Kind::Cash)
+            .unwrap()
+            .into_iter()
+            .filter(|a| a.group != Group::Checking)
+            .map(|a| a.id)
+            .collect();
+        assert!(expected.contains(&account_id(&app, "SAV")));
+        assert_eq!(offered_accounts(&app), expected);
+    }
+
+    /// The Checking band holding none or two is Planning's to explain, and no
+    /// reason for the list not to open.
+    #[test]
+    fn a_split_is_offered_accounts_whatever_the_checking_band_holds() {
+        for in_band in [&[] as &[&str], &["CHK", "SAV"]] {
+            let mut app = planning_app();
+            for code in ["CHK", "SAV", "BKR"] {
+                let group = if in_band.contains(&code) {
+                    Group::Checking
+                } else {
+                    Group::Savings
+                };
+                account::set_group(&app.db, account_id(&app, code), group).unwrap();
+            }
+            app.reload().unwrap();
+
+            // Called directly: with no one checking account the screen draws
+            // no rows to press `e` on.
+            let line = split_line(&app.db, "Retirement");
+            app.open_destination(line).unwrap();
+
+            let offered = offered_accounts(&app);
+            assert!(offered.contains(&account_id(&app, "BKR")), "{}", app.status);
+            assert_eq!(
+                offered.contains(&account_id(&app, "CHK")),
+                in_band.is_empty()
+            );
+        }
+    }
+
+    #[test]
+    fn a_fixed_line_is_offered_goals_only() {
+        let mut app = planning_app();
+        press(&mut app, KeyCode::Char('5'));
+        cursor_to(&mut app, Line::Bills);
+
+        press(&mut app, KeyCode::Char('e'));
+
+        assert!(offered_accounts(&app).is_empty());
+    }
+
+    #[test]
+    fn choosing_an_account_sends_the_splits_money_there_on_the_next_payday() {
+        let mut app = planning_app();
+        let savings = account_id(&app, "SAV");
+        let retirement = split_line(&app.db, "Retirement");
+        open_list(&mut app, "Retirement");
+        walk_until!(
+            matches!(&app.modal, Some(Modal::Destination(c)) if matches!(
+                c.selected(), Some(destination::Choice::Account { id, .. }) if *id == savings)),
+            press(&mut app, KeyCode::Down)
+        );
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(
+            destination_of(&app, "Retirement"),
+            split::Destination::Account(savings),
+            "{}",
+            app.status
+        );
+
+        let plan = computed_plan(&app, app.adhoc);
+        let rows = transfer::plan(&app.db, &plan.lines, None).unwrap();
+        assert!(retirement.amount(&plan.lines) > Cents::ZERO);
+        assert!(rows.iter().any(|row| matches!(
+            row,
+            transfer::Row::Transfer { to, lines, .. }
+                if *to == savings && lines.iter().any(|(l, _)| *l == retirement)
+        )));
+        let before = crate::db::txn::count(&app.db).unwrap();
+        press(&mut app, KeyCode::Char('t'));
+        press(&mut app, KeyCode::Enter);
+        assert!(
+            crate::db::txn::count(&app.db).unwrap() > before,
+            "{}",
+            app.status
         );
     }
 

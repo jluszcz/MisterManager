@@ -222,6 +222,9 @@ mod tests {
             // in the residual list in `src/tui/AGENTS.md`'s account-color
             // section.
             ("tui/app/planning.rs", "map_or(\"?\", |a| a.name.as_str())"),
+            // The destination chooser's match key, which `/` filters on
+            // unmasked. Its account rows are drawn through `account_cell`.
+            ("tui/app/planning.rs", "(a.id, a.name.as_str().to_string())"),
             // The `accounts::Row` `Code` column, deliberately uncolored: the
             // next cell along that row already names the account in color, so
             // tinting the code too would say it twice. An entry in the
