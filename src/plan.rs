@@ -1137,10 +1137,24 @@ mod tests {
             Some(d(1_500))
         );
 
+        // The payday spent the live excess, so the plan needs money to invest.
+        let checking = account::by_code(&db, "CHK", Kind::Cash).unwrap().unwrap();
+        txn::insert(
+            &db,
+            &txn::NewTxn {
+                date: today,
+                cents: d(2_000),
+                account_id: checking.id,
+                description: "deposit".to_string(),
+                recurring_txn_id: None,
+            },
+        )
+        .unwrap();
         unpin(&db).unwrap();
 
         let line = split_line(&db, "Investment").amount(&computed(&db, today).lines);
-        assert_eq!(invested(&db, today).unwrap_or(Cents::ZERO), line);
+        assert_eq!(line, d(600));
+        assert_eq!(invested(&db, today), Some(line));
     }
 
     /// Off the live balance the payday is its own excess spent, and no figure
