@@ -244,9 +244,18 @@ pub const STATUS_TTL: Duration = Duration::from_secs(4);
 /// empty list is the same state whichever list it is.
 const NOTHING_SELECTED: &str = "nothing selected";
 
-/// One queued worksheet: the container it opens on, the date its transfer
-/// was written for, its pot, and the shares it opens with.
-type WorksheetPrefill = (AccountId, NaiveDate, Cents, Vec<(GoalId, Cents)>);
+/// One queued worksheet.
+struct WorksheetPrefill {
+    container: AccountId,
+    /// The date its transfer was written for.
+    date: NaiveDate,
+    pot: Cents,
+    /// What each line opens at.
+    shares: Vec<(GoalId, Cents)>,
+    /// What `w` divides by. Apart from `shares` because a short plug opens
+    /// some goals at zero, and those still weigh what they asked.
+    weights: Vec<(GoalId, Cents)>,
+}
 
 /// The whole application: which screen is showing, what was last queried, and
 /// what the status line says.

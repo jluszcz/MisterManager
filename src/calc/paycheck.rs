@@ -237,7 +237,7 @@ pub fn per_paycheck_over_years(total: Cents, periods_per_year: i64, years: i64) 
 pub struct Ask {
     pub cents: Cents,
     /// [`Paydays::through`] the goal's date, this paycheck included, or `None`
-    /// for an undated goal.
+    /// for a goal that asks nothing.
     pub paychecks: Option<i64>,
 }
 
@@ -253,7 +253,9 @@ pub struct Ask {
 /// 1. Goals on their last paycheck, smallest ask first. Each asks for all it
 ///    lacks, so an ask met is a goal completed, and that order completes the
 ///    most of them. What is left once the next no longer fits is `pro_rata`
-///    over the rest of these.
+///    over the rest of these. An overdue goal is one of them: it still lacks
+///    the money, and nothing is gained by making it wait behind a date that
+///    has yet to pass.
 /// 2. Goals with one more paycheck after this one, by `pro_rata`. Each asks
 ///    for half of what it lacks, so there is no completing one to favour.
 /// 3. Every other goal, by `pro_rata`, which scales each to the same fraction
@@ -262,6 +264,9 @@ pub struct Ask {
 /// A zero ask stays zero in both branches -- an undated goal has no runway to
 /// divide and a met one needs nothing, and neither should be handed money
 /// just because there is some.
+///
+/// No share passes its ask, because the plug and every ask are whole dollars:
+/// `pro_rata` rounds a share up by less than the dollar it is short.
 ///
 /// The shares come back in the order the asks came in.
 pub fn fit(pot: Cents, asks: &[(i64, Ask)]) -> Result<Vec<(i64, Cents)>> {

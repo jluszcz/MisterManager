@@ -208,15 +208,16 @@ pub fn spread_asks(db: &Db, today: NaiveDate, paydays: Paydays) -> Result<Asks> 
         let by = funding.goal.goal_date.map(|date| date.max(year_ahead));
         level += crate::calc::per_paycheck(funding.current, funding.target, by, today, paydays)?
             .unwrap_or(Cents::ZERO);
-        let ask = crate::savings::paycheck_ask(funding, today, paydays)?;
-        let paychecks = funding
-            .goal
-            .goal_date
-            .map(|date| paydays.through(today, date))
-            .transpose()?;
-        let ask = crate::calc::Ask {
-            cents: ask.unwrap_or(Cents::ZERO),
-            paychecks,
+        let asked = crate::savings::paycheck_ask(funding, today, paydays)?;
+        let ask = match (asked, funding.goal.goal_date) {
+            (Some(cents), Some(date)) => crate::calc::Ask {
+                cents,
+                paychecks: Some(paydays.through(today, date)?),
+            },
+            _ => crate::calc::Ask {
+                cents: Cents::ZERO,
+                paychecks: None,
+            },
         };
         priced.push((funding.goal.clone(), ask));
     }
@@ -1689,6 +1690,39 @@ mod tests {
                 ("Dropbox".to_string(), Cents::ZERO),
                 ("Bike".to_string(), Cents::from_dollars(600)),
             ]
+        );
+    }
+
+    /// An overdue goal is on its last paycheck rather than past it, which is
+    /// what has `calc::fit` serve it with the goals due now.
+    #[test]
+    fn an_overdue_goal_asks_as_one_on_its_last_paycheck() {
+        let (db, savings, _) = configured();
+        let id = goal::insert(
+            &db,
+            &NewGoal {
+                name: "Bike".to_string(),
+                container_account_id: savings,
+                base_cents: Cents::from_dollars(600),
+                goal_date: Some(day(2026, 7, 5)),
+                recurring_goal_id: None,
+                interest_eligible: true,
+                sort: 0,
+                taxed: false,
+                floating: false,
+                note: None,
+            },
+        )
+        .unwrap();
+
+        let asks = spread_asks(&db, day(2026, 8, 22), Paydays::Cadence(26)).unwrap();
+        let (_, ask) = asks.priced().iter().find(|(g, _)| g.id == id).unwrap();
+        assert_eq!(
+            *ask,
+            crate::calc::Ask {
+                cents: Cents::from_dollars(600),
+                paychecks: Some(1),
+            }
         );
     }
 

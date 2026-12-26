@@ -4,7 +4,7 @@
 //! dozens of deletions -- and a payday runs the modal once per container,
 //! which is why `open_next_worksheet` is a queue rather than a single open.
 
-use super::{Account, App, week_step};
+use super::{Account, App, WorksheetPrefill, week_step};
 use crate::db::{GoalId, account, goal};
 use crate::goal as goal_engine;
 use crate::money::Cents;
@@ -141,7 +141,13 @@ impl App {
         if queue.is_empty() {
             return Ok(());
         }
-        let (container, date, pot, shares) = queue.remove(0);
+        let WorksheetPrefill {
+            container,
+            date,
+            pot,
+            shares,
+            weights,
+        } = queue.remove(0);
         let mut prefill = Vec::new();
         for g in goal::list_with_balances(&self.db, container)? {
             prefill.push((g.goal.id, g.goal.name, Cents::ZERO));
@@ -155,6 +161,7 @@ impl App {
         );
         sheet.set_amount(pot);
         sheet.set_lines(&shares);
+        sheet.set_weights(&weights);
         self.modal = Some(Modal::Worksheet(sheet));
         self.pending_worksheets = queue;
         Ok(())
