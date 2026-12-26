@@ -721,8 +721,8 @@ mod tests {
         );
     }
 
-    /// What the plug moves is divided by `calc::fit`, which scales every goal
-    /// to the same fraction of what it asked when the money will not stretch.
+    /// What the plug moves is divided by `calc::fit`, which leaves some goals
+    /// with less than they asked when the money will not stretch.
     /// Nothing else on the screen says that is about to happen: the line's own
     /// figure is correct, and each goal's `$/Pay` is on another screen
     /// entirely.

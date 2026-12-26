@@ -148,14 +148,14 @@ pub fn spread_goals(db: &Db, reading: Reading) -> Result<Vec<Goal>> {
 /// constructor, and it reads [`Reading::Strict`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Asks {
-    priced: Vec<(Goal, Cents)>,
+    priced: Vec<(Goal, crate::calc::Ask)>,
     level: Cents,
 }
 
 impl Asks {
-    /// Each goal and what it asks of this paycheck, in the order the Savings
-    /// screen lists them.
-    pub fn priced(&self) -> &[(Goal, Cents)] {
+    /// Each goal, what it asks of this paycheck and how many it has left, in
+    /// the order the Savings screen lists them.
+    pub fn priced(&self) -> &[(Goal, crate::calc::Ask)] {
         &self.priced
     }
 
@@ -173,7 +173,7 @@ impl Asks {
 
     /// The sum [`unmet_asks`] measures the Goals line against.
     pub fn total(&self) -> Cents {
-        self.priced.iter().map(|(_, ask)| *ask).sum()
+        self.priced.iter().map(|(_, ask)| ask.cents).sum()
     }
 
     /// The container this set spreads into, the answer [`spread_container`]
@@ -209,7 +209,16 @@ pub fn spread_asks(db: &Db, today: NaiveDate, paydays: Paydays) -> Result<Asks> 
         level += crate::calc::per_paycheck(funding.current, funding.target, by, today, paydays)?
             .unwrap_or(Cents::ZERO);
         let ask = crate::savings::paycheck_ask(funding, today, paydays)?;
-        priced.push((funding.goal.clone(), ask.unwrap_or(Cents::ZERO)));
+        let paychecks = funding
+            .goal
+            .goal_date
+            .map(|date| paydays.through(today, date))
+            .transpose()?;
+        let ask = crate::calc::Ask {
+            cents: ask.unwrap_or(Cents::ZERO),
+            paychecks,
+        };
+        priced.push((funding.goal.clone(), ask));
     }
     Ok(Asks { priced, level })
 }
@@ -1670,7 +1679,7 @@ mod tests {
             .unwrap()
             .priced()
             .iter()
-            .map(|(g, ask)| (g.name.clone(), *ask))
+            .map(|(g, ask)| (g.name.clone(), ask.cents))
             .collect();
 
         assert_eq!(

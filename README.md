@@ -162,6 +162,10 @@ housing is paid first and the line that gave way carries the gap beside it. The 
 checking balance at Paycheck-Eve, so a scrubbed plan names its date beside `Excess (Actual)`, and
 `t` and `p` act on the figures shown rather than on the derived date.
 
+**When the `Goals` line cannot cover what its goals ask**, `t` prefills the nearest deadlines first:
+goals on their last paycheck, smallest first so that as many as possible are completed, then goals
+with one more paycheck to come, then the rest in proportion to what they ask.
+
 ### `6` Recurring Goals
 
 The table each round of goals is created from. `s` opens the picker, where `Space` toggles an entry

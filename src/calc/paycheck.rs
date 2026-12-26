@@ -2,6 +2,7 @@ use super::schedule::{self, Step};
 use crate::money::Cents;
 use anyhow::Result;
 use chrono::{Datelike, Days, Months, NaiveDate};
+use std::collections::HashMap;
 
 /// The workbook's `Biweekly()` lambda: a monthly amount spread over the
 /// year's pay periods, rounded up to a whole dollar.
@@ -231,27 +232,86 @@ pub fn per_paycheck_over_years(total: Cents, periods_per_year: i64, years: i64) 
     Ok(Cents(super::div_ceil(total.0, periods * 100)? * 100))
 }
 
+/// What one goal asks of a paycheck, and how many paychecks it has left to ask.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct Ask {
+    pub cents: Cents,
+    /// [`Paydays::through`] the goal's date, this paycheck included, or `None`
+    /// for an undated goal.
+    pub paychecks: Option<i64>,
+}
+
 /// Fit a set of per-paycheck asks into the money there is.
 ///
 /// Under-subscribed, every ask is met in full and the difference is left over
 /// -- deliberately, because that remainder is money the owner places by hand
-/// rather than money the prefill should find a home for. Over-subscribed,
-/// `pro_rata` divides the pot by the asks, which scales every goal to the
-/// same fraction of what it wanted and leaves nothing over.
+/// rather than money the prefill should find a home for.
 ///
-/// Weighting by the ask rather than by the raw shortfall is what makes a
-/// deadline count: a goal due next paycheck asks for all of what it lacks,
-/// while one due in three years asks for a thirtieth of a larger number.
+/// Over-subscribed, the goals with the least time to make a shortfall up are
+/// served first, and nothing is left over:
+///
+/// 1. Goals on their last paycheck, smallest ask first. Each asks for all it
+///    lacks, so an ask met is a goal completed, and that order completes the
+///    most of them. What is left once the next no longer fits is `pro_rata`
+///    over the rest of these.
+/// 2. Goals with one more paycheck after this one, by `pro_rata`. Each asks
+///    for half of what it lacks, so there is no completing one to favour.
+/// 3. Every other goal, by `pro_rata`, which scales each to the same fraction
+///    of what it wanted.
 ///
 /// A zero ask stays zero in both branches -- an undated goal has no runway to
 /// divide and a met one needs nothing, and neither should be handed money
 /// just because there is some.
-pub fn fit(pot: Cents, asks: &[(i64, Cents)]) -> Result<Vec<(i64, Cents)>> {
-    let total: i64 = asks.iter().map(|(_, c)| c.0).sum();
-    if total <= pot.0 {
-        return Ok(asks.to_vec());
+///
+/// The shares come back in the order the asks came in.
+pub fn fit(pot: Cents, asks: &[(i64, Ask)]) -> Result<Vec<(i64, Cents)>> {
+    let total: Cents = asks.iter().map(|(_, ask)| ask.cents).sum();
+    if total <= pot {
+        return Ok(asks.iter().map(|(id, ask)| (*id, ask.cents)).collect());
     }
-    super::pro_rata(pot, asks)
+
+    // Out of the tiers altogether, because `pro_rata` hands the whole pot to
+    // the first bucket when none of them weighs anything.
+    let asking = |tier: fn(Option<i64>) -> bool| -> Vec<(i64, Cents)> {
+        asks.iter()
+            .filter(|(_, ask)| ask.cents != Cents::ZERO && tier(ask.paychecks))
+            .map(|(id, ask)| (*id, ask.cents))
+            .collect()
+    };
+    let mut left = pot;
+    let mut shares: HashMap<i64, Cents> = HashMap::new();
+
+    let mut last = asking(|paychecks| paychecks == Some(1));
+    // Stable, so equal asks keep the order they came in.
+    last.sort_by_key(|(_, cents)| *cents);
+    let mut unmet = Vec::new();
+    for (id, cents) in last {
+        // Ascending, so once one does not fit none after it does.
+        if cents <= left {
+            shares.insert(id, cents);
+            left = left - cents;
+        } else {
+            unmet.push((id, cents));
+        }
+    }
+
+    let next = asking(|paychecks| paychecks == Some(2));
+    let later = asking(|paychecks| !matches!(paychecks, Some(1 | 2)));
+    for tier in [unmet, next, later] {
+        let wanted: Cents = tier.iter().map(|(_, cents)| *cents).sum();
+        let given = if wanted <= left {
+            tier
+        } else {
+            super::pro_rata(left, &tier)?
+        };
+        left = left - given.iter().map(|(_, cents)| *cents).sum::<Cents>();
+        shares.extend(given);
+    }
+
+    Ok(asks
+        .iter()
+        .map(|(id, _)| (*id, shares.get(id).copied().unwrap_or(Cents::ZERO)))
+        .collect())
 }
 
 /// `EOMONTH(date, 0) + 1` — the first day of the month after `date`.
@@ -292,10 +352,75 @@ mod tests {
         assert_eq!(year_ahead(day(2028, 2, 29)), day(2029, 2, 28));
     }
 
-    fn asks(v: &[(i64, i64)]) -> Vec<(i64, Cents)> {
+    fn shares(v: &[(i64, i64)]) -> Vec<(i64, Cents)> {
         v.iter()
             .map(|(id, d)| (*id, Cents::from_dollars(*d)))
             .collect()
+    }
+
+    /// `(id, dollars asked, paychecks left)`.
+    fn due(v: &[(i64, i64, i64)]) -> Vec<(i64, Ask)> {
+        v.iter()
+            .map(|(id, d, paychecks)| {
+                let ask = Ask {
+                    cents: Cents::from_dollars(*d),
+                    paychecks: Some(*paychecks),
+                };
+                (*id, ask)
+            })
+            .collect()
+    }
+
+    /// Asks from goals far enough out that none is served before another.
+    fn asks(v: &[(i64, i64)]) -> Vec<(i64, Ask)> {
+        due(&v.iter().map(|(id, d)| (*id, *d, 10)).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn a_shortfall_falls_on_the_goals_with_the_most_paychecks_left() {
+        let asks = due(&[(1, 300, 10), (2, 200, 2), (3, 400, 1), (4, 100, 5)]);
+        let fitted = |pot| fit(Cents::from_dollars(pot), &asks).unwrap();
+
+        // 700 leaves 100 over the first two tiers, split 3:1.
+        assert_eq!(fitted(700), shares(&[(1, 75), (2, 200), (3, 400), (4, 25)]));
+        assert_eq!(fitted(500), shares(&[(1, 0), (2, 100), (3, 400), (4, 0)]));
+        assert_eq!(fitted(250), shares(&[(1, 0), (2, 0), (3, 250), (4, 0)]));
+    }
+
+    /// Pro rata would finish none of these.
+    #[test]
+    fn goals_on_their_last_paycheck_are_completed_smallest_first() {
+        let asks = due(&[(1, 600, 1), (2, 100, 1), (3, 300, 1), (4, 50, 2)]);
+        let out = fit(Cents::from_dollars(500), &asks).unwrap();
+        assert_eq!(out, shares(&[(1, 100), (2, 100), (3, 300), (4, 0)]));
+    }
+
+    /// The remainder no last-paycheck goal can be finished with is still
+    /// theirs, ahead of a goal that has another paycheck to come.
+    #[test]
+    fn what_completes_no_goal_is_shared_by_those_on_their_last_paycheck() {
+        let asks = due(&[(1, 600, 1), (2, 100, 1), (3, 300, 1), (4, 50, 2)]);
+        let out = fit(Cents::from_dollars(190), &asks).unwrap();
+        assert_eq!(out, shares(&[(1, 60), (2, 100), (3, 30), (4, 0)]));
+    }
+
+    #[test]
+    fn goals_with_two_paychecks_left_share_a_shortfall_by_their_asks() {
+        let asks = due(&[(1, 300, 2), (2, 100, 2), (3, 500, 3)]);
+        let out = fit(Cents::from_dollars(200), &asks).unwrap();
+        assert_eq!(out, shares(&[(1, 150), (2, 50), (3, 0)]));
+    }
+
+    #[test]
+    fn an_undated_goal_is_given_nothing_by_a_payday_that_is_short() {
+        let mut asks = due(&[(1, 300, 1)]);
+        let undated = Ask {
+            cents: Cents::ZERO,
+            paychecks: None,
+        };
+        asks.insert(0, (2, undated));
+        let out = fit(Cents::from_dollars(100), &asks).unwrap();
+        assert_eq!(out, shares(&[(2, 0), (1, 100)]));
     }
 
     /// The behaviour the owner asked for: take what the goals ask, and leave
@@ -303,7 +428,7 @@ mod tests {
     #[test]
     fn asks_that_fit_are_met_in_full_and_leave_the_rest() {
         let out = fit(Cents::from_dollars(1_000), &asks(&[(1, 300), (2, 200)])).unwrap();
-        assert_eq!(out, asks(&[(1, 300), (2, 200)]));
+        assert_eq!(out, shares(&[(1, 300), (2, 200)]));
         let allocated: i64 = out.iter().map(|(_, c)| c.0).sum();
         assert_eq!(Cents::from_dollars(1_000).0 - allocated, 50_000);
     }
@@ -312,15 +437,15 @@ mod tests {
     #[test]
     fn asks_that_exactly_exhaust_the_pot_are_met_in_full() {
         let out = fit(Cents::from_dollars(500), &asks(&[(1, 300), (2, 200)])).unwrap();
-        assert_eq!(out, asks(&[(1, 300), (2, 200)]));
+        assert_eq!(out, shares(&[(1, 300), (2, 200)]));
     }
 
-    /// Over-subscribed, everyone takes the same haircut and the pot is spent
-    /// to the dollar.
+    /// Over-subscribed with no deadline near, everyone takes the same haircut
+    /// and the pot is spent to the dollar.
     #[test]
     fn asks_that_do_not_fit_are_scaled_to_the_pot() {
         let out = fit(Cents::from_dollars(500), &asks(&[(1, 750), (2, 250)])).unwrap();
-        assert_eq!(out, asks(&[(1, 375), (2, 125)]));
+        assert_eq!(out, shares(&[(1, 375), (2, 125)]));
         assert_eq!(out.iter().map(|(_, c)| c.0).sum::<i64>(), 50_000);
     }
 

@@ -13,7 +13,7 @@ use anyhow::{Result, ensure};
 pub use interest::pro_rata;
 pub use month::Month;
 pub use paycheck::{
-    Paydays, biweekly, fit, month_end_projection, per_paycheck, per_paycheck_over_years,
+    Ask, Paydays, biweekly, fit, month_end_projection, per_paycheck, per_paycheck_over_years,
     period_days, year_ahead,
 };
 pub use tax::{pretax, tax};

@@ -399,12 +399,13 @@ the code. The same rule governs each module `AGENTS.md` against the code beneath
   is all of them, so the plug still has a container. **It is not `unclaimed_goals`**, which the
   destination chooser offers in full; don't collapse the two.
 - **A payday prefills what each goal asks and leaves the rest unallocated on purpose.** The ask is
-  `savings::paycheck_ask` (the `$/Pay` figure), fitted by `calc::fit`. **Only the plug is priced
-  this way**: a line naming a goal hands it the waterfall's own figure. **`transfer::spread_asks`
-  reads the set and its pricing in one go**, and `Asks` is the only thing `plan` accepts, so a set
-  assembled any other way cannot place a payday. **`transfer::unmet_asks` is the one place a payday
-  is called under-funded**, and both sinks read the asks themselves rather than through
-  `transfer::plan`, which fails on exactly the payday that row exists for.
+  `savings::paycheck_ask` (the `$/Pay` figure), fitted by `calc::fit`, which on a short payday
+  serves the goals with one or two paychecks left first. **Only the plug is priced this way**: a
+  line naming a goal hands it the waterfall's own figure. **`transfer::spread_asks` reads the set
+  and its pricing in one go**, and `Asks` is the only thing `plan` accepts, so a set assembled any
+  other way cannot place a payday. **`transfer::unmet_asks` is the one place a payday is called
+  under-funded**, and both sinks read the asks themselves rather than through `transfer::plan`,
+  which fails on exactly the payday that row exists for.
 - **Two lines may name one goal, and the prefill adds rather than replaces** —
   `tui::app::add_share` merges them as `transfer::plan` does, because `Worksheet::set_lines`
   resolves one line per goal and a second entry would be dropped.
