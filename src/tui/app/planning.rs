@@ -8,15 +8,17 @@
 use super::{
     App, DUPLICATE_SCAN_DAYS, Move, NOTHING_SELECTED, WorksheetPrefill, add_share, destination,
 };
+use crate::db::account::{Group, Kind};
 use crate::db::setting::{self, key};
-use crate::db::{GoalId, account, bill, goal, split_profile};
-use crate::gate::{self, Gate, Names, Priority};
+use crate::db::{AccountId, GoalId, SplitId, account, bill, goal, split, split_profile};
+use crate::gate::{self, Gate, Priority};
 use crate::money::Cents;
-use crate::plan_line::{Destination, Line};
+use crate::plan_line::{Destination, Line, Names};
+use crate::rate::BasisPoints;
 use crate::tui::cursor;
 use crate::tui::form::ValueForm;
 use crate::tui::modal::{Confirm, Modal, ValueTarget};
-use crate::tui::planning::{self as planning_screen, BillForm, Target, TransferConfirm};
+use crate::tui::planning::{self as planning_screen, BillForm, SplitForm, Target, TransferConfirm};
 use crate::tui::search::{self, Search};
 use crate::{calc, plan, transfer};
 use anyhow::{Context, Result, bail};
@@ -34,25 +36,30 @@ const COUNTABLE_ROWS: &str =
 impl App {
     pub(super) fn planning_key(&mut self, key: KeyEvent) -> Result<()> {
         if let Some(direction) = Move::from_key(key) {
-            return self.move_gate(direction);
+            return self.move_selected(direction);
         }
         if cursor::scroll_key(&mut self.planning, key.code) {
             return Ok(());
         }
-        // The Split block's own rows take `←`/`→`, `a` and `d` for the split
-        // profile; everywhere else `a` and `d` add and delete bills.
-        let in_split = self
-            .planning
-            .selected_target()
-            .is_some_and(Target::in_split_block);
+        // In the Split block `a` and `d` act on the profile from the heading
+        // and on the splits from the rows under it; everywhere else on bills.
+        let target = self.planning.selected_target();
+        let in_split = target.is_some_and(Target::in_split_block);
         match key.code {
             KeyCode::Left if in_split => self.cycle_split_profile(false)?,
             KeyCode::Right if in_split => self.cycle_split_profile(true)?,
             KeyCode::Char('e') => self.open_value_edit()?,
-            KeyCode::Char('a') if in_split => self.open_new_split_profile(),
+            KeyCode::Char('a') if target == Some(Target::SplitProfile) => {
+                self.open_new_split_profile()
+            }
+            KeyCode::Char('a') if in_split => self.modal = Some(Modal::Split(SplitForm::add())),
             KeyCode::Char('a') => self.modal = Some(Modal::Bill(BillForm::add())),
-            KeyCode::Char('d') if in_split => self.open_split_profile_delete()?,
-            KeyCode::Char('d') => self.open_bill_delete()?,
+            KeyCode::Char('d') => match target {
+                Some(Target::SplitProfile) => self.open_split_profile_delete()?,
+                Some(Target::Split(id)) => self.open_split_delete(id)?,
+                Some(Target::GoalsSplit) => self.status = "Goals cannot be deleted".to_string(),
+                _ => self.open_bill_delete()?,
+            },
             KeyCode::Char('p') => self.pin()?,
             KeyCode::Char('P') => self.unpin()?,
             KeyCode::Char('t') => self.open_plan_transfers()?,
@@ -96,7 +103,10 @@ impl App {
             self.status = format!("{} already {carry} matching rows", transfer::joined(&days));
         }
         self.modal = Some(Modal::PlanTransfers(TransferConfirm::new(
-            rows, self.today, date,
+            rows,
+            Names::load(&self.db)?,
+            self.today,
+            date,
         )));
         Ok(())
     }
@@ -165,9 +175,10 @@ impl App {
             let mut shares: Vec<(GoalId, Cents)> = Vec::new();
             let mut weights: Vec<(GoalId, Cents)> = Vec::new();
             for (line, amount) in lines {
-                match line.destination() {
-                    Destination::Goal(key) => {
-                        if let Some(id) = setting::get(&self.db, key)? {
+                let destination = line.destination();
+                match destination {
+                    Destination::Goal(_) | Destination::Split(_) => {
+                        if let Some(id) = self.named_goal(destination)? {
                             add_share(&mut shares, id, *amount);
                             add_share(&mut weights, id, *amount);
                         }
@@ -192,11 +203,10 @@ impl App {
                             }
                         }
                     }
-                    Destination::Account(_) => {}
                 }
             }
             // A row with no goal- or spread-backed line at all -- every line
-            // landing in `to` is account-destination -- has nothing for a
+            // landing in `to` is a split naming the account itself -- has nothing for a
             // worksheet to allocate; queuing one would open a container with
             // no goals and the whole pot sitting in `remaining`.
             if !shares.is_empty() {
@@ -214,8 +224,21 @@ impl App {
         Ok(out)
     }
 
+    /// The goal a destination names, if it names one: `None` for the plug, for
+    /// a withdrawal, and for a split that lands in an account.
+    fn named_goal(&self, destination: Destination) -> Result<Option<GoalId>> {
+        match destination {
+            Destination::Goal(key) => setting::get(&self.db, key),
+            Destination::Split(id) => Ok(match split::get(&self.db, id)?.destination {
+                split::Destination::Goal(goal) => Some(goal),
+                split::Destination::Account(_) | split::Destination::Withdrawal => None,
+            }),
+            Destination::Spread => Ok(None),
+        }
+    }
+
     /// `e` on Planning: a constant is typed into a one-field form, a
-    /// destination is chosen from the goals that exist.
+    /// destination is chosen from a list.
     ///
     /// `Planning::selected` only ever returns a row carrying one or the
     /// other, so the row's own values come out together with it or not at
@@ -235,6 +258,13 @@ impl App {
                 let found = bill::get(&self.db, id)?;
                 self.modal = Some(Modal::Bill(BillForm::edit(&found)));
             }
+            Some((Some(planning_screen::Editable::Constant(Target::Split(id))), _, _)) => {
+                let (found, share) = self.split_and_share(id)?;
+                self.modal = Some(Modal::Split(SplitForm::edit(&found, share)));
+            }
+            Some((Some(planning_screen::Editable::Constant(Target::GoalsSplit)), _, _)) => {
+                self.status = "Goals takes what the splits leave".to_string();
+            }
             Some((Some(planning_screen::Editable::Constant(Target::Gate(gate))), _, _)) => {
                 self.open_destination(Line::Gate(gate))?
             }
@@ -252,7 +282,7 @@ impl App {
                 // A percentage and a count of pay periods open the same
                 // modal a target does, and only one of the three is money.
                 // Every label reaching here is the app's own word for the
-                // constant and was never masked, so it is drawn as it is.
+                // constant, so it is drawn as it is.
                 let label = label.trim().to_string();
                 let form = if target.is_money() {
                     ValueForm::money(label, &prefill)
@@ -268,12 +298,38 @@ impl App {
         Ok(())
     }
 
-    /// Move the selected gate one place in the priority order.
-    fn move_gate(&mut self, direction: Move) -> Result<()> {
-        let Some(Target::Gate(gate)) = self.planning.selected_target() else {
-            self.status = "only a gate has a place to move".to_string();
+    /// Move the selected gate or split one place in its list.
+    fn move_selected(&mut self, direction: Move) -> Result<()> {
+        match self.planning.selected_target() {
+            Some(Target::Gate(gate)) => self.move_gate(gate, direction),
+            Some(Target::Split(id)) => self.move_split(id, direction),
+            _ => {
+                self.status = "only a gate or a split has a place to move".to_string();
+                Ok(())
+            }
+        }
+    }
+
+    /// The list is every profile's, so the move is too; the shares stay with
+    /// their splits.
+    fn move_split(&mut self, id: SplitId, direction: Move) -> Result<()> {
+        let ids: Vec<SplitId> = split::list(&self.db)?.into_iter().map(|s| s.id).collect();
+        let Some(to) = direction.within(&ids, id)? else {
             return Ok(());
         };
+        split::reorder(&self.db, id, to)?;
+        self.reload()
+    }
+
+    /// A split, and what the active profile gives it.
+    fn split_and_share(&self, id: SplitId) -> Result<(split::Split, BasisPoints)> {
+        split::shares(&self.db, split_profile::active(&self.db)?.id)?
+            .into_iter()
+            .find(|(split, _)| split.id == id)
+            .with_context(|| format!("no split with id {id}"))
+    }
+
+    fn move_gate(&mut self, gate: Gate, direction: Move) -> Result<()> {
         let order = setting::get_or(&self.db, gate::PRIORITY, Priority::default())?;
         let Some(to) = direction.within(order.gates(), gate)? else {
             return Ok(());
@@ -344,7 +400,9 @@ impl App {
         transfer::spread_asks(&self.db, self.today, self.paydays()?)
     }
 
-    /// The goals this line could point at, with the withdrawal among them.
+    /// The places this line could point at, with the withdrawal among them:
+    /// goals, and for a split the open cash accounts too, less the ones in the
+    /// Checking band, which is where the money leaves from.
     ///
     /// Every open goal, not the ones in some container the line already
     /// favours: which container a line lands in is a consequence of the goal
@@ -369,17 +427,33 @@ impl App {
         // `offered` holds open goals, and a line pointing at a goal that has
         // since been closed still points somewhere real. The list has to open
         // on it, or a stray `Enter` clears a destination nobody questioned.
-        let current = match line.destination() {
-            Destination::Goal(key) => match setting::get(&self.db, key)? {
-                Some(id) => goal::get(&self.db, id)?.map(offer),
-                None => None,
-            },
-            _ => None,
+        let current = match self.named_goal(line.destination())? {
+            Some(id) => goal::get(&self.db, id)?.map(offer),
+            None => None,
         };
         let goal = current.as_ref().map(|o| o.name.clone());
-        let mut chooser = destination::Chooser::new(line, offered, current);
-        if let Some(gate) = line.gate() {
-            chooser = chooser.for_gate(Names::load(&self.db)?.drawn(gate), goal.as_deref());
+        let label = Names::load(&self.db)?.drawn(line);
+        let mut chooser = destination::Chooser::new(line, label, offered, current);
+        if line.gate().is_some() {
+            chooser = chooser.for_gate(goal.as_deref());
+        }
+        if let Destination::Split(id) = line.destination() {
+            let current = match split::get(&self.db, id)?.destination {
+                split::Destination::Account(account) => Some(account),
+                split::Destination::Goal(_) | split::Destination::Withdrawal => None,
+            };
+            // The band rather than `account::checking`, which errors on a
+            // band holding none or several -- a state the screen explains.
+            // The one already named stays, for the list to open on.
+            let offered = accounts
+                .iter()
+                .filter(|a| {
+                    Some(a.id) == current
+                        || (a.kind == Kind::Cash && !a.archived && a.group != Group::Checking)
+                })
+                .map(|a| (a.id, a.name.as_str().to_string()))
+                .collect();
+            chooser = chooser.with_accounts(offered, current).naming(accounts);
         }
         self.modal = Some(Modal::Destination(chooser));
         Ok(())
@@ -410,7 +484,7 @@ impl App {
             KeyCode::Char('/') => chooser.begin_search(),
             KeyCode::Char('e') => {
                 if let Some(gate) = chooser.line().gate() {
-                    let names = Names::load(&self.db)?;
+                    let names = gate::Names::load(&self.db)?;
                     self.modal = Some(Modal::Value(
                         ValueTarget::Planning(Target::Gate(gate)),
                         ValueForm::name("Gate", names.of(gate)),
@@ -422,7 +496,8 @@ impl App {
         Ok(())
     }
 
-    /// Write the chosen goal's **id** under this line's key, or clear it.
+    /// Write the chosen **id** under this line's key or onto its split, or
+    /// clear it.
     ///
     /// The id, never the name: goal names are not unique, and the whole
     /// reason this is a list is that what the owner picked is a specific row
@@ -433,18 +508,38 @@ impl App {
         };
         let line = chooser.line();
         let chosen = chooser.selected().cloned();
-        let Destination::Goal(key) = line.destination() else {
-            bail!("{} holds no goal to point", line.label());
-        };
         let names = Names::load(&self.db)?;
+        let point_at = |goal: Option<GoalId>| match line.destination() {
+            Destination::Goal(key) => match goal {
+                Some(id) => setting::set(&self.db, key, id),
+                None => setting::clear(&self.db, key),
+            },
+            Destination::Split(id) => {
+                let to = goal.map_or(split::Destination::Withdrawal, split::Destination::Goal);
+                split::set_destination(&self.db, id, to)
+            }
+            Destination::Spread => bail!("{} holds no goal to point", names.drawn(line)),
+        };
+        let point_at_account = |account: AccountId| match line.destination() {
+            Destination::Split(id) => {
+                split::set_destination(&self.db, id, split::Destination::Account(account))
+            }
+            Destination::Goal(_) | Destination::Spread => {
+                bail!("{} cannot land in an account", names.drawn(line))
+            }
+        };
         let status = match chosen {
             None => return self.nothing_selected(),
             Some(destination::Choice::Unset) => {
-                setting::clear(&self.db, key)?;
+                point_at(None)?;
                 match line.gate() {
-                    Some(gate) => format!("{} gate off", names.drawn(gate)),
-                    None => format!("{} now leaves the tracked system", line.label()),
+                    Some(_) => format!("{} gate off", names.drawn(line)),
+                    None => format!("{} now leaves the tracked system", names.drawn(line)),
                 }
+            }
+            Some(destination::Choice::Account { id, name, .. }) => {
+                point_at_account(id)?;
+                format!("{} → {}", names.drawn(line), crate::demo::text(&name))
             }
             Some(destination::Choice::Goal { id, name, .. }) => {
                 // Each gate draws what its goal needs, so two on one goal would
@@ -452,14 +547,16 @@ impl App {
                 if let Some(gate) = line.gate() {
                     for other in Gate::ALL {
                         if other != gate && setting::get(&self.db, other.key())? == Some(id) {
-                            self.status =
-                                format!("the {} gate already names that goal", names.drawn(other));
+                            self.status = format!(
+                                "the {} gate already names that goal",
+                                names.drawn(Line::Gate(other))
+                            );
                             return Ok(());
                         }
                     }
                 }
-                setting::set(&self.db, key, id)?;
-                format!("{} → {}", line.drawn(&names), crate::demo::text(&name))
+                point_at(Some(id))?;
+                format!("{} → {}", names.drawn(line), crate::demo::text(&name))
             }
         };
         self.close_modal();
@@ -508,6 +605,53 @@ impl App {
         self.reload()
     }
 
+    /// Name and share are checked before either is written, and written
+    /// together, so a refusal leaves the split as it was and the form open.
+    pub(super) fn commit_split(&mut self) -> Result<()> {
+        let Some(Modal::Split(form)) = &self.modal else {
+            return Ok(());
+        };
+        let edit = form.commit()?;
+        let editing = form.editing;
+        let profile = split_profile::active(&self.db)?.id;
+        let mut shares = split::shares(&self.db, profile)?;
+        let at = shares
+            .iter()
+            .position(|(split, _)| Some(split.id) == editing);
+        let own = editing.zip(at).map(|(id, index)| Line::Split { id, index });
+        let name = plan::check_line_name(&self.db, &edit.name, own)?;
+        if let Some(at) = at {
+            shares[at].0.name = name.clone();
+            shares[at].1 = edit.share;
+        }
+        // Masked, because a refusal lists them on the status line.
+        let mut set: Vec<(String, BasisPoints)> = shares
+            .into_iter()
+            .map(|(split, share)| (crate::demo::text(&split.name).into_owned(), share))
+            .collect();
+        if editing.is_none() {
+            set.push((crate::demo::text(&name).into_owned(), edit.share));
+        }
+        plan::check_shares(&set)?;
+        self.db.transaction(|db| {
+            let id = match editing {
+                Some(id) => {
+                    split::rename(db, id, &name)?;
+                    id
+                }
+                None => split::insert(db, &name)?,
+            };
+            split::set_share(db, profile, id, edit.share)
+        })?;
+        self.status = format!(
+            "{} {}%",
+            crate::demo::text(&name),
+            edit.share.exact_percent()
+        );
+        self.close_modal();
+        self.reload()
+    }
+
     /// Step the active split profile to the next (`forward`) or previous one
     /// by creation order, wrapping, and redraw the waterfall over it. The
     /// switch is live: `t` and the report read the same profile.
@@ -546,15 +690,14 @@ impl App {
         let Some(Modal::Value(ValueTarget::NewSplitProfile, form)) = &self.modal else {
             return Ok(());
         };
-        let shares = split_profile::active(&self.db)?.shares;
         // Refused before the modal closes, so a taken name keeps the form.
-        split_profile::insert_active(&self.db, form.value(), shares)?;
+        split_profile::insert_active(&self.db, form.value())?;
         self.status = format!("{} added", crate::demo::text(form.value().trim()));
         self.close_modal();
         self.reload()
     }
 
-    /// `d` on the Split block deletes the profile the screen is showing,
+    /// `d` on the Split heading deletes the profile the screen is showing,
     /// after a confirmation naming its shares. The last one is refused here
     /// rather than in the dialog, which would otherwise ask a question whose
     /// only answer is an error.
@@ -568,14 +711,14 @@ impl App {
             .into_iter()
             .find(|p| p.active)
             .context("no active split profile")?;
-        let s = active.shares;
-        let label = format!(
-            "{}  {}% / {}% / {}%",
-            crate::demo::text(&active.name),
-            s.future_housing.exact_percent(),
-            s.retirement.exact_percent(),
-            s.investment.exact_percent()
-        );
+        let mut label = crate::demo::text(&active.name).to_string();
+        for (split, share) in split::shares(&self.db, active.id)? {
+            label.push_str(&format!(
+                " · {} {}%",
+                crate::demo::text(&split.name),
+                share.exact_percent()
+            ));
+        }
         self.modal = Some(Modal::Confirm {
             action: Confirm::DeleteSplitProfile(active.id),
             label,
@@ -583,11 +726,29 @@ impl App {
         Ok(())
     }
 
-    /// Only a bill can be deleted. Every other row is a constant, and the one
-    /// constant that can be absent is unset with `p`.
+    /// The share quoted is the active profile's; every other loses its own.
+    fn open_split_delete(&mut self, id: SplitId) -> Result<()> {
+        let (found, share) = self.split_and_share(id)?;
+        let mut label = format!(
+            "{}  {}% · goes to Goals in every profile",
+            crate::demo::text(&found.name),
+            share.exact_percent()
+        );
+        if found.fund_source {
+            label.push_str(" · Funds loses its amount");
+        }
+        self.modal = Some(Modal::Confirm {
+            action: Confirm::DeleteSplit(id),
+            label,
+        });
+        Ok(())
+    }
+
+    /// `d` outside the Split block, where only a bill can be deleted. Every
+    /// other row is a constant or a destination.
     fn open_bill_delete(&mut self) -> Result<()> {
         let Some(Target::Bill(id)) = self.planning.selected_target() else {
-            self.status = "only a bill can be deleted".to_string();
+            self.status = "only a bill or a split can be deleted".to_string();
             return Ok(());
         };
         let found = bill::get(&self.db, id)?;
@@ -723,7 +884,7 @@ impl App {
         Ok(planning_screen::View {
             split_profile: crate::demo::text(&active.name).into_owned(),
             split_profiles: profiles.len(),
-            gate_names: Names::load(&self.db)?,
+            names: Names::load(&self.db)?,
             plan,
             settings,
             wiring: wired.lines,
@@ -751,14 +912,14 @@ mod tests {
     use crate::money::Cents;
     use crate::plan_line::{Destination, Line};
     use crate::rate::BasisPoints;
-    use crate::test_support::{day, walk_until};
+    use crate::test_support::{day, split_line, split_named, walk_until};
     use crate::tui::MIN_WIDTH;
     use crate::tui::app::Screen;
     use crate::tui::app::test_support::*;
     use crate::tui::cursor::Scroll;
     use crate::tui::help::Topic;
     use crate::tui::modal::Modal;
-    use crate::tui::planning::{self as planning_screen, Target};
+    use crate::tui::planning::{self as planning_screen, SplitField, SplitForm, Target};
     use crate::tui::search::Search;
     use crate::{db, plan, transfer};
     use chrono::{Datelike, NaiveDate};
@@ -813,12 +974,13 @@ mod tests {
     fn t_builds_its_transfers_from_the_scrubbed_plan() {
         let mut app = planning_app_with_a_row_after_today();
         scrub_past_the_rent(&mut app);
-        let expected = computed_plan(&app, app.adhoc).lines.future_housing;
+        let line = split_line(&app.db, "Future Housing");
+        let expected = line.amount(&computed_plan(&app, app.adhoc).lines);
 
         press(&mut app, KeyCode::Char('5'));
         press(&mut app, KeyCode::Char('t'));
 
-        assert_eq!(modal_transfer_amount(&app, Line::FutureHousing), expected);
+        assert_eq!(modal_transfer_amount(&app, line), expected);
     }
 
     /// `t`'s confirmation is the one date field that opens neither on today
@@ -866,7 +1028,7 @@ mod tests {
                     .iter()
                     .find(|(line, _)| *line == wanted)
                     .map(|(_, cents)| *cents),
-                transfer::Row::Withdrawal { line, cents } if *line == wanted => Some(*cents),
+                transfer::Row::Withdrawal { line, cents, .. } if *line == wanted => Some(*cents),
                 transfer::Row::Withdrawal { .. } => None,
             })
             .unwrap_or_else(|| panic!("no transfer row carries {wanted:?}"))
@@ -1259,18 +1421,29 @@ mod tests {
         );
     }
 
-    fn split_shares(fh: i64, rt: i64, inv: i64) -> db::split_profile::Shares {
-        db::split_profile::Shares {
-            future_housing: BasisPoints(fh),
-            retirement: BasisPoints(rt),
-            investment: BasisPoints(inv),
+    /// A split's share row, by the name its database gives it.
+    fn pct(app: &App, name: &str) -> Target {
+        Target::Split(split_named(&app.db, name))
+    }
+
+    /// What a profile gives each split, in list order.
+    fn split_shares(app: &App, profile: db::SplitProfileId) -> [i64; 3] {
+        let shares = split::shares(&app.db, profile).unwrap();
+        let shares: Vec<i64> = shares.into_iter().map(|(_, share)| share.0).collect();
+        shares.try_into().unwrap()
+    }
+
+    fn set_split_shares(db: &db::Db, profile: db::SplitProfileId, shares: [i64; 3]) {
+        for (split, share) in split::list(db).unwrap().into_iter().zip(shares) {
+            split::set_share(db, profile, split.id, BasisPoints(share)).unwrap();
         }
     }
 
     /// The Planning app with a second profile, `Maxed`, after `Default`.
     fn two_profile_app() -> App {
         let mut app = planning_app();
-        db::split_profile::insert(&app.db, "Maxed", split_shares(1_000, 4_000, 2_000)).unwrap();
+        let maxed = db::split_profile::insert(&app.db, "Maxed").unwrap();
+        set_split_shares(&app.db, maxed, [1_000, 4_000, 2_000]);
         app.reload().unwrap();
         press(&mut app, KeyCode::Char('5'));
         app
@@ -1283,26 +1456,49 @@ mod tests {
     #[test]
     fn right_on_the_split_block_switches_the_live_plan_to_the_next_profile() {
         let mut app = two_profile_app();
-        select_split(&mut app, Target::RetirementPct);
+        let target = pct(&app, "Retirement");
+        select_split(&mut app, target);
         let before = planning_row(&app, "Retirement").value.clone();
 
         press(&mut app, KeyCode::Right);
 
         assert_eq!(active_name(&app), "Maxed");
         assert_eq!(
-            plan::settings_from_db(&app.db).unwrap().retirement_pct,
+            plan::settings_from_db(&app.db).unwrap().splits[1],
             BasisPoints(4_000)
         );
         assert_ne!(planning_row(&app, "Retirement").value, before);
-        assert_eq!(app.planning.selected_target(), Some(Target::RetirementPct));
+        assert_eq!(app.planning.selected_target(), Some(target));
         assert!(app.status.contains("Maxed"), "{}", app.status);
         assert!(has_row(&app, "Split · ◀ Maxed ▶"));
     }
 
     #[test]
+    fn e_on_a_splits_destination_offers_the_goals_and_writes_the_one_chosen() {
+        let mut app = planning_app();
+        press(&mut app, KeyCode::Char('5'));
+        let line = split_line(&app.db, "Investment");
+        press(&mut app, KeyCode::End);
+        assert_eq!(
+            app.planning.selected_editable(),
+            Some(planning_screen::Editable::Destination(line))
+        );
+
+        choose_destination(&mut app, "Lego");
+
+        assert!(app.modal.is_none(), "{}", app.status);
+        assert_eq!(app.status, "Investment → Lego");
+        let landed = split::get(&app.db, line.split().unwrap()).unwrap();
+        let split::Destination::Goal(goal) = landed.destination else {
+            panic!("the split names no goal: {:?}", landed.destination);
+        };
+        assert_eq!(goal::get(&app.db, goal).unwrap().unwrap().name, "Lego");
+    }
+
+    #[test]
     fn left_from_the_first_profile_wraps_to_the_last() {
         let mut app = two_profile_app();
-        db::split_profile::insert(&app.db, "Contributing", split_shares(0, 0, 0)).unwrap();
+        db::split_profile::insert(&app.db, "Contributing").unwrap();
         app.reload().unwrap();
         select_split(&mut app, Target::SplitProfile);
 
@@ -1336,9 +1532,9 @@ mod tests {
     }
 
     #[test]
-    fn a_on_the_split_block_adds_a_copy_of_the_active_profile_and_switches_to_it() {
+    fn a_on_the_split_heading_still_adds_a_profile_copied_from_the_active_one() {
         let mut app = two_profile_app();
-        select_split(&mut app, Target::InvestmentPct);
+        select_split(&mut app, Target::SplitProfile);
         press(&mut app, KeyCode::Right);
 
         press(&mut app, KeyCode::Char('a'));
@@ -1348,7 +1544,7 @@ mod tests {
         assert!(app.modal.is_none(), "{}", app.status);
         let active = db::split_profile::active(&app.db).unwrap();
         assert_eq!(active.name, "Contributing");
-        assert_eq!(active.shares, split_shares(1_000, 4_000, 2_000));
+        assert_eq!(split_shares(&app, active.id), [1_000, 4_000, 2_000]);
         assert_eq!(db::split_profile::list(&app.db).unwrap().len(), 3);
     }
 
@@ -1380,9 +1576,9 @@ mod tests {
     }
 
     #[test]
-    fn d_on_the_split_block_deletes_the_active_profile_and_activates_a_neighbour() {
+    fn d_on_the_split_heading_deletes_the_active_profile_and_activates_a_neighbour() {
         let mut app = two_profile_app();
-        select_split(&mut app, Target::FutureHousingPct);
+        select_split(&mut app, Target::SplitProfile);
         press(&mut app, KeyCode::Right);
 
         press(&mut app, KeyCode::Char('d'));
@@ -1392,6 +1588,28 @@ mod tests {
         assert_eq!(active_name(&app), "Default");
         assert!(has_row(&app, "Split · Default"));
         assert!(app.status.contains("Default"), "{}", app.status);
+    }
+
+    #[test]
+    fn deleting_a_profile_names_each_split_beside_its_share() {
+        let mut app = two_profile_app();
+        select_split(&mut app, Target::SplitProfile);
+        let active = db::split_profile::active(&app.db).unwrap();
+        let shares = db::split::shares(&app.db, active.id).unwrap();
+        assert!(!shares.is_empty());
+
+        press(&mut app, KeyCode::Char('d'));
+
+        let Some(Modal::Confirm { label, .. }) = &app.modal else {
+            panic!("no confirmation is open");
+        };
+        let mut parts = label.split(" · ");
+        assert_eq!(parts.next(), Some(active.name.as_str()));
+        let expected: Vec<String> = shares
+            .iter()
+            .map(|(split, share)| format!("{} {}%", split.name, share.exact_percent()))
+            .collect();
+        assert_eq!(parts.collect::<Vec<_>>(), expected);
     }
 
     #[test]
@@ -1427,6 +1645,7 @@ mod tests {
         };
         assert!(!label.contains("Default"), "{label}");
         assert!(label.contains(&*crate::demo::text("Default")), "{label}");
+        assert!(!label.contains("Investment"), "{label}");
     }
 
     /// The rename and add forms draw what they hold through the same mask
@@ -1475,6 +1694,386 @@ mod tests {
         assert!(app.modal.is_none(), "{}", app.status);
         assert_eq!(active_name(&app), "Contributing");
         assert!(has_row(&app, "Split · Contributing"));
+    }
+
+    fn cursor_to_split(app: &mut App, name: &str) {
+        let target = pct(app, name);
+        press(app, KeyCode::Home);
+        select_split(app, target);
+    }
+
+    /// Replace the focused field's text.
+    fn retype(app: &mut App, text: &str) {
+        for _ in 0..gate::NAME_LIMIT {
+            press(app, KeyCode::Backspace);
+        }
+        type_str(app, text);
+    }
+
+    fn split_form(app: &App) -> &SplitForm {
+        match &app.modal {
+            Some(Modal::Split(form)) => form,
+            _ => panic!("no split form is open: {}", app.status),
+        }
+    }
+
+    fn shares_by_name(app: &App, profile: db::SplitProfileId) -> Vec<(String, i64)> {
+        let shares = split::shares(&app.db, profile).unwrap();
+        shares.into_iter().map(|(s, bp)| (s.name, bp.0)).collect()
+    }
+
+    fn named(shares: &[(&str, i64)]) -> Vec<(String, i64)> {
+        shares.iter().map(|(n, bp)| (n.to_string(), *bp)).collect()
+    }
+
+    /// The profile the screen divides by, and the other one.
+    fn both_profiles(app: &App) -> (db::SplitProfileId, db::SplitProfileId) {
+        let profiles = db::split_profile::list(&app.db).unwrap();
+        let other = profiles.iter().find(|p| !p.active).unwrap().id;
+        (db::split_profile::active(&app.db).unwrap().id, other)
+    }
+
+    #[test]
+    fn a_on_a_split_or_on_goals_adds_a_split_last_at_zero_in_the_other_profiles() {
+        for on_goals in [false, true] {
+            let mut app = two_profile_app();
+            let target = match on_goals {
+                true => Target::GoalsSplit,
+                false => pct(&app, "Future Housing"),
+            };
+            select_split(&mut app, target);
+
+            press(&mut app, KeyCode::Char('a'));
+            assert_eq!(split_form(&app).focus, SplitField::Name);
+            type_str(&mut app, " Boat ");
+            press(&mut app, KeyCode::Tab);
+            type_str(&mut app, "5.5");
+            press(&mut app, KeyCode::Enter);
+
+            assert!(app.modal.is_none(), "{}", app.status);
+            assert_eq!(app.status, "Boat 5.5%");
+            let (active, other) = both_profiles(&app);
+            assert_eq!(
+                shares_by_name(&app, active),
+                named(&[
+                    ("Future Housing", 3_000),
+                    ("Retirement", 2_000),
+                    ("Investment", 1_000),
+                    ("Boat", 550),
+                ])
+            );
+            assert_eq!(shares_by_name(&app, other)[3], ("Boat".to_string(), 0));
+            let boat = split::get(&app.db, split_named(&app.db, "Boat")).unwrap();
+            assert_eq!(boat.destination, split::Destination::Withdrawal);
+            let editable = Some(planning_screen::Editable::Constant(pct(&app, "Boat")));
+            let row = app.planning.rows().iter().find(|r| r.editable == editable);
+            assert_eq!(row.unwrap().extra, "5.5%");
+            assert_eq!(app.planning.selected_target(), Some(target));
+        }
+    }
+
+    #[test]
+    fn e_on_a_split_opens_on_its_percentage_and_writes_both_fields() {
+        let mut app = two_profile_app();
+        cursor_to_split(&mut app, "Retirement");
+        let target = app.planning.selected_target();
+
+        press(&mut app, KeyCode::Char('e'));
+        assert_eq!(split_form(&app).focus, SplitField::Share);
+        retype(&mut app, "25");
+        press(&mut app, KeyCode::Tab);
+        retype(&mut app, "Boat");
+        press(&mut app, KeyCode::Enter);
+
+        assert!(app.modal.is_none(), "{}", app.status);
+        let (active, other) = both_profiles(&app);
+        assert_eq!(
+            shares_by_name(&app, active),
+            named(&[
+                ("Future Housing", 3_000),
+                ("Boat", 2_500),
+                ("Investment", 1_000)
+            ])
+        );
+        assert_eq!(shares_by_name(&app, other)[1], ("Boat".to_string(), 4_000));
+        assert_eq!(app.planning.selected_target(), target);
+    }
+
+    /// The name check compares every Planning line, this one among them.
+    #[test]
+    fn a_split_may_be_saved_under_its_own_name_wherever_it_stands() {
+        let mut app = planning_app();
+        press(&mut app, KeyCode::Char('5'));
+        cursor_to_split(&mut app, "Investment");
+        shift_press(&mut app, KeyCode::Up);
+        press(&mut app, KeyCode::Char('e'));
+        press(&mut app, KeyCode::Enter);
+        assert!(app.modal.is_none(), "{}", app.status);
+    }
+
+    #[test]
+    fn a_share_taking_the_total_past_a_hundred_keeps_the_form_open_and_writes_nothing() {
+        let mut app = planning_app();
+        press(&mut app, KeyCode::Char('5'));
+        let active = db::split_profile::active(&app.db).unwrap().id;
+        set_split_shares(&app.db, active, [5_000, 3_000, 2_000]);
+        app.reload().unwrap();
+        let before = shares_by_name(&app, active);
+
+        select_split(&mut app, Target::GoalsSplit);
+        press(&mut app, KeyCode::Char('a'));
+        type_str(&mut app, "Boat");
+        press(&mut app, KeyCode::Tab);
+        type_str(&mut app, "5");
+        press(&mut app, KeyCode::Enter);
+        assert!(app.status.contains("105%"), "{}", app.status);
+        assert_eq!(
+            split_form(&app).display(SplitField::Share).plain_text(),
+            "5"
+        );
+        assert_eq!(shares_by_name(&app, active), before);
+        press(&mut app, KeyCode::Esc);
+
+        // An edit is refused whole: its new name is not written either.
+        cursor_to_split(&mut app, "Retirement");
+        press(&mut app, KeyCode::Char('e'));
+        retype(&mut app, "30.01");
+        press(&mut app, KeyCode::Tab);
+        retype(&mut app, "Boat");
+        press(&mut app, KeyCode::Enter);
+        assert!(app.status.contains("100.01%"), "{}", app.status);
+        assert!(app.modal.is_some());
+        assert_eq!(shares_by_name(&app, active), before);
+    }
+
+    #[test]
+    fn a_name_another_line_has_keeps_the_split_form_open_and_writes_nothing() {
+        let mut app = planning_app();
+        press(&mut app, KeyCode::Char('5'));
+        let active = db::split_profile::active(&app.db).unwrap().id;
+        let before = shares_by_name(&app, active);
+        cursor_to_split(&mut app, "Retirement");
+        press(&mut app, KeyCode::Char('e'));
+        retype(&mut app, "5");
+        press(&mut app, KeyCode::Tab);
+        for taken in ["investment", "Roth", "Mom & Dad", ""] {
+            retype(&mut app, taken);
+            press(&mut app, KeyCode::Enter);
+            assert!(app.modal.is_some(), "{taken:?} was accepted");
+            assert!(!app.status.is_empty());
+            assert_eq!(shares_by_name(&app, active), before);
+        }
+    }
+
+    /// Goals is left nothing at exactly 100, which is a plan the owner may
+    /// mean.
+    #[test]
+    fn shares_landing_exactly_on_a_hundred_are_accepted() {
+        let mut app = planning_app();
+        press(&mut app, KeyCode::Char('5'));
+        for (name, share) in [
+            ("Future Housing", "10.5"),
+            ("Retirement", "20.5%"),
+            ("Investment", "69"),
+        ] {
+            cursor_to_split(&mut app, name);
+            press(&mut app, KeyCode::Char('e'));
+            retype(&mut app, share);
+            press(&mut app, KeyCode::Enter);
+            assert!(app.modal.is_none(), "{}", app.status);
+        }
+        let settings = plan::settings_from_db(&app.db).unwrap();
+        assert_eq!(settings.splits, [1_050, 2_050, 6_900].map(BasisPoints));
+        assert_eq!(settings.goals_pct(), BasisPoints::ZERO);
+    }
+
+    #[test]
+    fn d_on_a_split_moves_its_share_to_goals_in_every_profile() {
+        let mut app = two_profile_app();
+        cursor_to_split(&mut app, "Retirement");
+        let next = pct(&app, "Investment");
+
+        press(&mut app, KeyCode::Char('d'));
+        let Some(Modal::Confirm { action, label }) = &app.modal else {
+            panic!("no confirmation is open");
+        };
+        assert_eq!(action.title(), "Delete this split?");
+        assert_eq!(label, "Retirement  20% · goes to Goals in every profile");
+        press(&mut app, KeyCode::Char('y'));
+
+        assert_eq!(
+            app.planning.selected_target(),
+            Some(next),
+            "the split that took its place"
+        );
+        for goals in [6_000, 7_000] {
+            let settings = plan::settings_from_db(&app.db).unwrap();
+            assert_eq!(settings.splits.len(), 2);
+            assert_eq!(settings.goals_pct(), BasisPoints(goals));
+            press(&mut app, KeyCode::Right);
+        }
+    }
+
+    #[test]
+    fn the_delete_confirmation_says_when_the_split_is_the_fund_source() {
+        let mut app = planning_app();
+        press(&mut app, KeyCode::Char('5'));
+        cursor_to_split(&mut app, "Investment");
+        press(&mut app, KeyCode::Char('d'));
+
+        let Some(Modal::Confirm { label, .. }) = &app.modal else {
+            panic!("no confirmation is open");
+        };
+        assert_eq!(
+            label,
+            "Investment  10% · goes to Goals in every profile · Funds loses its amount"
+        );
+        // The dialog is narrower than the sentence, which must not lose its end.
+        let drawn = drawn(&mut app);
+        assert!(drawn.contains("Investment  10%"), "{drawn}");
+        assert!(drawn.contains("its amount"), "{drawn}");
+        press(&mut app, KeyCode::Char('n'));
+        assert_eq!(split::list(&app.db).unwrap().len(), 3);
+    }
+
+    #[test]
+    fn d_and_e_on_goals_are_refused_with_a_message() {
+        let mut app = planning_app();
+        press(&mut app, KeyCode::Char('5'));
+        select_split(&mut app, Target::GoalsSplit);
+        for (key, message) in [
+            ('e', "Goals takes what the splits leave"),
+            ('d', "Goals cannot be deleted"),
+        ] {
+            press(&mut app, KeyCode::Char(key));
+            assert!(app.modal.is_none());
+            assert_eq!(app.status, message);
+        }
+    }
+
+    #[test]
+    fn shift_down_moves_a_split_and_the_gates_drain_in_the_new_order() {
+        let mut app = two_profile_app();
+        let unfunded = goal_named(&app, "Lego");
+        setting::set(&app.db, Gate::Roth.key(), unfunded).unwrap();
+        app.reload().unwrap();
+        let drained = |app: &App| -> Vec<Cents> {
+            let plan = computed_plan(app, app.adhoc);
+            let lines = plan.lines.splits.iter();
+            plan.splits
+                .iter()
+                .zip(lines)
+                .map(|(s, l)| s.floor_to_dollar() - *l)
+                .collect()
+        };
+        let need = Cents::from_dollars(1_000);
+        assert_eq!(drained(&app), [need, Cents::ZERO, Cents::ZERO]);
+
+        cursor_to_split(&mut app, "Future Housing");
+        let moved = app.planning.selected_target();
+        shift_press(&mut app, KeyCode::Down);
+
+        assert_eq!(app.planning.selected_target(), moved, "the cursor follows");
+        let (active, other) = both_profiles(&app);
+        assert_eq!(
+            shares_by_name(&app, active),
+            named(&[
+                ("Retirement", 2_000),
+                ("Future Housing", 3_000),
+                ("Investment", 1_000)
+            ])
+        );
+        assert_eq!(
+            shares_by_name(&app, other),
+            named(&[
+                ("Retirement", 4_000),
+                ("Future Housing", 1_000),
+                ("Investment", 2_000)
+            ])
+        );
+        assert_eq!(drained(&app), [need, Cents::ZERO, Cents::ZERO]);
+        let retirement = split_line(&app.db, "Retirement");
+        let plan = computed_plan(&app, app.adhoc);
+        assert_eq!(
+            retirement.amount(&plan.lines),
+            plan.splits[0].floor_to_dollar() - need
+        );
+
+        // Past either end is no move.
+        for _ in 0..3 {
+            shift_press(&mut app, KeyCode::Down);
+        }
+        assert_eq!(app.planning.selected_target(), moved);
+        assert_eq!(split::list(&app.db).unwrap()[2].name, "Future Housing");
+    }
+
+    #[test]
+    fn deleting_every_split_leaves_a_screen_that_can_add_one() {
+        let mut app = planning_app();
+        press(&mut app, KeyCode::Char('5'));
+        cursor_to_split(&mut app, "Future Housing");
+        for left in [2, 1, 0] {
+            press(&mut app, KeyCode::Char('d'));
+            press(&mut app, KeyCode::Char('y'));
+            assert_eq!(split::list(&app.db).unwrap().len(), left, "{}", app.status);
+            assert!(app.planning.message().is_none());
+        }
+        assert_eq!(app.planning.selected_target(), Some(Target::GoalsSplit));
+
+        press(&mut app, KeyCode::Char('a'));
+        type_str(&mut app, "Boat");
+        press(&mut app, KeyCode::Tab);
+        type_str(&mut app, "100");
+        press(&mut app, KeyCode::Enter);
+
+        assert!(app.modal.is_none(), "{}", app.status);
+        let settings = plan::settings_from_db(&app.db).unwrap();
+        assert_eq!(settings.splits, [BasisPoints::ONE]);
+    }
+
+    #[test]
+    fn arrows_change_profile_from_a_split_and_from_goals() {
+        let mut app = two_profile_app();
+        cursor_to_split(&mut app, "Investment");
+        press(&mut app, KeyCode::Right);
+        assert_eq!(active_name(&app), "Maxed");
+        select_split(&mut app, Target::GoalsSplit);
+        press(&mut app, KeyCode::Left);
+        assert_eq!(active_name(&app), "Default");
+        assert_eq!(app.planning.selected_target(), Some(Target::GoalsSplit));
+    }
+
+    /// The buffer keeps the real text, or `Enter` would commit a pseudonym.
+    #[cfg(feature = "demo")]
+    #[test]
+    fn a_demo_masks_a_splits_name_in_its_form_its_refusal_and_the_delete_dialog() {
+        crate::demo::install_with_salt(7);
+        let mut app = planning_app();
+        press(&mut app, KeyCode::Char('5'));
+        cursor_to_split(&mut app, "Retirement");
+
+        press(&mut app, KeyCode::Char('e'));
+        let form = split_form(&app);
+        assert_eq!(form.commit().unwrap().name, "Retirement");
+        assert_eq!(
+            form.display(SplitField::Name).plain_text(),
+            crate::demo::text("Retirement")
+        );
+        assert_eq!(form.display(SplitField::Share).plain_text(), "20");
+        retype(&mut app, "90");
+        press(&mut app, KeyCode::Enter);
+        assert!(app.status.contains("130%"), "{}", app.status);
+        for name in ["Future Housing", "Retirement", "Investment"] {
+            assert!(!app.status.contains(name), "{}", app.status);
+        }
+        press(&mut app, KeyCode::Esc);
+
+        press(&mut app, KeyCode::Char('d'));
+        let Some(Modal::Confirm { label, .. }) = &app.modal else {
+            panic!("no confirmation is open");
+        };
+        assert!(!label.contains("Retirement"), "{label}");
+        assert!(label.contains(&*crate::demo::text("Retirement")), "{label}");
     }
 
     /// `d` on a constant would otherwise have to mean "delete a setting",
@@ -1701,7 +2300,7 @@ mod tests {
     /// row directly under its own `Withdrawal` heading -- one line's
     /// `(Line, Cents)` pair per pair of rows, from `transfer::Row::Withdrawal`.
     #[test]
-    fn nulling_a_lines_destination_key_moves_it_out_of_its_group_on_screen() {
+    fn clearing_a_splits_destination_moves_it_out_of_its_group_on_screen() {
         let mut app = planning_app();
         let before = planning_row(&app, "Brokerage").value.clone();
         let future_housing_is_a_withdrawal = |app: &App| {
@@ -1712,13 +2311,15 @@ mod tests {
         };
         assert!(
             !future_housing_is_a_withdrawal(&app),
-            "Future Housing should still be inside Brokerage, not a withdrawal, before the key is cleared"
+            "Future Housing should still be inside Brokerage, not a withdrawal, before the split is cleared"
         );
 
-        let Destination::Goal(key) = Line::FutureHousing.destination() else {
-            panic!("Future Housing is goal-backed");
-        };
-        setting::clear(&app.db, key).unwrap();
+        split::set_destination(
+            &app.db,
+            split_named(&app.db, "Future Housing"),
+            split::Destination::Withdrawal,
+        )
+        .unwrap();
         app.reload().unwrap();
 
         assert_ne!(planning_row(&app, "Brokerage").value, before);
@@ -1855,6 +2456,167 @@ mod tests {
             setting::get(&app.db, key).unwrap(),
             Some(closed),
             "a bare Enter cleared a destination nobody questioned"
+        );
+    }
+
+    fn account_id(app: &App, code: &str) -> AccountId {
+        account::by_code(&app.db, code, Kind::Cash)
+            .unwrap()
+            .unwrap_or_else(|| panic!("no cash account {code}"))
+            .id
+    }
+
+    fn point(app: &mut App, name: &str, to: split::Destination) {
+        split::set_destination(&app.db, split_named(&app.db, name), to).unwrap();
+        app.reload().unwrap();
+    }
+
+    fn destination_of(app: &App, name: &str) -> split::Destination {
+        split::get(&app.db, split_named(&app.db, name))
+            .unwrap()
+            .destination
+    }
+
+    /// Whatever a split names -- nothing, a goal, an account on offer or the
+    /// checking account, which is not -- the list opens on it.
+    #[test]
+    fn e_then_enter_on_a_split_changes_nothing_whatever_it_names() {
+        let mut app = planning_app();
+        let destinations = [
+            split::Destination::Withdrawal,
+            split::Destination::Goal(goal_named(&app, "Lego")),
+            split::Destination::Account(account_id(&app, "SAV")),
+            split::Destination::Account(account_id(&app, "CHK")),
+        ];
+        press(&mut app, KeyCode::Char('5'));
+        for to in destinations {
+            point(&mut app, "Retirement", to);
+            press(&mut app, KeyCode::Home);
+            let line = split_line(&app.db, "Retirement");
+            cursor_to(&mut app, line);
+
+            press(&mut app, KeyCode::Char('e'));
+            press(&mut app, KeyCode::Enter);
+
+            assert!(app.modal.is_none(), "{}", app.status);
+            assert_eq!(destination_of(&app, "Retirement"), to);
+        }
+    }
+
+    fn open_list(app: &mut App, name: &str) {
+        press(app, KeyCode::Char('5'));
+        press(app, KeyCode::Home);
+        let line = split_line(&app.db, name);
+        cursor_to(app, line);
+        press(app, KeyCode::Char('e'));
+    }
+
+    fn offered_accounts(app: &App) -> Vec<AccountId> {
+        destination(app)
+            .choices()
+            .iter()
+            .filter_map(|c| match c {
+                destination::Choice::Account { id, .. } => Some(*id),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_split_is_offered_open_cash_accounts_but_not_checking_or_an_archived_one() {
+        let mut app = planning_app();
+        let gone = account::insert(&app.db, "NST", "Nest Egg", Kind::Cash, 9, None).unwrap();
+        account::set_archived(&app.db, gone, true).unwrap();
+        account::insert(&app.db, "CC1", "Card One", Kind::Credit, 0, None).unwrap();
+        app.reload().unwrap();
+
+        open_list(&mut app, "Retirement");
+
+        let expected: Vec<AccountId> = account::list_open_by_kind(&app.db, Kind::Cash)
+            .unwrap()
+            .into_iter()
+            .filter(|a| a.group != Group::Checking)
+            .map(|a| a.id)
+            .collect();
+        assert!(expected.contains(&account_id(&app, "SAV")));
+        assert_eq!(offered_accounts(&app), expected);
+    }
+
+    /// The Checking band holding none or two is Planning's to explain, and no
+    /// reason for the list not to open.
+    #[test]
+    fn a_split_is_offered_accounts_whatever_the_checking_band_holds() {
+        for in_band in [&[] as &[&str], &["CHK", "SAV"]] {
+            let mut app = planning_app();
+            for code in ["CHK", "SAV", "BKR"] {
+                let group = if in_band.contains(&code) {
+                    Group::Checking
+                } else {
+                    Group::Savings
+                };
+                account::set_group(&app.db, account_id(&app, code), group).unwrap();
+            }
+            app.reload().unwrap();
+
+            // Called directly: with no one checking account the screen draws
+            // no rows to press `e` on.
+            let line = split_line(&app.db, "Retirement");
+            app.open_destination(line).unwrap();
+
+            let offered = offered_accounts(&app);
+            assert!(offered.contains(&account_id(&app, "BKR")), "{}", app.status);
+            assert_eq!(
+                offered.contains(&account_id(&app, "CHK")),
+                in_band.is_empty()
+            );
+        }
+    }
+
+    #[test]
+    fn a_fixed_line_is_offered_goals_only() {
+        let mut app = planning_app();
+        press(&mut app, KeyCode::Char('5'));
+        cursor_to(&mut app, Line::Bills);
+
+        press(&mut app, KeyCode::Char('e'));
+
+        assert!(offered_accounts(&app).is_empty());
+    }
+
+    #[test]
+    fn choosing_an_account_sends_the_splits_money_there_on_the_next_payday() {
+        let mut app = planning_app();
+        let savings = account_id(&app, "SAV");
+        let retirement = split_line(&app.db, "Retirement");
+        open_list(&mut app, "Retirement");
+        walk_until!(
+            matches!(&app.modal, Some(Modal::Destination(c)) if matches!(
+                c.selected(), Some(destination::Choice::Account { id, .. }) if *id == savings)),
+            press(&mut app, KeyCode::Down)
+        );
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(
+            destination_of(&app, "Retirement"),
+            split::Destination::Account(savings),
+            "{}",
+            app.status
+        );
+
+        let plan = computed_plan(&app, app.adhoc);
+        let rows = transfer::plan(&app.db, &plan.lines, None).unwrap();
+        assert!(retirement.amount(&plan.lines) > Cents::ZERO);
+        assert!(rows.iter().any(|row| matches!(
+            row,
+            transfer::Row::Transfer { to, lines, .. }
+                if *to == savings && lines.iter().any(|(l, _)| *l == retirement)
+        )));
+        let before = crate::db::txn::count(&app.db).unwrap();
+        press(&mut app, KeyCode::Char('t'));
+        press(&mut app, KeyCode::Enter);
+        assert!(
+            crate::db::txn::count(&app.db).unwrap() > before,
+            "{}",
+            app.status
         );
     }
 
@@ -2038,7 +2800,7 @@ mod tests {
         press(&mut app, KeyCode::Char('5'));
         shift_press(&mut app, KeyCode::Down);
         assert_eq!(setting::get(&app.db, gate::PRIORITY).unwrap(), None);
-        assert!(app.status.contains("only a gate"), "{}", app.status);
+        assert_eq!(app.status, "only a gate or a split has a place to move");
     }
 
     /// The six scroll keys are documented nowhere because they work on every
@@ -2588,7 +3350,9 @@ mod tests {
         let sheet = worksheet(&app);
         assert_eq!(
             sheet.amount(),
-            plan.lines.future_housing + plan.lines.mom_and_dad + plan.lines.goals
+            split_line(&app.db, "Future Housing").amount(&plan.lines)
+                + plan.lines.mom_and_dad
+                + plan.lines.goals
         );
 
         let line = |id: GoalId| {
@@ -2598,7 +3362,10 @@ mod tests {
                 .find(|l| l.goal_id == id)
                 .unwrap_or_else(|| panic!("no worksheet line for goal {id}"))
         };
-        assert_eq!(line(down_payment).amount, plan.lines.future_housing);
+        assert_eq!(
+            line(down_payment).amount,
+            split_line(&app.db, "Future Housing").amount(&plan.lines)
+        );
 
         // Each asked for the $1,000 it lacks and got it, whole.
         assert_eq!(line(lego).amount, Cents::from_dollars(1_000));
@@ -3076,10 +3843,12 @@ mod tests {
         new_goal(savings, "Stray Rainy Day", 0);
         new_goal(brokerage, "Stray Brokerage", 1);
 
-        let Destination::Goal(fh_key) = Line::FutureHousing.destination() else {
-            panic!("Future Housing is goal-backed");
-        };
-        setting::set(&db, fh_key, down_payment).unwrap();
+        split::set_destination(
+            &db,
+            split_named(&db, "Future Housing"),
+            split::Destination::Goal(down_payment),
+        )
+        .unwrap();
         // No bills, no Mom & Dad, and Future Housing + Retirement +
         // Investment sum to exactly 100% of a whole-dollar remainder: every
         // other line is zero and the three that aren't leave no residue for
@@ -3090,16 +3859,7 @@ mod tests {
         setting::set(&db, key::BILL_PAYMENT_CAP, Cents::ZERO).unwrap();
         setting::set(&db, key::MOM_AND_DAD_ANNUAL, Cents::ZERO).unwrap();
         let profile = crate::db::split_profile::active(&db).unwrap().id;
-        crate::db::split_profile::set_shares(
-            &db,
-            profile,
-            crate::db::split_profile::Shares {
-                future_housing: BasisPoints(4_000),
-                retirement: BasisPoints(3_000),
-                investment: BasisPoints(3_000),
-            },
-        )
-        .unwrap();
+        set_split_shares(&db, profile, [4_000, 3_000, 3_000]);
 
         let mut app = App::new(db, today(), None).unwrap();
         app.screen = Screen::Planning;

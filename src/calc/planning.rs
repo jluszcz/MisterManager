@@ -20,29 +20,30 @@ pub struct PlanSettings {
     pub mom_and_dad_annual: Cents,
     /// Below this remainder, everything goes to Goals. `Planning!E24`.
     pub goals_floor: Cents,
-    /// `Planning!F25`, `F26`, `F27`. Goals takes whatever is left over.
-    pub future_housing_pct: BasisPoints,
-    pub retirement_pct: BasisPoints,
-    pub investment_pct: BasisPoints,
+    /// The discretionary shares of the remainder, in the order they are
+    /// claimed and the gates draw them. Goals takes whatever is left over.
+    pub splits: Vec<BasisPoints>,
 }
 
 impl PlanSettings {
-    /// Goals is the plug of the four-way split: whatever the other three
-    /// leave.
+    /// Goals is the plug of the split: whatever the others leave.
     ///
     /// On the settings rather than beside a screen, because the waterfall
     /// spends it and both sinks label the Goals row with it -- three copies of
     /// one subtraction is three chances to disagree about what the split even
-    /// is. Not editable for the same reason it is derived: four editable
-    /// shares could sum to something other than 100 with no way to say which
+    /// is. Not editable for the same reason it is derived: shares that are all
+    /// editable could sum to something other than 100 with no way to say which
     /// one is wrong.
     ///
-    /// `saturating_sub` rather than a plain subtraction: the three shares are
+    /// `saturating_sub` rather than a plain subtraction: the shares are
     /// user-editable and can be configured to more than 100 between them,
     /// which would otherwise allocate a negative share to Goals.
     pub fn goals_pct(&self) -> BasisPoints {
-        BasisPoints::ONE
-            .saturating_sub(self.future_housing_pct + self.retirement_pct + self.investment_pct)
+        let claimed = self
+            .splits
+            .iter()
+            .fold(BasisPoints::ZERO, |total, share| total + *share);
+        BasisPoints::ONE.saturating_sub(claimed)
     }
 }
 
@@ -121,28 +122,27 @@ pub struct PlanInputs {
     pub back_to_checking: Cents,
 }
 
-/// One `Cents` per Planning line: the nine amounts a payday moves.
+/// One `Cents` per Planning line: the amounts a payday moves.
 ///
 /// Plainly named and knowing nothing about destinations, because `calc` may
 /// not name `plan_line::Line` — that type owns a `Key<GoalId>` and so lives
 /// above the database boundary. `Line::amount` is the exhaustive match that
 /// ties the enum to these fields.
 ///
-/// Nested rather than prefixed: four of these names also name the waterfall
+/// Nested rather than prefixed: several of these names also name the waterfall
 /// figure they derive from. `Plan::mom_and_dad` is the annual commitment
 /// divided by pay periods; `Plan::lines.mom_and_dad` is that figure floored
 /// to the dollar.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Lines {
     /// What each gate draws, by gate index.
     pub gates: [Cents; GATES],
     pub bills: Cents,
     pub current_housing: Cents,
     pub goals: Cents,
-    pub future_housing: Cents,
+    /// What the gates left of each split, in [`PlanSettings::splits`]' order.
+    pub splits: Vec<Cents>,
     pub mom_and_dad: Cents,
-    pub retirement: Cents,
-    pub investment: Cents,
 }
 
 impl Lines {
@@ -155,10 +155,8 @@ impl Lines {
             + self.bills
             + self.current_housing
             + self.goals
-            + self.future_housing
             + self.mom_and_dad
-            + self.retirement
-            + self.investment
+            + self.splits.iter().copied().sum::<Cents>()
     }
 }
 
@@ -183,9 +181,8 @@ pub struct Plan {
     pub remainder: Cents,
 
     pub goals: Cents,
-    pub future_housing: Cents,
-    pub retirement: Cents,
-    pub investment: Cents,
+    /// Each split's share of the remainder, before the gates draw on it.
+    pub splits: Vec<Cents>,
 
     /// The gates as they were read, by gate index, and the priority order
     /// they drew in.
@@ -201,8 +198,8 @@ pub struct Plan {
     /// Only the two fixed-bill lines can carry one. Everything below them is
     /// a share of `remaining_excess`, which is already nothing by the time a
     /// cap could bind, and the Goals plug is what is left rather than a claim
-    /// on it. The three split shares are clamped too, but silently: that
-    /// clamp only binds on a combination `Target::write` refuses, so there is
+    /// on it. The split shares are clamped too, but silently: that
+    /// clamp only binds on a combination `plan::check_shares` refuses, so there is
     /// no state for a screen to report.
     ///
     /// A `Lines` rather than a pair, so `plan_line::Line::amount` reaches a
@@ -238,7 +235,7 @@ fn draw(shares: &mut [Cents], need: Cents) -> Cents {
     taken
 }
 
-/// The fewest dollars the three shares split without a cent left over; every
+/// The fewest dollars the shares split without a cent left over; every
 /// multiple of it splits evenly too.
 fn even_split(settings: &PlanSettings) -> i64 {
     let gcd = |mut a: i64, mut b: i64| {
@@ -249,13 +246,10 @@ fn even_split(settings: &PlanSettings) -> i64 {
     };
     let whole = BasisPoints::ONE.0;
     whole
-        / [
-            settings.future_housing_pct,
-            settings.retirement_pct,
-            settings.investment_pct,
-        ]
-        .into_iter()
-        .fold(whole, |common, share| gcd(common, share.0))
+        / settings
+            .splits
+            .iter()
+            .fold(whole, |common, share| gcd(common, share.0))
 }
 
 /// [`compute`] with as much of `owed` planned as the payday it produces can
@@ -274,7 +268,7 @@ fn even_split(settings: &PlanSettings) -> i64 {
 /// Bisecting needs every amount past one that fails to fail too, and two
 /// things break that:
 ///
-/// - The goals floor. The three shares jump from nothing to their full
+/// - The goals floor. The shares jump from nothing to their full
 ///   percentage a dollar past it, so a debt they repay can fit above the floor
 ///   and not below. Hence the first amount past it is tried on its own, to
 ///   settle which side to search.
@@ -408,19 +402,28 @@ pub fn compute(settings: &PlanSettings, inputs: &PlanInputs) -> Result<Plan> {
 
     let remainder = remaining_excess - bill_payments - mom_and_dad;
 
-    let (goals, future_housing, retirement, investment) = if remainder <= settings.goals_floor {
-        (max_zero(remainder), Cents::ZERO, Cents::ZERO, Cents::ZERO)
+    let (goals, splits) = if remainder <= settings.goals_floor {
+        (
+            max_zero(remainder),
+            vec![Cents::ZERO; settings.splits.len()],
+        )
     } else {
         // Each share is capped by what the shares above it left, the same
-        // rule the fixed bills follow below. It binds only when the three
-        // total over 100%, which `Target::write` refuses -- so this is the
-        // backstop for a database written before that rule, and Goals
-        // saturates at nothing underneath it either way.
-        let left = |taken: Cents| max_zero(remainder - taken);
-        let fh = settings.future_housing_pct.of(remainder).min(remainder);
-        let rt = settings.retirement_pct.of(remainder).min(left(fh));
-        let inv = settings.investment_pct.of(remainder).min(left(fh + rt));
-        (settings.goals_pct().of(remainder), fh, rt, inv)
+        // rule the fixed bills follow below. It binds only when they total
+        // over 100%, which `plan::check_shares` refuses -- so this is the backstop
+        // for a database written before that rule, and Goals saturates at
+        // nothing underneath it either way.
+        let mut taken = Cents::ZERO;
+        let shares = settings
+            .splits
+            .iter()
+            .map(|pct| {
+                let share = pct.of(remainder).min(max_zero(remainder - taken));
+                taken += share;
+                share
+            })
+            .collect();
+        (settings.goals_pct().of(remainder), shares)
     };
 
     // The excess cannot be spent twice. These two are the only lines that
@@ -440,23 +443,20 @@ pub fn compute(settings: &PlanSettings, inputs: &PlanInputs) -> Result<Plan> {
     let bills_ask = (other_bills_biweekly + bill_payments).floor_to_dollar();
     let current_housing = housing_ask.min(budget);
     let bills = bills_ask.min(max_zero(budget - current_housing));
-    // Each gate in turn takes what it needs out of the three shares, and what
+    // Each gate in turn takes what it needs out of the shares, and what
     // none of them needs stays on the line the share belongs to. The need is
     // floored before it is drawn as well as the line after: cents drawn and
     // then floored away would come off a share's own line and reach no gate.
-    let mut shares = [future_housing, retirement, investment];
+    let mut shares = splits.clone();
     let mut gate_lines = [Cents::ZERO; GATES];
     for gate in inputs.gate_order {
         let need = inputs.gates[gate].shortfall().floor_to_dollar();
         gate_lines[gate] = draw(&mut shares, need).floor_to_dollar();
     }
 
-    // What the gates left of the share, under one destination. Whether it is
-    // a down payment or a mortgage payment is which account
-    // `Line::FutureHousing` resolves to, which `calc` cannot see and does not
-    // need to.
-    let [future_housing_line, retirement_line, investment_line] =
-        shares.map(Cents::floor_to_dollar);
+    // What the gates left of each share, under one destination, which `calc`
+    // cannot see and does not need to.
+    let split_lines: Vec<Cents> = shares.into_iter().map(Cents::floor_to_dollar).collect();
 
     let mom_and_dad_line = mom_and_dad.floor_to_dollar();
 
@@ -469,10 +469,8 @@ pub fn compute(settings: &PlanSettings, inputs: &PlanInputs) -> Result<Plan> {
     let claimed = gate_lines.into_iter().sum::<Cents>()
         + bills
         + current_housing
-        + future_housing_line
         + mom_and_dad_line
-        + retirement_line
-        + investment_line;
+        + split_lines.iter().copied().sum::<Cents>();
     let goals_line = max_zero(excess_used - claimed);
 
     let lines = Lines {
@@ -480,15 +478,14 @@ pub fn compute(settings: &PlanSettings, inputs: &PlanInputs) -> Result<Plan> {
         bills,
         current_housing,
         goals: goals_line,
-        future_housing: future_housing_line,
+        splits: split_lines,
         mom_and_dad: mom_and_dad_line,
-        retirement: retirement_line,
-        investment: investment_line,
     };
 
     let shortfall = Lines {
         bills: bills_ask - bills,
         current_housing: housing_ask - current_housing,
+        splits: vec![Cents::ZERO; splits.len()],
         ..Lines::default()
     };
 
@@ -504,9 +501,7 @@ pub fn compute(settings: &PlanSettings, inputs: &PlanInputs) -> Result<Plan> {
         mom_and_dad,
         remainder,
         goals,
-        future_housing,
-        retirement,
-        investment,
+        splits,
         gates: inputs.gates,
         gate_order: inputs.gate_order,
         lines,
@@ -595,9 +590,7 @@ mod tests {
             bill_payment_pct: BasisPoints(4_000),
             mom_and_dad_annual: d(12_000),
             goals_floor: d(400),
-            future_housing_pct: BasisPoints(3_000),
-            retirement_pct: BasisPoints(2_000),
-            investment_pct: BasisPoints(1_000),
+            splits: vec![BasisPoints(3_000), BasisPoints(2_000), BasisPoints(1_000)],
         }
     }
 
@@ -617,10 +610,10 @@ mod tests {
         }
     }
 
-    /// The nine lines are the whole of the allocation: `lines.goals` is the
-    /// plug that absorbs every other line's flooring, so the lines total
-    /// exactly what there was to spend -- and with an excess ample enough to
-    /// pay the fixed bills in full, no line is cut to get there.
+    /// The lines are the whole of the allocation: `lines.goals` is the plug
+    /// that absorbs every other line's flooring, so the lines total exactly
+    /// what there was to spend -- and with an excess ample enough to pay the
+    /// fixed bills in full, no line is cut to get there.
     #[test]
     fn the_lines_account_for_every_dollar_of_the_excess_used() {
         let plan = compute(&plan_settings(), &plan_inputs()).unwrap();
@@ -628,17 +621,17 @@ mod tests {
         assert_eq!(plan.shortfall.total(), Cents::ZERO);
     }
 
-    /// Future Housing is the whole `future_housing_pct` share under one
-    /// destination: `plan.future_housing` is the raw share, and
-    /// `lines.future_housing` floors that whole share to the dollar exactly
-    /// once, at the line itself rather than at any component of it.
+    /// A split no gate draws on is its whole share under one destination:
+    /// `plan.splits[0]` is the raw share, and `lines.splits[0]` floors that
+    /// whole share to the dollar exactly once, at the line itself rather than
+    /// at any component of it.
     #[test]
     fn future_housing_is_the_whole_share_floored_once() {
         let settings = plan_settings();
         let plan = compute(&settings, &plan_inputs()).unwrap();
-        let share = settings.future_housing_pct.of(plan.remainder);
-        assert_eq!(plan.future_housing, share);
-        assert_eq!(plan.lines.future_housing, share.floor_to_dollar());
+        let share = settings.splits[0].of(plan.remainder);
+        assert_eq!(plan.splits[0], share);
+        assert_eq!(plan.lines.splits[0], share.floor_to_dollar());
     }
 
     /// A first-gate need past every share zeros the future housing, retirement,
@@ -651,12 +644,12 @@ mod tests {
         let plan = compute(&plan_settings(), &inputs).unwrap();
 
         assert!(plan.gates[FIRST].shortfall() > Cents::ZERO);
-        assert_eq!(plan.lines.future_housing, Cents::ZERO);
-        assert_eq!(plan.lines.retirement, Cents::ZERO);
-        assert_eq!(plan.lines.investment, Cents::ZERO);
+        assert_eq!(plan.lines.splits[0], Cents::ZERO);
+        assert_eq!(plan.lines.splits[1], Cents::ZERO);
+        assert_eq!(plan.lines.splits[2], Cents::ZERO);
         assert_eq!(
             plan.lines.gates[FIRST],
-            (plan.future_housing + plan.retirement + plan.investment).floor_to_dollar()
+            (plan.splits[0] + plan.splits[1] + plan.splits[2]).floor_to_dollar()
         );
         assert_eq!(plan.lines.total(), plan.excess_used);
     }
@@ -697,17 +690,17 @@ mod tests {
         ); // D29
 
         // 30% of the remainder, floored once at the line.
-        assert_eq!(plan.lines.future_housing, d(4_200));
+        assert_eq!(plan.lines.splits[0], d(4_200));
         assert_eq!(plan.lines.mom_and_dad, d(461)); // D36
         assert_eq!(plan.lines.gates[FIRST], Cents::ZERO); // D37
         assert_eq!(
-            plan.lines.future_housing + plan.lines.mom_and_dad + plan.lines.gates[FIRST],
+            plan.lines.splits[0] + plan.lines.mom_and_dad + plan.lines.gates[FIRST],
             d(4_661)
         ); // D34
 
-        assert_eq!(plan.lines.retirement, d(2_800)); // D39
-        assert_eq!(plan.lines.investment, d(1_400)); // D40
-        assert_eq!(plan.lines.retirement + plan.lines.investment, d(4_200)); // D38
+        assert_eq!(plan.lines.splits[1], d(2_800)); // D39
+        assert_eq!(plan.lines.splits[2], d(1_400)); // D40
+        assert_eq!(plan.lines.splits[1] + plan.lines.splits[2], d(4_200)); // D38
 
         assert_eq!(plan.lines.total(), plan.excess_used); // D42 = the green tick
     }
@@ -733,9 +726,9 @@ mod tests {
         let plan = compute(&plan_settings(), &inputs).unwrap();
         assert_eq!(plan.remainder, Cents(35_627));
         assert!(plan.remainder <= d(400));
-        assert_eq!(plan.future_housing, Cents::ZERO);
-        assert_eq!(plan.retirement, Cents::ZERO);
-        assert_eq!(plan.investment, Cents::ZERO);
+        assert_eq!(plan.splits[0], Cents::ZERO);
+        assert_eq!(plan.splits[1], Cents::ZERO);
+        assert_eq!(plan.splits[2], Cents::ZERO);
         assert_eq!(plan.goals, plan.remainder);
         assert_eq!(plan.lines.total(), plan.excess_used);
     }
@@ -752,8 +745,8 @@ mod tests {
         let plan = compute(&plan_settings(), &inputs).unwrap();
         // Nothing is left for the second gate or any share's own line.
         assert_eq!(plan.lines.gates[SECOND], Cents::ZERO);
-        assert_eq!(plan.lines.future_housing, Cents::ZERO);
-        assert_eq!(plan.lines.retirement + plan.lines.investment, Cents::ZERO);
+        assert_eq!(plan.lines.splits[0], Cents::ZERO);
+        assert_eq!(plan.lines.splits[1] + plan.lines.splits[2], Cents::ZERO);
         // Future Housing, Retirement, and Investment pile into the first gate.
         // 4200.44 + 2800.29 + 1400.14 = 8400.87, floored once after summing.
         assert_eq!(plan.lines.gates[FIRST], d(8_400));
@@ -768,9 +761,9 @@ mod tests {
         let plan = compute(&plan_settings(), &inputs).unwrap();
         // 1 of the 4200.44 of future housing; the other two are whole.
         assert_eq!(plan.lines.gates[FIRST], d(1));
-        assert_eq!(plan.lines.future_housing, d(4_199));
-        assert_eq!(plan.lines.retirement, d(2_800));
-        assert_eq!(plan.lines.investment, d(1_400));
+        assert_eq!(plan.lines.splits[0], d(4_199));
+        assert_eq!(plan.lines.splits[1], d(2_800));
+        assert_eq!(plan.lines.splits[2], d(1_400));
         assert_eq!(plan.lines.total(), plan.excess_used);
     }
 
@@ -794,9 +787,9 @@ mod tests {
         // the 1400.14 of investment.
         assert_eq!(plan.lines.gates[FIRST], d(5_000));
         assert_eq!(plan.lines.gates[SECOND], d(3_000));
-        assert_eq!(plan.lines.future_housing, Cents::ZERO);
-        assert_eq!(plan.lines.retirement, Cents::ZERO);
-        assert_eq!(plan.lines.investment, d(400));
+        assert_eq!(plan.lines.splits[0], Cents::ZERO);
+        assert_eq!(plan.lines.splits[1], Cents::ZERO);
+        assert_eq!(plan.lines.splits[2], d(400));
         assert_eq!(plan.lines.total(), plan.excess_used);
     }
 
@@ -808,9 +801,9 @@ mod tests {
         let plan = compute(&plan_settings(), &inputs).unwrap();
         // 1,000 of the 4200.44 of future housing; the other two are whole.
         assert_eq!(plan.lines.gates[SECOND], d(1_000));
-        assert_eq!(plan.lines.future_housing, d(3_200));
-        assert_eq!(plan.lines.retirement, d(2_800));
-        assert_eq!(plan.lines.investment, d(1_400));
+        assert_eq!(plan.lines.splits[0], d(3_200));
+        assert_eq!(plan.lines.splits[1], d(2_800));
+        assert_eq!(plan.lines.splits[2], d(1_400));
         assert_eq!(plan.lines.total(), plan.excess_used);
     }
 
@@ -818,14 +811,14 @@ mod tests {
     fn a_gate_splits_retirement_between_its_own_and_the_retirement_line() {
         let d = Cents::from_dollars;
         let mut settings = plan_settings();
-        settings.future_housing_pct = BasisPoints::ZERO;
+        settings.splits[0] = BasisPoints::ZERO;
         let mut inputs = plan_inputs();
         inputs.gates[SECOND] = unfunded(d(1_000));
         let plan = compute(&settings, &inputs).unwrap();
         // Retirement is 2800.29: 1,000 fills the gate, the rest stays on the
         // Retirement line.
         assert_eq!(plan.lines.gates[SECOND], d(1_000));
-        assert_eq!(plan.lines.retirement, d(1_800));
+        assert_eq!(plan.lines.splits[1], d(1_800));
         assert_eq!(plan.lines.total(), plan.excess_used);
     }
 
@@ -835,15 +828,15 @@ mod tests {
     fn a_gate_fills_from_the_investment_share_when_it_is_the_only_one() {
         let d = Cents::from_dollars;
         let mut settings = plan_settings();
-        settings.future_housing_pct = BasisPoints::ZERO;
-        settings.retirement_pct = BasisPoints::ZERO;
+        settings.splits[0] = BasisPoints::ZERO;
+        settings.splits[1] = BasisPoints::ZERO;
         let mut inputs = plan_inputs();
         inputs.gates[SECOND] = unfunded(d(1_000));
         let plan = compute(&settings, &inputs).unwrap();
         // Investment is 1400.14.
         assert_eq!(plan.lines.gates[SECOND], d(1_000));
-        assert_eq!(plan.lines.retirement, Cents::ZERO);
-        assert_eq!(plan.lines.investment, d(400));
+        assert_eq!(plan.lines.splits[1], Cents::ZERO);
+        assert_eq!(plan.lines.splits[2], d(400));
         assert_eq!(plan.lines.total(), plan.excess_used);
     }
 
@@ -856,9 +849,9 @@ mod tests {
         // 4200.44 of future housing and 2800.29 of retirement, then 199.27
         // of the 1400.14 of investment.
         assert_eq!(plan.lines.gates[SECOND], d(7_200));
-        assert_eq!(plan.lines.future_housing, Cents::ZERO);
-        assert_eq!(plan.lines.retirement, Cents::ZERO);
-        assert_eq!(plan.lines.investment, d(1_200));
+        assert_eq!(plan.lines.splits[0], Cents::ZERO);
+        assert_eq!(plan.lines.splits[1], Cents::ZERO);
+        assert_eq!(plan.lines.splits[2], d(1_200));
         assert_eq!(plan.lines.total(), plan.excess_used);
     }
 
@@ -870,9 +863,9 @@ mod tests {
         let plan = compute(&plan_settings(), &inputs).unwrap();
         // 4200.44 + 2800.29 + 1400.14 = 8400.87, floored once after summing.
         assert_eq!(plan.lines.gates[SECOND], d(8_400));
-        assert_eq!(plan.lines.retirement, Cents::ZERO);
-        assert_eq!(plan.lines.investment, Cents::ZERO);
-        assert_eq!(plan.lines.future_housing, Cents::ZERO);
+        assert_eq!(plan.lines.splits[1], Cents::ZERO);
+        assert_eq!(plan.lines.splits[2], Cents::ZERO);
+        assert_eq!(plan.lines.splits[0], Cents::ZERO);
         assert_eq!(plan.lines.mom_and_dad, d(461));
         assert_eq!(plan.lines.total(), plan.excess_used);
     }
@@ -944,7 +937,7 @@ mod tests {
         }
     }
 
-    /// `Target::write` refuses a combination over 100%, so this only ever
+    /// `plan::check_shares` refuses a combination over 100%, so this only ever
     /// binds on a database written before that rule -- but bind it must, or
     /// three shares of a healthy remainder overdraw it between them. Clamped
     /// in the order the screen lists them, the same rule the fixed bills
@@ -953,14 +946,14 @@ mod tests {
     #[test]
     fn splits_totalling_over_one_hundred_are_clamped_in_order() {
         let mut settings = plan_settings();
-        settings.future_housing_pct = BasisPoints(6_000);
-        settings.retirement_pct = BasisPoints(3_000);
-        settings.investment_pct = BasisPoints(3_000); // 120 between them
+        settings.splits[0] = BasisPoints(6_000);
+        settings.splits[1] = BasisPoints(3_000);
+        settings.splits[2] = BasisPoints(3_000); // 120 between them
         let plan = compute(&settings, &plan_inputs()).unwrap();
 
         assert_eq!(plan.goals, Cents::ZERO);
         assert_eq!(
-            plan.future_housing + plan.retirement + plan.investment,
+            plan.splits[0] + plan.splits[1] + plan.splits[2],
             plan.remainder
         );
         assert_eq!(plan.lines.total(), plan.excess_used);
@@ -988,9 +981,11 @@ mod tests {
             bill_payment_pct: BasisPoints::ZERO,
             mom_and_dad_annual: Cents::ZERO,
             goals_floor: Cents::ZERO,
-            future_housing_pct: BasisPoints::ZERO,
-            retirement_pct: BasisPoints::ZERO,
-            investment_pct: BasisPoints(investment * 100),
+            splits: vec![
+                BasisPoints::ZERO,
+                BasisPoints::ZERO,
+                BasisPoints(investment * 100),
+            ],
         }
     }
 
@@ -1020,7 +1015,7 @@ mod tests {
         assert_eq!(plan.back_to_checking, d(1_000));
         assert_eq!(plan.excess_used, d(5_000));
         assert_eq!(plan.lines.goals, d(3_500));
-        assert_eq!(plan.lines.investment, d(1_500));
+        assert_eq!(plan.lines.splits[2], d(1_500));
     }
 
     /// Goals gets a tenth, so adding the whole debt would send out money the
@@ -1032,7 +1027,7 @@ mod tests {
         let plan = absorbing(&split_only(90), &holding(4_000), d(1_000));
         assert_eq!(plan.back_to_checking, d(445));
         assert_eq!(plan.lines.goals, d(445));
-        assert_eq!(plan.lines.investment, d(4_000));
+        assert_eq!(plan.lines.splits[2], d(4_000));
     }
 
     #[test]
@@ -1118,16 +1113,14 @@ mod tests {
         let d = Cents::from_dollars;
         let settings = PlanSettings {
             goals_floor: d(400),
-            future_housing_pct: BasisPoints(5_000),
+            splits: vec![BasisPoints(5_000), BasisPoints::ZERO, BasisPoints::ZERO],
             ..split_only(0)
         };
         let owed = d(600);
-        let plan = compute_absorbing(&settings, &holding(250), owed, |l| {
-            owed.min(l.future_housing)
-        })
-        .unwrap();
+        let plan =
+            compute_absorbing(&settings, &holding(250), owed, |l| owed.min(l.splits[0])).unwrap();
         assert_eq!(plan.back_to_checking, d(250));
-        assert_eq!(plan.lines.future_housing, d(250));
+        assert_eq!(plan.lines.splits[0], d(250));
     }
 
     /// With nothing in checking to spare, a dollar the shares lose to
@@ -1137,12 +1130,12 @@ mod tests {
     fn a_debt_every_share_repays_is_planned_where_none_is_floored() {
         let d = Cents::from_dollars;
         let settings = PlanSettings {
-            future_housing_pct: BasisPoints(6_000),
-            ..split_only(40)
+            splits: vec![BasisPoints(6_000), BasisPoints::ZERO, BasisPoints(4_000)],
+            ..split_only(0)
         };
         let owed = d(601);
         let plan = compute_absorbing(&settings, &holding(0), owed, |l| {
-            owed.min(l.future_housing + l.investment)
+            owed.min(l.splits[0] + l.splits[2])
         })
         .unwrap();
         assert_eq!(plan.back_to_checking, d(600));
@@ -1156,11 +1149,8 @@ mod tests {
     #[test]
     fn what_is_added_is_within_ten_dollars_of_the_most_that_fits() {
         let d = Cents::from_dollars;
-        let repaid_by: [fn(&Lines) -> Cents; 3] = [
-            |l| l.goals,
-            |l| l.future_housing,
-            |l| l.future_housing + l.investment,
-        ];
+        let repaid_by: [fn(&Lines) -> Cents; 3] =
+            [|l| l.goals, |l| l.splits[0], |l| l.splits[0] + l.splits[2]];
         for (which, lands) in repaid_by.into_iter().enumerate() {
             for checking in (0..=900).step_by(75) {
                 for (housing, investment) in
@@ -1170,8 +1160,12 @@ mod tests {
                         let settings = PlanSettings {
                             target: d(200),
                             goals_floor: d(400),
-                            future_housing_pct: BasisPoints(housing * 100),
-                            ..split_only(investment)
+                            splits: vec![
+                                BasisPoints(housing * 100),
+                                BasisPoints::ZERO,
+                                BasisPoints(investment * 100),
+                            ],
+                            ..split_only(0)
                         };
                         let inputs = holding(checking);
                         let absorbed = |l: &Lines| owed.min(lands(l));
@@ -1228,5 +1222,117 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A waterfall whose whole excess, `dollars`, reaches the splits.
+    fn all_remainder(dollars: i64) -> PlanInputs {
+        PlanInputs {
+            pinned_excess: Some(Cents::from_dollars(dollars)),
+            ..holding(dollars)
+        }
+    }
+
+    fn splitting(splits: &[i64]) -> PlanSettings {
+        PlanSettings {
+            splits: splits.iter().map(|&bp| BasisPoints(bp)).collect(),
+            ..split_only(0)
+        }
+    }
+
+    #[test]
+    fn with_no_splits_goals_takes_the_whole_remainder_and_gates_draw_nothing() {
+        let settings = PlanSettings {
+            splits: Vec::new(),
+            ..plan_settings()
+        };
+        let mut inputs = plan_inputs();
+        inputs.gates[FIRST] = unfunded(Cents::from_dollars(500));
+        let plan = compute(&settings, &inputs).unwrap();
+
+        assert!(plan.remainder > settings.goals_floor);
+        assert!(plan.splits.is_empty());
+        assert!(plan.lines.splits.is_empty());
+        assert!(plan.shortfall.splits.is_empty());
+        assert_eq!(plan.lines.gates, [Cents::ZERO; GATES]);
+        assert_eq!(plan.goals, plan.remainder);
+        assert_eq!(plan.lines.total(), plan.excess_used);
+    }
+
+    #[test]
+    fn gates_empty_the_first_split_before_touching_the_second() {
+        let d = Cents::from_dollars;
+        let mut inputs = all_remainder(10_000);
+        inputs.gates[FIRST] = unfunded(d(1_500));
+        let plan = compute(&splitting(&[1_000; 4]), &inputs).unwrap();
+
+        assert_eq!(plan.lines.gates[FIRST], d(1_500));
+        assert_eq!(
+            plan.lines.splits,
+            vec![Cents::ZERO, d(500), d(1_000), d(1_000)]
+        );
+        assert_eq!(plan.lines.total(), plan.excess_used);
+    }
+
+    #[test]
+    fn one_split_at_a_hundred_percent_leaves_goals_only_the_flooring() {
+        let plan = compute(&splitting(&[10_000]), &plan_inputs()).unwrap();
+
+        assert_eq!(plan.goals, Cents::ZERO);
+        assert_eq!(plan.lines.splits, vec![plan.remainder.floor_to_dollar()]);
+        assert!(plan.lines.goals < Cents::from_dollars(2));
+        assert_eq!(plan.lines.total(), plan.excess_used);
+    }
+
+    #[test]
+    fn a_debt_is_absorbed_with_no_splits_at_all() {
+        let d = Cents::from_dollars;
+        let plan = absorbing(&splitting(&[]), &holding(4_000), d(1_000));
+
+        assert_eq!(plan.back_to_checking, d(1_000));
+        assert_eq!(plan.lines.goals, d(5_000));
+    }
+
+    /// Below the floor every split is zero, and a plan one short would leave a
+    /// line with no figure to read.
+    #[test]
+    fn below_the_goals_floor_there_is_still_one_figure_for_every_split() {
+        for count in [0, 1, 4] {
+            let settings = PlanSettings {
+                goals_floor: Cents::from_dollars(400),
+                ..splitting(&vec![1_000; count])
+            };
+            let plan = compute(&settings, &all_remainder(300)).unwrap();
+
+            assert_eq!(plan.goals, plan.remainder, "the floor takes it all");
+            assert_eq!(plan.splits, vec![Cents::ZERO; count]);
+            assert_eq!(plan.lines.splits, vec![Cents::ZERO; count]);
+            assert_eq!(plan.shortfall.splits, vec![Cents::ZERO; count]);
+        }
+    }
+
+    #[test]
+    fn four_splits_with_goals_at_zero_never_absorb_more_than_they_repay() {
+        let d = Cents::from_dollars;
+        let repaid = |l: &Lines| l.splits.iter().copied().sum::<Cents>();
+        let mut absorbed = Cents::ZERO;
+        for checking in (0..=900).step_by(75) {
+            for owed in [90, 350, 601, 1_000].map(d) {
+                let settings = PlanSettings {
+                    target: d(200),
+                    goals_floor: d(400),
+                    ..splitting(&[2_500; 4])
+                };
+                let plan =
+                    compute_absorbing(&settings, &holding(checking), owed, |l| owed.min(repaid(l)))
+                        .unwrap();
+                assert!(
+                    plan.back_to_checking <= owed.min(repaid(&plan.lines)),
+                    "{} at checking {checking}, owed {owed}",
+                    plan.back_to_checking
+                );
+                absorbed += plan.back_to_checking;
+            }
+        }
+        assert!(absorbed > Cents::ZERO, "the bound was never tested");
     }
 }

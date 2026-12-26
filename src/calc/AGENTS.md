@@ -73,9 +73,9 @@ excess_used     = pinned excess + back to checking when the pin is above zero,
 = remainder
 
   remainder ≤ goals_floor  → all of it to Goals
-  otherwise                → future housing %, retirement %, investment %,
-                             each capped by what the ones above it left,
-                             and Goals takes whatever percentage is left
+  otherwise                → each split's %, in list order, each capped by
+                             what the ones above it left, and Goals takes
+                             whatever percentage is left
 
 then, against the excess itself:
 
@@ -98,8 +98,8 @@ paycheck that has not landed yet. That is deliberate and not a second decision: 
 the day the Overview shows. Where that is wrong, the scrub moves it and `p` pins the figure shown.
 
 **The split percentages are bounded one at a time and as a set**, at both writers —
-`tui::form::parse_percent` and `write_split` at the form, `plan::check_shares` at the import (since
-`import::cell::as_rate_bp` does not clamp). A share below zero is the case the set rule alone cannot
+`tui::form::parse_percent` and `plan::check_shares` at the form, `plan::check_shares` alone at the
+import (`import::cell::as_rate_bp` does not clamp). A share below zero is the case the set rule alone cannot
 catch: `BasisPoints::of` does not clamp, and nothing downstream reads a line's sign. Goals' share is
 `BasisPoints::ONE.saturating_sub(sum)`, which saturates only on a database written before those
 rules; the per-share clamp in `compute` is likewise a **silent** backstop.
@@ -160,8 +160,9 @@ A gate is its place in the priority order and nothing more: `calc` takes `GateSt
 `Gate::index` and the owner's order (`gate::PRIORITY`). `plan.rs` resolves each from goal ids in
 `setting` — never by name.
 
-- **Each gate takes what its goal still needs and no more**, out of the future housing share, then
-  retirement, then investment — so a split giving any of the three nothing still fills it.
+- **Each gate takes what its goal still needs and no more**, out of the splits in list order — so a
+  split giving any of them nothing still fills it, and Goals is never drawn on. `calc` takes any
+  number of splits, and knows each by its place in the list alone.
 - **A gate on a closed goal draws nothing, and `transfer::plan` refuses the payday.** The waterfall
   is still drawn, because the Gates block is where the gate is pointed elsewhere.
 - **A gate's line is summed first and floored once**, so separate floors don't leak a dollar out of
@@ -170,10 +171,10 @@ A gate is its place in the priority order and nothing more: `calc` takes `GateSt
 Each priority has its own tests, because both branches read false in the ordinary case and a gate
 with no exercising test silently rots.
 
-### Future Housing is one destination, floored once
+### A split is one destination, floored once
 
-What the gates leave of the future housing share is one line. Whether it lands as a down payment or
-a mortgage payment is the layer above's question; splitting it here, the way the sheet's `D35`/`D41`
+What the gates leave of a split's share is one line. Whether the first lands as a down payment or
+a mortgage payment is the layer above's question; dividing it here, the way the sheet's `D35`/`D41`
 do, floors twice and can leak a dollar.
 
 ## The fund allocation targets

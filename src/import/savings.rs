@@ -1,10 +1,10 @@
 use super::cell::{self, as_cents, as_text};
-use super::{SheetRange, Sheets, sheet};
+use super::{SheetRange, Workbook, sheet};
 use crate::db::account::{self, Account};
 use crate::db::goal::{self, NewGoal};
 use crate::db::recurring_goal::{self, Cadence};
 use crate::db::setting::Key;
-use crate::db::{Db, GoalId, setting};
+use crate::db::{Db, GoalId, SplitId, setting, split};
 use crate::gate::Gate;
 use crate::money::Cents;
 use crate::plan_line::Line;
@@ -99,14 +99,34 @@ pub fn set_containers(db: &Db, containers: &Containers) -> Result<()> {
 /// (this bucket has been renamed before) must not silently make it
 /// interest-eligible and misallocate every future interest posting.
 ///
-/// Deliberately holds the same text as `Line::FutureHousing`'s substring
+/// Deliberately holds the same text as [`FUTURE_HOUSING_SUBSTRING`]
 /// rather than deriving from it. The two answer different questions -- one is
-/// `Planning!J7`'s interest weight, the other is which bucket the future
-/// housing line watches -- and collapsing them would couple the day one of
+/// `Planning!J7`'s interest weight, the other is which bucket the Future
+/// Housing split lands in -- and collapsing them would couple the day one of
 /// them needs to change.
 const INTEREST_INELIGIBLE_SUBSTRING: &str = "Down Payment";
 
-/// One goal, matched by name here and recorded as a setting for the readers
+/// What the bucket the Future Housing split lands in is called.
+pub(super) const FUTURE_HOUSING_SUBSTRING: &str = "Down Payment";
+
+/// Where a matched goal's id is recorded.
+#[derive(Copy, Clone, Debug)]
+enum Recorded {
+    Setting(Key<GoalId>),
+    /// As the destination of this split.
+    Split(SplitId),
+}
+
+impl std::fmt::Display for Recorded {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Recorded::Setting(key) => write!(f, "{key}"),
+            Recorded::Split(_) => f.write_str("the Future Housing split's goal"),
+        }
+    }
+}
+
+/// One goal, matched by name here and recorded for the readers
 /// to resolve back by id.
 ///
 /// Name matching happens at import, once, and never at read time: several
@@ -114,7 +134,7 @@ const INTEREST_INELIGIBLE_SUBSTRING: &str = "Down Payment";
 /// nothing downstream may key a goal by name.
 #[derive(Debug)]
 struct GoalMatch {
-    key: Key<GoalId>,
+    record_in: Recorded,
     substring: &'static str,
     found: Option<(GoalId, String)>,
 }
@@ -122,8 +142,16 @@ struct GoalMatch {
 impl GoalMatch {
     fn new(key: Key<GoalId>, substring: &'static str) -> Self {
         GoalMatch {
-            key,
+            record_in: Recorded::Setting(key),
             substring,
+            found: None,
+        }
+    }
+
+    fn future_housing(split: SplitId) -> Self {
+        GoalMatch {
+            record_in: Recorded::Split(split),
+            substring: FUTURE_HOUSING_SUBSTRING,
             found: None,
         }
     }
@@ -145,7 +173,7 @@ impl GoalMatch {
         if let Some((first_id, first_name)) = &self.found {
             bail!(
                 "{} is ambiguous: goals {first_id} {first_name:?} and {id} {name:?} both match {:?}",
-                self.key,
+                self.record_in,
                 self.substring
             );
         }
@@ -156,10 +184,15 @@ impl GoalMatch {
     /// No match writes nothing, which downstream means the destination is
     /// not configured.
     fn record(&self, db: &Db) -> Result<()> {
-        if let Some((id, _)) = &self.found {
-            setting::set(db, self.key, *id)?;
+        let Some((id, _)) = &self.found else {
+            return Ok(());
+        };
+        match self.record_in {
+            Recorded::Setting(key) => setting::set(db, key, *id),
+            Recorded::Split(split) => {
+                split::set_destination(db, split, split::Destination::Goal(*id))
+            }
         }
-        Ok(())
     }
 }
 
@@ -261,13 +294,18 @@ fn bucket_rows(range: &SheetRange) -> Result<Vec<BucketRow>> {
 /// interest posting is a judgment about that account rather than a fact the
 /// sheet carries, so it is typed on the Accounts screen and left alone by
 /// every import after the row's first insert.
+///
+/// `future_housing` is the split to point at the Down Payment bucket, or
+/// `None` where its destination is not the sheet's to set.
 pub fn import(
     db: &Db,
-    sheets: &mut Sheets,
+    sheets: &mut impl Workbook,
     today: NaiveDate,
     containers: &Containers,
+    future_housing: Option<SplitId>,
 ) -> Result<Imported> {
-    import_range(db, &sheet(sheets, "Savings")?, today, containers)
+    let range = sheet(sheets, "Savings")?;
+    import_range(db, &range, today, containers, future_housing)
 }
 
 fn import_range(
@@ -275,6 +313,7 @@ fn import_range(
     range: &SheetRange,
     today: NaiveDate,
     containers: &Containers,
+    future_housing: Option<SplitId>,
 ) -> Result<Imported> {
     let at = |row: usize, col: usize| cell::at(range, row, col);
 
@@ -287,10 +326,7 @@ fn import_range(
     // Dental" in the wrong block cannot hijack a line's destination.
     let mut roth = GoalMatch::gate(Gate::Roth);
     let mut emergency = GoalMatch::gate(Gate::EmergencyFund);
-    let (fh_key, fh_substring) = Line::FutureHousing
-        .owned_goal()
-        .expect("Future Housing is matched by name");
-    let mut future_housing = GoalMatch::new(fh_key, fh_substring);
+    let mut future_housing = future_housing.map(GoalMatch::future_housing);
     let matched = |line: Line| -> GoalMatch {
         let (key, substring) = line
             .owned_goal()
@@ -399,7 +435,9 @@ fn import_range(
             },
         )?;
         emergency.offer(id, &b.name)?;
-        future_housing.offer(id, &b.name)?;
+        if let Some(goal) = &mut future_housing {
+            goal.offer(id, &b.name)?;
+        }
         mom_and_dad.offer(id, &b.name)?;
         goal::insert_allocation(
             db,
@@ -414,7 +452,9 @@ fn import_range(
 
     roth.record(db)?;
     emergency.record(db)?;
-    future_housing.record(db)?;
+    if let Some(goal) = future_housing {
+        goal.record(db)?;
+    }
     bills.record(db)?;
     current_housing.record(db)?;
     mom_and_dad.record(db)?;
@@ -726,7 +766,7 @@ mod tests {
         }
         let today = NaiveDate::from_ymd_opt(2026, 8, 12).unwrap();
 
-        let report = import_range(db, &sheet, today, &containers)?;
+        let report = import_range(db, &sheet, today, &containers, None)?;
         Ok((containers, report))
     }
 

@@ -111,8 +111,10 @@ spends on the allocation it is mostly used for).
 
 The transfer instructions first — one per destination account — then what a pay period costs, over
 the waterfall that worked them out: the excess, the monthly bill block with its biweekly column, the
-gates, the split, and where each line lands. `↑`/`↓` move between the editable constants and skip
-everything computed. A percentage takes up to two decimals, so the split can be `10.5 / 20.5 / 69`.
+gates, the split — a list of named shares, with `Goals` taking whatever they leave — and where each
+line lands. `↑`/`↓` move between the editable constants and skip everything computed except
+the split's `Goals` row, which is there to add a split from. A percentage takes up to two decimals,
+so the split can be `10.5 / 20.5 / 69`.
 `e` edits the selected row; on a bill it opens the bill's whole form, label and category included.
 
 A gate fills its goal before the split's shares reach their own lines, and takes no more than the
@@ -121,14 +123,26 @@ goal it fills or switches it off, on a list that opens filtered to its goal's na
 clears it; `e` again, inside that list, renames the gate. A gate whose goal has been closed says so, and no payday is
 written until it is pointed at another. Where a line lands works the same way: one whose goal has
 been closed stops any payday it moves money in, until it is pointed at another goal or cleared, which
-makes its money a withdrawal.
+makes its money a withdrawal. A split pointed straight at the account the payday leaves from, which
+happens when that account becomes the checking one, stops it too, until it is pointed at another
+destination; its row reads `paying account`.
 
-The split belongs to a named **split profile** — one for while a 401k is being funded and one for
-once it is maxed, say — and the Split heading names the one in use. With the cursor in the Split
-block, `←`/`→` switches profiles, `a` adds one copied from the current one, `d` deletes the current
-one, and `e` on the heading renames it; elsewhere `a` and `d` add and delete bills. A switch is
-live: the waterfall, `t` and the report all divide by the profile showing. An import writes the
-workbook's split into the current profile and leaves the others alone.
+The splits are yours to change. On a split, `e` edits its percentage and name, `d` deletes it after a
+confirmation, and `Shift`+`↑`/`↓` moves it; `a`, on a split or on `Goals`, adds one at the end of the
+list. The percentages may not total over 100, and `Goals` gets the rest, so a deleted split's share
+goes there. The gates empty the first split before they take from the second. With no splits, or all
+of them at 0%, `Goals` gets everything and a gate that still needs money says `no split funds it`.
+A new split leaves as a withdrawal until its line under `Destinations` is pointed somewhere.
+
+The percentages belong to a named **split profile** — one for while a 401k is being funded and one
+for once it is maxed, say — and the Split heading names the one in use. The splits and their order
+are the same in every profile; a new split is at 0% in the others. With the cursor in the Split
+block, `←`/`→` switches profiles. On the heading, `a` adds one copied from the current one, `d`
+deletes the current one, and `e` renames it. Outside the block `a` and `d` add and delete bills. A
+switch is live: the waterfall, `t` and the report all divide by the profile showing. The first
+import writes the workbook's split into the current profile and leaves the others alone, as long as
+the splits are still the three the workbook has cells for (`Future Housing`, `Retirement` and
+`Investment`). If you have changed that list it keeps yours, and says the percentages were not read.
 
 `p` pins the excess so the plan stops moving underneath a payday; pressing it again re-pins at
 whatever the excess reads now, and `P` unpins. `Excess (Used)` is an editable constant like any
@@ -226,20 +240,22 @@ how many of them it is speaking for. The bond target comes from the birth date t
 reads; with none on record, the bond row's target reads `—` rather than claiming a share of
 nothing.
 
-With an investment account marked as the one the Planning `Investment` line buys into (its
-`Default` on screen `0`), the summary's title also says how to spend this payday's line —
-`$3,891 · USM: $2,460 · ISM: $1,431` — and a `Δ After` column shows each class's gap once those
-purchases are made. A class the portfolio is short of gets at least its target share, so it does
-not fall further behind as the portfolio grows — the one furthest short first, and only where the
-payday can deliver that share whole through a fund in the account; what is left goes where the gaps
-are widest. Each
-purchase is whole dollars and at least $500, so a small payday goes to one fund. The figure follows
-the Overview's scrub, as the Planning screen's does, and the recommendation is judged against the
-whole portfolio — so it is drawn only while no filter narrows the list.
+One split at a time can be the **Fund source**, whose line on Planning is what there is to invest.
+`s` chooses it from a list of your splits, or `None`; it starts as `Investment`. With an investment
+account marked as the one the Fund source's line buys into (its `Default` on screen `0`), the
+summary's title also names the source and says how to spend this payday's line —
+`Investment $3,891 · USM: $2,460 · ISM: $1,431` — and a `Δ After` column shows each class's gap once
+those purchases are made. `i` types another amount to divide in its place, and is the only way to get one while
+there is no Fund source; choosing another source with `s` clears it. A class the portfolio is short
+of gets at least its target share, so it does not fall further behind as the portfolio grows — the one furthest short first, and only where
+the payday can deliver that share whole through a fund in the account; what is left goes where the
+gaps are widest. Each purchase is whole dollars and at least $500, so a small payday goes to one
+fund. The figure follows the Overview's scrub, as the Planning screen's does, and the recommendation
+is judged against the whole portfolio — so it is drawn only while no filter narrows the list.
 
-A pinned payday that repays checking is the exception: once written, the amount it withdrew for
-`Investment` stands on Funds, marked `withdrawn`, until the plan is re-pinned, unpinned, or another
-payday is written.
+A pinned payday that repays checking is the exception: once written, the amount it withdrew for the
+Fund source stands on Funds, marked `withdrawn`, until the plan is re-pinned or unpinned, another
+payday is written, or the source is changed or deleted.
 
 ### `8` Retirement
 
@@ -347,9 +363,9 @@ carries no account code beside either, so nothing in the workbook says which
 account holds which block. The first run therefore imports the accounts and
 stops, printing what to do next: open the app, press `0`, and set the
 `Savings` field on the two container accounts. Re-run the identical command
-and the whole import completes in one pass. Only that first run is ever two
-steps — the mapping is read before anything is cleared and written back
-after, so `--replace` cannot reopen it.
+and the whole import completes in one pass. Once both fields are set, no later
+run takes two steps — the mapping is read before anything is cleared and written
+back after, so `--replace` cannot reopen it.
 
 The accounts arrive named after their codes, in the kind's default band. The
 name, color, band, position, interest policy, tax treatment and tax-free part, `Savings` block
@@ -368,7 +384,7 @@ head of its list, which is a prefill you can see before pressing `Enter` and
 correct on the very screen that sets it.
 
 On an investment account the same `Default` field says something else: whether
-the Planning `Investment` line is bought into that account, which is where the
+the Fund source's line is bought into that account, which is where the
 Funds screen recommends funds from. One account at a time answers for it, and
 it survives a `--replace` the way the two money-form defaults do.
 
@@ -392,6 +408,21 @@ the previously imported data and import fresh:
 ```bash
 mm import --replace path/to/Money.xlsx
 ```
+
+A `--replace` keeps your splits: the list, every profile's percentages, the accounts they
+land in and which one is the Fund source, and does not read the workbook's. The goals are
+recreated, so a split that landed in one is pointed at the new goal of the same name. If a
+`Down Payment` bucket has been renamed, `Future Housing` follows it to the one bucket that still has
+those words in its name. A split with no goal to go to, or more than one, becomes a withdrawal and
+`mm import` names it. Set both `Savings`
+fields before a `--replace`: without them it clears the data and stops after the accounts, and the
+next run is a first import again, which reads the workbook's percentages if the splits are still its
+three.
+
+A first import that reads those percentages also points `Future Housing` at the workbook's one
+`Down Payment` bucket, unless it already lands somewhere. One you left as a withdrawal on purpose is
+therefore pointed at that goal, and has to be cleared again under `Destinations`. Two such buckets
+stop the import, since either could be the one.
 
 The whole import runs in one SQL transaction, so a failure partway through
 (a half-filled bill row, a missing sheet) leaves the database exactly
@@ -469,7 +500,7 @@ behind it.
 
 Draws the application exactly as an ordinary run does, with every absolute
 dollar figure's digits replaced by another figure's digits, and every account
-name and code, goal name, recurring-goal name, bill label, split profile name,
+name and code, goal name, recurring-goal name, bill label, split name, split profile name,
 fund ticker, fund name and transaction description replaced by a same-length pronounceable pseudoword — both keyed on a salt drawn once
 per run, so one amount draws the same everywhere it appears, one word reads
 the same wherever it appears, and whole dollars agree with the figure they

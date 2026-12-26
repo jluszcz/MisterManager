@@ -103,9 +103,9 @@ derived from the allocation ledger, never stored — which is why `U` never undo
 
 A bucket is interest-ineligible when its name contains `"Down Payment"`, reproducing `Planning!J7`'s
 forced-zero weight. That is the *opening* value; the goal form edits it, and a `--replace` reruns
-the rule. The substring is deliberately a separate constant from `Line::FutureHousing`'s even though
-the text matches: one answers "does interest allocate here", the other "which bucket does the line
-watch", and collapsing them couples the day either needs to change.
+the rule. The substring is deliberately a separate constant from `FUTURE_HOUSING_SUBSTRING` even though
+the text matches: one answers "does interest allocate here", the other "which bucket does the split
+land in", and collapsing them couples the day either needs to change.
 
 **Nothing here writes `account.interest_policy`** — it is a judgment about the account, not a sheet
 fact.
@@ -128,7 +128,7 @@ The recurring goals' cadence comes from header rows in column O, whose own `P` a
 | `E19` / `F19` | `key::BILL_PAYMENT_CAP` / `key::BILL_PAYMENT_PCT`, the second checked by `plan::check_share` |
 | `E20` | `key::MOM_AND_DAD_ANNUAL` |
 | `E24` | `key::GOALS_FLOOR` |
-| `F25:F27` | the split percentages, into the active split profile, each checked by `plan::check_share` and the set by `plan::check_shares` |
+| `F25:F27` | the split percentages, into the active split profile, each checked by `plan::check_share` and the set by `plan::check_shares`; read only by a first import over the untouched list (below) |
 | `C7:D12` | the `bill` table — `C7:C8` Housing, `C9:C12` Other |
 | `J3:J4` | `key::INTL_EQUITY_SHARE` — `J3 / (J3 + J4)`; both cells required |
 
@@ -153,17 +153,37 @@ target moves with a birthday, so cached shares would go stale; one ratio has not
 ## Goal matching happens here, once
 
 Goal names repeat, so nothing downstream may key a goal by name. `GoalMatch` offers each freshly
-inserted goal to a `(Key<GoalId>, substring)` pair — a gate's or a `Line`'s — and the winner's **id**
-goes into `setting`.
+inserted goal to a destination and a substring — a gate's key, a `Line`'s, or the Future Housing
+split — and the winner's **id** goes into `setting`, or onto the split. The split is matched only
+where `F25:F27` are read, and only while it is a withdrawal: a destination is the owner's.
 
 **Each key is offered goals from one block only** — the Roth gate, `Line::Bills` and
-`Line::CurrentHousing` from the goal block; the Emergency Fund gate, `Line::FutureHousing` and
+`Line::CurrentHousing` from the goal block; the Emergency Fund gate, the Future Housing split and
 `Line::MomAndDad` from the bucket block — so a goal-block goal named "Emergency Dental" cannot hijack
 the bucket side.
 
 Matching is by substring. **A second match is a hard error**, not "first wins": choosing wrongly
 sends a whole line's money to the wrong place silently, the failure this indirection exists to
 remove. **No match writes nothing**, which reads downstream as "not configured".
+
+## The splits are the sheet's once
+
+**A first import is one that finds no transaction and no goal**, `--replace` or not, read before the
+clear; the run that stops at `AccountsOnly` leaves the next one a first import still. Only then does
+the sheet have a say, and only while the list is exactly `SHEET_SPLITS` in any order: `F25:F27` go
+into the active profile, and Future Housing is matched to its goal unless it already lands somewhere.
+Nothing tells a withdrawal left on purpose from one nobody has set, so that one is repointed. Over
+any other list neither is read, and `Splits::sheet_skipped` has `mm import` say so.
+
+**Over imported data the sheet's splits are ignored**, the three original names included, because the
+shares under them may have been edited since. That is the expected result, so nothing is printed.
+
+**A split's goal is the one thing a `--replace` has to find again**, and it is found by the old
+goal's exact name rather than by a substring, closed or not: `reconnect` takes it when exactly one
+new goal has that name. Future Housing alone falls back to the substring, where its old goal matched
+it and no new goal has the name, because that bucket gets renamed in the sheet. None or several
+makes the split a withdrawal, which `Splits::now_withdrawals` names. A split that landed in an
+account, or nowhere, is untouched and never listed.
 
 ## Cell coercion
 

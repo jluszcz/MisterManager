@@ -140,8 +140,9 @@ fn main() -> Result<()> {
                 // empty database can only get as far as the accounts. Said
                 // here rather than left as a healthy exit code over a
                 // database with no goals in it.
-                import::Report::AccountsOnly { accounts } => {
+                import::Report::AccountsOnly { accounts, splits } => {
                     println!("imported {accounts} accounts");
+                    print_splits(&splits);
                     println!(
                         "next: open the app, press 0, and set which Savings block each \
                          container account holds -- then re-run this same command, with no flag"
@@ -152,6 +153,7 @@ fn main() -> Result<()> {
                     // new ledger's to fill rather than the next launch's.
                     take_snapshot(&db, real_today);
                     print_full(&report);
+                    print_splits(&report.splits);
                     for id in &report.unarchived {
                         println!(
                             "{} is no longer archived: this import left it in use",
@@ -270,6 +272,16 @@ fn print_refreshed(refreshed: &mix::Refreshed) {
     }
     for (ticker, error) in &refreshed.failed {
         eprintln!("failed to refresh {ticker}: {error}");
+    }
+}
+
+#[cfg(feature = "import")]
+fn print_splits(splits: &import::Splits) {
+    if splits.sheet_skipped {
+        println!("kept your own splits; the sheet's percentages were not read");
+    }
+    for name in &splits.now_withdrawals {
+        println!("{name} is now a withdrawal: its goal was not found again");
     }
 }
 

@@ -1,16 +1,18 @@
 //! Every Planning line, and where its money goes.
 //!
 //! Built the way [`crate::gate::Gate`] is: one enum owning every half of a
-//! pairing nothing else checks. A line's label, the field of
-//! [`Lines`] it reads, the setting key naming its destination, and — for those
-//! matched at import — the goal-name substring, all derive from the one
-//! value, so none of them can be paired with another line's.
+//! pairing nothing else checks. The field of [`Lines`] a line reads, the
+//! setting key or split naming its destination, and — for those matched at
+//! import — the goal-name substring, all derive from the one value, so none of
+//! them can be paired with another line's.
 
 use crate::calc::planning::Lines;
 use crate::db::setting::Key;
-use crate::db::{AccountId, GoalId};
-use crate::gate::{Gate, Names};
+use crate::db::split::{self, Split};
+use crate::db::{Db, GoalId, SplitId};
+use crate::gate::{self, Gate};
 use crate::money::Cents;
+use anyhow::Result;
 
 /// One line of the Planning waterfall's allocation.
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
@@ -20,17 +22,21 @@ pub enum Line {
     Goals,
     /// What a gate draws, into the goal it gates on.
     Gate(Gate),
-    FutureHousing,
     MomAndDad,
-    Retirement,
-    Investment,
+    /// What the gates leave of one of the owner's splits.
+    Split {
+        id: SplitId,
+        /// Where the split stands in the list the plan was computed from,
+        /// which is all `calc` knows it by.
+        index: usize,
+    },
 }
 
 /// Where a line's money lands.
 ///
 /// An unset key means the money leaves the tracked system — a withdrawal from
-/// checking. A key pointing at a goal or account that no longer exists is a
-/// corrupt database and must be a loud error, never a silently reinterpreted
+/// checking. A key pointing at a goal that no longer exists is a corrupt
+/// database and must be a loud error, never a silently reinterpreted
 /// withdrawal: that would move real money to the wrong place.
 #[derive(Copy, Clone, Debug)]
 pub enum Destination {
@@ -38,51 +44,27 @@ pub enum Destination {
     /// money is, in `goal.container_account_id`, so reading the destination
     /// off the goal means the two cannot disagree.
     Goal(Key<GoalId>),
-    /// An account named directly, for the lines with no goal behind them.
-    Account(Key<AccountId>),
+    /// Wherever the split's own row says: a goal, an account, or nowhere.
+    Split(SplitId),
     /// The plug, spread over the open goals no other line claims.
     Spread,
 }
 
 impl Line {
     /// Every line, in the order the screens list them: the gates together, in
-    /// [`Gate::ALL`]'s.
-    pub const ALL: [Line; 9] = [
-        Line::Bills,
-        Line::CurrentHousing,
-        Line::Goals,
-        Line::Gate(Gate::EmergencyFund),
-        Line::Gate(Gate::Roth),
-        Line::FutureHousing,
-        Line::MomAndDad,
-        Line::Retirement,
-        Line::Investment,
-    ];
-
-    /// The name the screens show.
+    /// [`Gate::ALL`]'s, and the splits last, in the owner's.
     ///
-    /// Not the name of the goal this line funds, and not derivable from it:
-    /// `Bills` is the other monthly bills *plus* the bill-payment allocation,
-    /// while the goal it lands in is named "Bill Payments".
-    pub fn label(self) -> &'static str {
-        match self {
-            Line::Bills => "Bills",
-            Line::CurrentHousing => "Current Housing",
-            Line::Goals => "Goals",
-            Line::Gate(gate) => gate.label(),
-            Line::FutureHousing => "Future Housing",
-            Line::MomAndDad => "Mom & Dad",
-            Line::Retirement => "Retirement",
-            Line::Investment => "Investment",
-        }
-    }
-
-    /// [`Line::label`], or a gate's own name where the owner has given one.
-    pub fn drawn(self, names: &Names) -> String {
-        match self {
-            Line::Gate(gate) => names.drawn(gate),
-            _ => self.label().to_string(),
-        }
+    /// `splits` is the list the plan was computed from, since each split's
+    /// index is its place in that one.
+    pub fn all(splits: &[Split]) -> Vec<Line> {
+        let mut lines = vec![Line::Bills, Line::CurrentHousing, Line::Goals];
+        lines.extend(Gate::ALL.map(Line::Gate));
+        lines.push(Line::MomAndDad);
+        lines.extend(splits.iter().enumerate().map(|(index, split)| Line::Split {
+            id: split.id,
+            index,
+        }));
+        lines
     }
 
     /// What this line moves, out of a computed plan.
@@ -90,52 +72,42 @@ impl Line {
     /// The exhaustive match that ties this enum to `calc`'s plainly-named
     /// fields. `calc` cannot name `Line` — that would put a `Key<GoalId>`,
     /// and so the database, inside a module that must not have one.
+    ///
+    /// Panics on a split outside the list `lines` was computed from. A zero
+    /// there would drop that split's money without a word.
     pub fn amount(self, lines: &Lines) -> Cents {
         match self {
             Line::Bills => lines.bills,
             Line::CurrentHousing => lines.current_housing,
             Line::Goals => lines.goals,
             Line::Gate(gate) => lines.gates[gate.index()],
-            Line::FutureHousing => lines.future_housing,
             Line::MomAndDad => lines.mom_and_dad,
-            Line::Retirement => lines.retirement,
-            Line::Investment => lines.investment,
+            Line::Split { index, .. } => lines.splits[index],
         }
     }
 
     /// Where this line's money goes.
-    ///
-    /// `Line::FutureHousing`'s key is what makes it a down payment rather
-    /// than a mortgage payment: set, the money lands in the Brokerage goal;
-    /// unset, it leaves as a withdrawal. That switch is the reason this
-    /// module exists.
     pub fn destination(self) -> Destination {
         match self {
             Line::Bills => Destination::Goal(Key::new("planning.goal.bill_payments_id")),
             Line::CurrentHousing => Destination::Goal(Key::new("planning.goal.housing_id")),
             Line::Goals => Destination::Spread,
             Line::Gate(gate) => Destination::Goal(gate.key()),
-            // The stored string still says `down_payment`: it is the key an
-            // existing database already holds this goal's id under, written
-            // there when it was a gate.
-            Line::FutureHousing => Destination::Goal(Key::new("planning.goal.down_payment_id")),
             Line::MomAndDad => Destination::Goal(Key::new("planning.goal.mom_and_dad_id")),
-            Line::Retirement => Destination::Account(Key::new("planning.account.retirement_id")),
-            Line::Investment => Destination::Account(Key::new("planning.account.investment_id")),
+            Line::Split { id, .. } => Destination::Split(id),
         }
     }
 
     /// The key and goal-name substring this line is matched by at import.
     ///
-    /// `None` for the lines whose goal a [`Gate`] already matches, and
-    /// for the plug, which resolves through goals rather than a key. Name
-    /// matching happens at import, once, and never at read time: goal names
-    /// are not unique.
+    /// `None` for the lines whose goal a [`Gate`] already matches, for the
+    /// splits, whose destination is a column rather than a key, and for the
+    /// plug, which resolves through goals. Name matching happens at import,
+    /// once, and never at read time: goal names are not unique.
     pub fn owned_goal(self) -> Option<(Key<GoalId>, &'static str)> {
         let substring = match self {
             Line::Bills => "Bill Payments",
             Line::CurrentHousing => "Housing",
-            Line::FutureHousing => "Down Payment",
             Line::MomAndDad => "Mom & Dad",
             _ => return None,
         };
@@ -159,12 +131,19 @@ impl Line {
         }
     }
 
+    /// The split this line is, for the lines that are one.
+    pub fn split(self) -> Option<SplitId> {
+        match self {
+            Line::Split { id, .. } => Some(id),
+            _ => None,
+        }
+    }
+
     /// The substring this line's goal name must contain at import.
     ///
     /// [`Line::owned_goal`]'s, or the gate's for the lines whose goal a
-    /// [`Gate`] matches — so every goal-backed line answers, which
-    /// `owned_goal` alone does not. `None` for the plug and for the two lines
-    /// naming an account, neither of which is matched by name at all.
+    /// [`Gate`] matches — so every line with a key answers, which
+    /// `owned_goal` alone does not. `None` for the plug and the splits.
     ///
     /// Advisory at read time and nothing more. Name matching that *resolves*
     /// a destination still happens exactly once, at import: goal names are
@@ -178,39 +157,108 @@ impl Line {
     }
 }
 
+/// What every line is called: the app's own word for the fixed ones, and the
+/// owner's for a gate they named and for every split.
+///
+/// Not the name of the goal a line funds, and not derivable from it: `Bills`
+/// is the other monthly bills *plus* the bill-payment allocation, while the
+/// goal it lands in is named "Bill Payments".
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct Names {
+    pub gates: gate::Names,
+    splits: Vec<Split>,
+}
+
+impl Names {
+    pub fn load(db: &Db) -> Result<Names> {
+        Ok(Names {
+            gates: gate::Names::load(db)?,
+            splits: split::list(db)?,
+        })
+    }
+
+    /// The splits these are the names of, in the owner's order.
+    pub fn splits(&self) -> &[Split] {
+        &self.splits
+    }
+
+    /// The name itself: what a ledger row is written with and a check of a
+    /// new name compares against. Never for a display -- see [`Names::drawn`].
+    ///
+    /// Panics on a split that is not in the list these were read with.
+    pub fn stored(&self, line: Line) -> &str {
+        match line {
+            Line::Bills => "Bills",
+            Line::CurrentHousing => "Current Housing",
+            Line::Goals => "Goals",
+            Line::Gate(gate) => self.gates.of(gate),
+            Line::MomAndDad => "Mom & Dad",
+            Line::Split { id, .. } => {
+                let split = self.splits.iter().find(|s| s.id == id);
+                &split
+                    .expect("a line's split is in the list it was read from")
+                    .name
+            }
+        }
+    }
+
+    /// The name on its way to a display. Only the owner's own are masked.
+    pub fn drawn(&self, line: Line) -> String {
+        match line {
+            Line::Gate(gate) => self.gates.drawn(gate),
+            Line::Split { .. } => crate::demo::text(self.stored(line)).into_owned(),
+            _ => self.stored(line).to_string(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::db;
+    use crate::test_support::split_line;
 
-    /// `ALL` is written out by hand, so a line added to the enum without
-    /// being added here would silently drop out of every caller that
+    fn splits() -> Vec<Split> {
+        split::list(&db::open_in_memory().unwrap()).unwrap()
+    }
+
+    /// `all` is written out by hand, so a line added to the enum without
+    /// being added there would silently drop out of every caller that
     /// iterates it — including the one that decides where money goes.
     #[test]
     fn all_covers_every_variant() {
-        for line in Line::ALL {
+        let splits = splits();
+        let all = Line::all(&splits);
+        for line in &all {
             match line {
                 Line::Bills
                 | Line::CurrentHousing
                 | Line::Goals
                 | Line::Gate(_)
-                | Line::FutureHousing
                 | Line::MomAndDad
-                | Line::Retirement
-                | Line::Investment => {}
+                | Line::Split { .. } => {}
             }
         }
-        assert_eq!(Line::ALL.len(), 7 + Gate::ALL.len());
-        let gates: Vec<Gate> = Line::ALL.iter().filter_map(|l| l.gate()).collect();
+        assert_eq!(all.len(), 4 + Gate::ALL.len() + splits.len());
+        let gates: Vec<Gate> = all.iter().filter_map(|l| l.gate()).collect();
         assert_eq!(gates, Gate::ALL, "each gate's line");
+        let listed: Vec<SplitId> = all.iter().filter_map(|l| l.split()).collect();
+        let expected: Vec<SplitId> = splits.iter().map(|s| s.id).collect();
+        assert_eq!(listed, expected, "each split's line, in the owner's order");
     }
 
-    /// The import matches a goal-backed line's destination by this
+    #[test]
+    fn with_no_splits_the_fixed_lines_and_the_gates_are_all_there_is() {
+        assert_eq!(Line::all(&[]).len(), 4 + Gate::ALL.len());
+    }
+
+    /// The import matches a keyed line's destination by this
     /// substring: a line with a goal behind it and none would never be
     /// wired by an import, and the miss looks like an unset key rather than
     /// a bug.
     #[test]
     fn every_goal_backed_line_has_an_import_substring() {
-        for line in Line::ALL {
+        for line in Line::all(&splits()) {
             let expected = matches!(line.destination(), Destination::Goal(_));
             assert_eq!(
                 line.import_substring().is_some(),
@@ -233,15 +281,15 @@ mod tests {
         }
     }
 
-    /// Two lines sharing a destination key would send one line's money where
+    /// Two lines sharing a destination would send one line's money where
     /// the other's belongs, with nothing in the output to show it.
     #[test]
     fn every_configured_line_has_its_own_destination_key() {
-        let mut names: Vec<&str> = Line::ALL
+        let mut names: Vec<String> = Line::all(&splits())
             .iter()
             .filter_map(|line| match line.destination() {
-                Destination::Goal(key) => Some(key.name()),
-                Destination::Account(key) => Some(key.name()),
+                Destination::Goal(key) => Some(key.name().to_string()),
+                Destination::Split(id) => Some(format!("split {id}")),
                 Destination::Spread => None,
             })
             .collect();
@@ -255,7 +303,7 @@ mod tests {
     /// leave", which is not a definition.
     #[test]
     fn exactly_one_line_is_the_spread() {
-        let spreads = Line::ALL
+        let spreads = Line::all(&splits())
             .iter()
             .filter(|l| matches!(l.destination(), Destination::Spread))
             .count();
@@ -266,11 +314,28 @@ mod tests {
     /// nobody can read.
     #[test]
     fn every_line_has_its_own_label() {
-        let mut labels: Vec<&str> = Line::ALL.iter().map(|l| l.label()).collect();
+        let names = Names::load(&db::open_in_memory().unwrap()).unwrap();
+        let mut labels: Vec<&str> = Line::all(names.splits())
+            .iter()
+            .map(|l| names.stored(*l))
+            .collect();
         let before = labels.len();
         labels.sort_unstable();
         labels.dedup();
         assert_eq!(labels.len(), before, "two lines share a label");
+    }
+
+    #[cfg(feature = "demo")]
+    #[test]
+    fn a_demo_masks_a_splits_name_and_not_a_fixed_lines() {
+        crate::demo::install_with_salt(7);
+        let db = db::open_in_memory().unwrap();
+        let names = Names::load(&db).unwrap();
+        let line = split_line(&db, "Retirement");
+        assert_eq!(names.drawn(line), crate::demo::text("Retirement"));
+        assert_ne!(names.drawn(line), "Retirement");
+        assert_eq!(names.stored(line), "Retirement");
+        assert_eq!(names.drawn(Line::MomAndDad), "Mom & Dad");
     }
 
     /// The gate-backed lines borrow the gate's key rather than declaring
@@ -291,14 +356,11 @@ mod tests {
     /// gate does.
     #[test]
     fn only_the_lines_matched_at_import_own_a_goal_name() {
-        let owned: Vec<&str> = Line::ALL
+        let owned: Vec<&str> = Line::all(&splits())
             .iter()
             .filter_map(|l| l.owned_goal().map(|(_, sub)| sub))
             .collect();
-        assert_eq!(
-            owned,
-            vec!["Bill Payments", "Housing", "Down Payment", "Mom & Dad"]
-        );
+        assert_eq!(owned, vec!["Bill Payments", "Housing", "Mom & Dad"]);
         for gate in Gate::ALL {
             assert!(Line::Gate(gate).owned_goal().is_none());
         }
@@ -315,17 +377,39 @@ mod tests {
             current_housing: Cents(2),
             goals: Cents(3),
             gates: [Cents(4), Cents(7)],
-            future_housing: Cents(5),
+            splits: vec![Cents(5), Cents(8), Cents(9)],
             mom_and_dad: Cents(6),
-            retirement: Cents(8),
-            investment: Cents(9),
         };
-        let mut amounts: Vec<i64> = Line::ALL.iter().map(|l| l.amount(&lines).0).collect();
-        amounts.sort_unstable();
-        assert_eq!(amounts, vec![1, 2, 3, 4, 5, 6, 7, 8, 9]);
+        let db = db::open_in_memory().unwrap();
+        for (line, cents) in [
+            (Line::Bills, 1),
+            (Line::CurrentHousing, 2),
+            (Line::Goals, 3),
+            (Line::Gate(Gate::EmergencyFund), 4),
+            (Line::Gate(Gate::Roth), 7),
+            (Line::MomAndDad, 6),
+            (split_line(&db, "Future Housing"), 5),
+            (split_line(&db, "Retirement"), 8),
+            (split_line(&db, "Investment"), 9),
+        ] {
+            assert_eq!(line.amount(&lines), Cents(cents), "{line:?}");
+        }
         assert_eq!(
-            Line::ALL.iter().map(|l| l.amount(&lines)).sum::<Cents>(),
+            Line::all(&splits())
+                .iter()
+                .map(|l| l.amount(&lines))
+                .sum::<Cents>(),
             lines.total()
         );
+    }
+
+    #[test]
+    #[should_panic(expected = "index out of bounds")]
+    fn a_split_outside_the_plans_list_is_never_read_as_zero() {
+        let db = db::open_in_memory().unwrap();
+        split_line(&db, "Investment").amount(&Lines {
+            splits: vec![Cents(5)],
+            ..Lines::default()
+        });
     }
 }

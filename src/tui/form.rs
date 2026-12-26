@@ -525,8 +525,8 @@ pub(super) fn parse_whole_amount(raw: &str) -> Result<Cents> {
 /// Bounded to `0..=100`: `BasisPoints::of` does not clamp, so an unbounded
 /// value would write a negative or over-100 allocation straight into the
 /// waterfall with no error at any layer. The bound is per-field: a caller
-/// whose shares are bounded as a set, as the Planning splits are in
-/// `planning::write_split`, checks the set itself.
+/// whose shares are bounded as a set, as the Planning splits are by
+/// `plan::check_shares`, checks the set itself.
 ///
 /// Here rather than beside the Planning targets because the Accounts form's
 /// tax-free share is typed the same way, and a share two forms read

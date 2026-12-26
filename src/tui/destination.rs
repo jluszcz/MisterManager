@@ -1,13 +1,15 @@
-//! Pointing one Planning line at a goal, or at nothing. Backs `e` on a
-//! destination row.
+//! Pointing one Planning line at a goal, at a cash account if it is a
+//! split's, or at nothing. Backs `e` on a destination row.
 //!
-//! A list rather than a field: the thing being chosen is a goal that already
-//! exists, and typing its name would put name matching back where the whole
-//! design keeps it out of -- what gets stored is the id under the cursor.
+//! A list rather than a field: the thing being chosen already exists, and
+//! typing its name would put name matching back where the whole design keeps
+//! it out of -- what gets stored is the id under the cursor.
 
+use super::account_label::account_cell;
 use super::cursor::{Cursor, Viewport};
 use super::search::{self, Search, SearchBox};
-use crate::db::GoalId;
+use crate::account_label::Account;
+use crate::db::{AccountId, GoalId, account};
 use crate::plan_line::Line;
 use jluszcz_finance_utils::impl_scroll;
 use ratatui::text::{Line as TextLine, Span};
@@ -26,9 +28,17 @@ pub struct Offered {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Choice {
     /// Clear the key. The money leaves the tracked system -- a destination in
-    /// its own right, and how the account-backed lines are meant to stand, so it
+    /// its own right, and the one every new split starts with, so it
     /// is a row to choose rather than an absence to back out into.
     Unset,
+    Account {
+        id: AccountId,
+        /// What the search matches. The row draws the account off the
+        /// chooser's [`Chooser::naming`] list, which carries its color.
+        name: String,
+        /// As [`Choice::Goal`]'s.
+        current: bool,
+    },
     Goal {
         id: GoalId,
         name: String,
@@ -49,7 +59,7 @@ impl Choice {
     fn name(&self) -> &str {
         match self {
             Choice::Unset => "",
-            Choice::Goal { name, .. } => name,
+            Choice::Account { name, .. } | Choice::Goal { name, .. } => name,
         }
     }
 }
@@ -62,6 +72,8 @@ pub struct Chooser {
     /// The needle the list opened on, until it is cleared.
     prefilled: bool,
     choices: Vec<Choice>,
+    /// What the account rows are drawn from.
+    accounts: Vec<account::Account>,
     /// Indices into `choices`, after the search. Parallel to what is drawn.
     visible: Vec<usize>,
     search: SearchBox,
@@ -71,7 +83,8 @@ pub struct Chooser {
 impl Chooser {
     /// The list in the order it opens: the line's current goal if there is
     /// one, then the withdrawal, then every open goal in the order the
-    /// Savings screen lists them.
+    /// Savings screen lists them. [`Chooser::with_accounts`] puts accounts
+    /// between the last two.
     ///
     /// It always opens at the top, which is the whole reason the current goal
     /// is lifted: the row the owner most likely wants is under the cursor,
@@ -84,7 +97,14 @@ impl Chooser {
     /// goals only. Lifting it by id alone would find nothing, drop the
     /// cursor onto the withdrawal, and let a stray `Enter` clear a
     /// destination that was never in question.
-    pub fn new(line: Line, offered: Vec<Offered>, current: Option<Offered>) -> Chooser {
+    ///
+    /// `label` is the line's name as a display draws it, for the title.
+    pub fn new(
+        line: Line,
+        label: String,
+        offered: Vec<Offered>,
+        current: Option<Offered>,
+    ) -> Chooser {
         let mut choices = Vec::with_capacity(offered.len() + 1);
         if let Some(o) = &current {
             choices.push(Choice::Goal {
@@ -112,9 +132,10 @@ impl Chooser {
 
         let mut chooser = Chooser {
             line,
-            label: line.label().to_string(),
+            label,
             prefilled: false,
             choices,
+            accounts: Vec::new(),
             visible: Vec::new(),
             search: SearchBox::new(),
             cursor: Cursor::new(),
@@ -123,11 +144,46 @@ impl Chooser {
         chooser
     }
 
-    /// The same list for a gate: titled with the gate's name, and narrowed to
+    /// The same list with cash accounts in it, after the withdrawal and in
+    /// the order given: for a split, the one kind of line that can land in an
+    /// account.
+    ///
+    /// `current` is the account the split already names, lifted to the top
+    /// for the reason [`Chooser::new`] lifts a goal. `accounts` has to hold
+    /// it, whether or not it could be chosen afresh.
+    pub fn with_accounts(
+        mut self,
+        accounts: Vec<(AccountId, String)>,
+        current: Option<AccountId>,
+    ) -> Chooser {
+        let after_withdrawal = self
+            .choices
+            .iter()
+            .position(|c| matches!(c, Choice::Unset))
+            .map_or(0, |i| i + 1);
+        let (named, others): (Vec<_>, Vec<_>) = accounts
+            .into_iter()
+            .partition(|(id, _)| Some(*id) == current);
+        let row = |current: bool| move |(id, name)| Choice::Account { id, name, current };
+        self.choices.splice(
+            after_withdrawal..after_withdrawal,
+            others.into_iter().map(row(false)),
+        );
+        self.choices.splice(0..0, named.into_iter().map(row(true)));
+        self.refilter();
+        self
+    }
+
+    /// The accounts [`Chooser::with_accounts`]' rows are drawn off.
+    pub fn naming(mut self, accounts: Vec<account::Account>) -> Chooser {
+        self.accounts = accounts;
+        self
+    }
+
+    /// The same list for a gate: narrowed to
     /// the goals called what the one it names is. A gate is repointed when its
     /// goal is closed and begun again under the same name.
-    pub fn for_gate(mut self, label: String, goal: Option<&str>) -> Chooser {
-        self.label = label;
+    pub fn for_gate(mut self, goal: Option<&str>) -> Chooser {
         if let Some(goal) = goal {
             goal.chars().for_each(|c| self.search.push(c));
             self.prefilled = true;
@@ -221,8 +277,8 @@ impl Search for Chooser {
     /// clearing a key reachable only by clearing the filter first -- for the
     /// one choice that is always available whatever the goals are called.
     ///
-    /// The rows offer no figures: what is being chosen is a goal by identity,
-    /// and the amount that will land on it is the waterfall's, not the goal's.
+    /// The rows offer no figures: what is being chosen is a goal or an account
+    /// by identity, and the amount that will land on it is the waterfall's.
     fn refilter(&mut self) {
         let matcher = self.matcher();
         self.visible = self
@@ -244,7 +300,8 @@ use ratatui::Frame;
 use ratatui::layout::Constraint;
 use ratatui::widgets::{Block, Cell, Clear, Row};
 
-/// One row per goal, its container beside it, and the withdrawal among them.
+/// One row per goal, its container beside it, with the withdrawal and any
+/// accounts among them.
 /// Returns the [`Viewport`] it drew: the height `PageUp`/`PageDown` move by,
 /// and the row the next draw starts from.
 pub(super) fn render(frame: &mut Frame, chooser: &Chooser) -> Viewport {
@@ -268,6 +325,11 @@ pub(super) fn render(frame: &mut Frame, chooser: &Chooser) -> Viewport {
                 }),
                 Cell::from(""),
                 Cell::from(""),
+            ]),
+            Choice::Account { id, current, .. } => Row::new(vec![
+                account_cell(&Account::named(&chooser.accounts, *id)),
+                Cell::from("account"),
+                Cell::from(if *current { "current" } else { "" }),
             ]),
             Choice::Goal {
                 name,
@@ -305,6 +367,7 @@ pub(super) fn render(frame: &mut Frame, chooser: &Chooser) -> Viewport {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::cash;
     use crate::tui::cursor::Scroll;
     use crate::tui::form::backspace_key;
 
@@ -338,15 +401,110 @@ mod tests {
     }
 
     fn chooser(current: Option<i64>) -> Chooser {
-        Chooser::new(Line::MomAndDad, offered(), one(current))
+        Chooser::new(
+            Line::MomAndDad,
+            "Mom & Dad".to_string(),
+            offered(),
+            one(current),
+        )
     }
 
     fn selected_name(chooser: &Chooser) -> String {
         match chooser.selected() {
             None => "<nothing>".to_string(),
             Some(Choice::Unset) => "<unset>".to_string(),
-            Some(Choice::Goal { name, .. }) => name.clone(),
+            Some(Choice::Account { name, .. } | Choice::Goal { name, .. }) => name.clone(),
         }
+    }
+
+    fn accounts() -> Vec<account::Account> {
+        vec![cash(2, "SAV"), cash(3, "NST")]
+    }
+
+    /// A split's list, offering [`accounts`], with `current` the one it names.
+    fn split_chooser(current: Option<i64>) -> Chooser {
+        let offered_accounts = [(2, "Rainy Day"), (3, "Nest Egg")]
+            .map(|(id, name)| (AccountId(id), name.to_string()))
+            .to_vec();
+        Chooser::new(Line::MomAndDad, "Retirement".to_string(), offered(), None)
+            .with_accounts(offered_accounts, current.map(AccountId))
+            .naming(accounts())
+    }
+
+    fn names(chooser: &Chooser) -> Vec<&str> {
+        chooser.choices().iter().map(|c| c.name()).collect()
+    }
+
+    #[test]
+    fn accounts_sit_between_the_withdrawal_and_the_goals() {
+        let chooser = split_chooser(None);
+        assert_eq!(
+            names(&chooser)[..4],
+            ["", "Rainy Day", "Nest Egg", "Bill Payments"]
+        );
+        assert_eq!(chooser.choices().len(), offered().len() + 3);
+    }
+
+    #[test]
+    fn the_list_opens_on_the_account_the_split_already_names() {
+        let chooser = split_chooser(Some(3));
+
+        assert_eq!(selected_name(&chooser), "Nest Egg");
+        assert_eq!(names(&chooser)[..3], ["Nest Egg", "", "Rainy Day"]);
+        assert_eq!(
+            names(&chooser).iter().filter(|n| **n == "Nest Egg").count(),
+            1
+        );
+    }
+
+    #[test]
+    fn search_matches_an_account_by_name() {
+        let mut chooser = split_chooser(None);
+        for c in "nest".chars() {
+            chooser.push_search(c);
+        }
+        assert_eq!(names(&chooser), ["", "Nest Egg"]);
+    }
+
+    #[test]
+    fn an_account_row_draws_in_the_accounts_color() {
+        use jluszcz_finance_utils::tui::testing::draw_buffer;
+
+        let chooser = split_chooser(None);
+        let buffer = draw_buffer(80, 20, |frame| {
+            render(frame, &chooser);
+        });
+        let row: String = buffer.content.iter().map(|cell| cell.symbol()).collect();
+        assert!(row.contains("Nest Egg"), "{row}");
+        let initial = buffer
+            .content
+            .iter()
+            .zip(buffer.content.iter().skip(1))
+            .find(|(a, b)| a.symbol() == "N" && b.symbol() == "e")
+            .map(|(a, _)| a.fg);
+        assert_eq!(
+            initial,
+            Some(crate::tui::style::account_color(AccountId(3), None))
+        );
+    }
+
+    #[cfg(feature = "demo")]
+    #[test]
+    fn a_demo_scrambles_an_accounts_name_in_the_destination_list() {
+        use jluszcz_finance_utils::tui::testing::draw_buffer;
+
+        crate::demo::install_with_salt(7);
+        let chooser = split_chooser(None);
+        let buffer = draw_buffer(80, 20, |frame| {
+            render(frame, &chooser);
+        });
+        let text: String = buffer.content.iter().map(|cell| cell.symbol()).collect();
+
+        assert!(!text.contains("Nest Egg"), "the name survived: {text}");
+        assert!(
+            text.contains(&crate::demo::text("Nest Egg").to_string()),
+            "no scrambled account name found: {text}"
+        );
     }
 
     /// A goal's name is the owner's own word for it, drawn beside its
@@ -442,7 +600,12 @@ mod tests {
             container: "Rainy Day".to_string(),
             closed: false,
         };
-        let chooser = Chooser::new(Line::MomAndDad, offered(), Some(closed));
+        let chooser = Chooser::new(
+            Line::MomAndDad,
+            "Mom & Dad".to_string(),
+            offered(),
+            Some(closed),
+        );
         assert_eq!(selected_name(&chooser), "Peak Design");
         assert_eq!(chooser.selected_index(), 0);
     }
@@ -606,8 +769,9 @@ mod tests {
     #[test]
     fn a_gates_title_holds_its_longest_name_and_the_needle_beside_it() {
         let named = || {
-            Chooser::new(Line::Gate(crate::gate::Gate::Roth), offered(), None)
-                .for_gate("x".repeat(crate::gate::NAME_LIMIT), Some("Vacation 2026"))
+            let label = "x".repeat(crate::gate::NAME_LIMIT);
+            Chooser::new(Line::Gate(crate::gate::Gate::Roth), label, offered(), None)
+                .for_gate(Some("Vacation 2026"))
         };
         let mut searching = named();
         searching.begin_search();

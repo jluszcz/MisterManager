@@ -4,7 +4,7 @@ use crate::calc::planning::GATES;
 use crate::db::setting::{self, Key, Value};
 use crate::db::{Db, GoalId};
 use crate::plan_line::Line;
-use anyhow::{Result, anyhow, ensure};
+use anyhow::{Result, anyhow};
 
 /// One Planning gate.
 ///
@@ -86,7 +86,7 @@ impl Gate {
     }
 }
 
-/// The longest name a gate may take, which is what the Planning screen's label
+/// The longest name a gate or a split may take, which is what the Planning screen's label
 /// column and the goal list's title hold beside everything else they draw.
 pub const NAME_LIMIT: usize = 18;
 
@@ -138,26 +138,11 @@ pub fn rename(db: &Db, gate: Gate, name: &str) -> Result<()> {
         "" => gate.label(),
         name => name,
     };
-    ensure!(
-        name.chars().count() <= NAME_LIMIT,
-        "a gate's name is at most {NAME_LIMIT} characters"
-    );
-    let names = Names::load(db)?;
-    for line in Line::ALL {
-        let taken = match line.gate() {
-            Some(other) if other == gate => continue,
-            Some(other) => names.of(other),
-            None => line.label(),
-        };
-        ensure!(
-            taken.to_lowercase() != name.to_lowercase(),
-            "another Planning line is already called that"
-        );
-    }
+    let name = crate::plan::check_line_name(db, name, Some(Line::Gate(gate)))?;
     if name == gate.label() {
         return setting::clear(db, gate.name_key());
     }
-    setting::set(db, gate.name_key(), name.to_string())
+    setting::set(db, gate.name_key(), name)
 }
 
 /// The order the gates draw in, as the owner arranged it.

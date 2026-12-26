@@ -261,7 +261,7 @@ impl App {
     /// follow the row's own. `a` writes none of them -- a new
     /// account takes its kind's default band, no color, no interest policy,
     /// no `Savings` block, neither money form's default and not the
-    /// `Investment` line's, and `e`
+    /// Fund source's, and `e`
     /// is where it is placed -- except the tax treatment, which `a` writes
     /// itself for an investment account (see `commit_new_account`) because
     /// the schema's paired `CHECK` will not let the row exist without one.
@@ -1209,7 +1209,7 @@ mod tests {
     /// second moves the key rather than adding to it, and unmarking an
     /// account the key does not name leaves it alone.
     #[test]
-    fn an_investment_accounts_default_points_the_investment_line_at_it() {
+    fn an_investment_accounts_default_points_the_fund_sources_line_at_it() {
         let mut app = app_with_holdings();
         let investment = account::list_by_kind(&app.db, Kind::Investment).unwrap();
         let (first, second) = (investment[0].id, investment[1].id);

@@ -408,7 +408,7 @@ impl SummaryRow {
 /// subsequent purchase it is not one the fund would take.
 pub const MIN_PURCHASE_DOLLARS: i64 = 500;
 
-/// One fund bought with part of the `Investment` line.
+/// One fund bought with part of the Fund source's line.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Purchase {
     /// Which of the holdings [`recommend`] was handed takes the money -- an
@@ -419,7 +419,7 @@ pub struct Purchase {
     pub amount: Cents,
 }
 
-/// Where the Planning waterfall's `Investment` line is best spent: the funds
+/// Where the Fund source's line of the waterfall is best spent: the funds
 /// that, bought in whole dollars, leave the portfolio nearest what the age
 /// rule asks for.
 #[derive(Clone, Debug, PartialEq, Eq)]

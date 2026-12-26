@@ -653,7 +653,7 @@ impl App {
         // The Overview is not the only screen quoting a balance at this date:
         // Planning's `Excess (Actual)` is the checking balance there, and the
         // payday `t` writes is computed from it -- and the Funds screen's
-        // recommendation spends that payday's `Investment` line.
+        // recommendation spends the Fund source's line of that payday.
         self.reload_planning()?;
         self.reload_investment()
     }
@@ -832,14 +832,15 @@ impl App {
                 let target = self.planning.selected_target();
                 let in_split = target.is_some_and(planning_screen::Target::in_split_block);
                 let bill = matches!(target, Some(planning_screen::Target::Bill(_)));
+                let goals = target == Some(planning_screen::Target::GoalsSplit);
                 let drawn = self.planning.message().is_none();
                 vec![
-                    ("e", self.planning.selected_editable().is_some()),
+                    ("e", self.planning.selected_editable().is_some() && !goals),
                     ("t", drawn),
                     ("p", drawn),
                     ("P", self.planning.is_pinned()),
                     ("Enter", !self.planning.transfer_detail().is_empty()),
-                    ("d", bill || in_split),
+                    ("d", bill || (in_split && !goals)),
                     (
                         "f",
                         bill || target.is_some_and(|t| t.counts_as_expense_key().is_some()),
@@ -847,7 +848,13 @@ impl App {
                     ("←/→", in_split),
                     (
                         "⇧↑↓",
-                        matches!(target, Some(planning_screen::Target::Gate(_))),
+                        matches!(
+                            target,
+                            Some(
+                                planning_screen::Target::Gate(_)
+                                    | planning_screen::Target::Split(_)
+                            )
+                        ),
                     ),
                 ]
             }
@@ -1019,6 +1026,7 @@ impl App {
             Some(Modal::Picker(_)) => self.picker_key(key),
             Some(Modal::Destination(_)) => self.destination_key(key),
             Some(Modal::Link(_)) => self.link_key(key),
+            Some(Modal::FundSource(_)) => self.fund_source_key(key),
             Some(Modal::Details(..)) => {
                 if key.code == KeyCode::Esc {
                     self.close_modal();
@@ -1038,6 +1046,7 @@ impl App {
                 },
             ),
             Some(Modal::Bill(_)) => self.form_key(key, App::commit_bill),
+            Some(Modal::Split(_)) => self.form_key(key, App::commit_split),
             Some(Modal::RecurringTxn(_)) => self.form_key(key, App::commit_recurring_txn),
             Some(Modal::ExtendRecurringTxns(_)) => {
                 self.form_key(key, App::commit_extend_recurring_txns)
@@ -1983,6 +1992,7 @@ mod tests {
             ('5', KeyCode::Char('t')),
             ('7', KeyCode::Char('e')),
             ('7', KeyCode::Char('d')),
+            ('7', KeyCode::Char('s')),
             ('6', KeyCode::Char('a')),
             ('6', KeyCode::Char('s')),
             ('9', KeyCode::Char('a')),
@@ -2114,6 +2124,7 @@ mod tests {
             ('5', KeyCode::Char('t')),
             ('7', KeyCode::Char('e')),
             ('7', KeyCode::Char('d')),
+            ('7', KeyCode::Char('s')),
             ('6', KeyCode::Char('a')),
             ('6', KeyCode::Char('s')),
             ('9', KeyCode::Char('a')),
@@ -2161,10 +2172,9 @@ mod tests {
             //
             // `Housing` and `Mom & Dad` are goals in the fixture too, and are
             // deliberately absent for the same reason `Mortgage`/`HOA` are:
-            // each is also a Planning line's own word --
-            // `Line::CurrentHousing.label()` is `"Housing"`
-            // (`src/plan_line.rs`) and `Line::MomAndDad.label()` is
-            // `"Mom & Dad"`, drawn literally by `plan_rows::rows` -- so an
+            // each is also in a Planning line's own word -- `Current Housing`
+            // and `Mom & Dad` (`plan_line::Names`), drawn literally by
+            // `plan_rows::rows` -- so an
             // absence check on either would fail on vocabulary rather than on
             // a leak. `Roth IRA` has no such collision: the gate's own word
             // is the shorter `Gate::Roth.label()`, `"Roth"`
@@ -2463,7 +2473,7 @@ mod tests {
         );
         assert_eq!(
             footer_of(&mut app, '7'),
-            "Tab acct · Esc clear · / search · a holding · G all"
+            "Tab acct · Esc clear · / search · a holding · G all · s source"
         );
         assert_eq!(
             footer_of(&mut app, '6'),
@@ -2493,9 +2503,11 @@ mod tests {
         use crate::tui::planning::Target;
         let mut app = planning_app();
         press(&mut app, KeyCode::Char('5'));
+        let split = crate::test_support::split_named(&app.db, "Investment");
         for (target, keys) in [
             (Target::SplitProfile, " · d delete · ←/→ profile"),
-            (Target::InvestmentPct, " · d delete · ←/→ profile"),
+            (Target::Split(split), " · d delete · ←/→ profile · ⇧↑↓ move"),
+            (Target::GoalsSplit, " · ←/→ profile"),
             (Target::Gate(crate::gate::Gate::Roth), " · ⇧↑↓ move"),
             (Target::GoalsFloor, " · f expense"),
             (Target::Buffer, ""),
@@ -2506,9 +2518,13 @@ mod tests {
                 press(&mut app, KeyCode::Down)
             );
             let footer = footer(&app);
+            let edit = match target {
+                Target::GoalsSplit => "",
+                _ => "e edit · ",
+            };
             assert_eq!(
                 footer,
-                format!("e edit · a add · t transfers · p pin{keys}"),
+                format!("{edit}a add · t transfers · p pin{keys}"),
                 "{target:?}"
             );
         }
@@ -2551,7 +2567,7 @@ mod tests {
         assert!(app.planning.transfer_detail().is_empty());
         assert!(!footer(&app).contains("Enter why"));
 
-        let key = destination_key(crate::plan_line::Line::FutureHousing);
+        let key = destination_key(crate::plan_line::Line::MomAndDad);
         setting::set(&app.db, key, crate::db::GoalId(999)).unwrap();
         app.reload().unwrap();
         assert!(!app.planning.transfer_detail().is_empty());
@@ -3167,7 +3183,9 @@ mod tests {
             ),
             (
                 Topic::Funds,
-                &["Tab", "BackTab", "Esc", "/", "a", "e", "d", "g", "G", "i"],
+                &[
+                    "Tab", "BackTab", "Esc", "/", "a", "e", "d", "g", "G", "s", "i",
+                ],
             ),
             (Topic::RecurringTxns, &["a", "e", "d", "g", "G", "x", "P"]),
             (
@@ -3259,7 +3277,7 @@ mod tests {
     ///   cancels.
     #[test]
     fn every_key_a_modal_handler_matches_appears_in_its_table() {
-        let handlers: [(Topic, &[&str]); 15] = [
+        let handlers: [(Topic, &[&str]); 16] = [
             (
                 Topic::Worksheet,
                 &[
@@ -3283,6 +3301,7 @@ mod tests {
             (Topic::Picker, &["Space", "Enter", "Esc"]),
             (Topic::Destination, &["/", "Enter", "Esc", "e"]),
             (Topic::Link, &["/", "Enter", "Esc", "u"]),
+            (Topic::FundSource, &["Enter", "Esc"]),
             (
                 Topic::LinkSearch,
                 &["Ctrl+A/E/B/F/W/U/K/D", "Enter", "Esc", "Backspace", "F1"],

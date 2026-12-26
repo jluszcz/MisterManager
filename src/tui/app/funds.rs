@@ -1,7 +1,8 @@
 //! Screen 7's key handling: adding, editing and deleting a holding, the
 //! account filter and the search over the list, `g`/`G`, which refresh a
 //! fund's composition from SEC, and `i`, which types the amount the
-//! recommendation divides in place of the Planning `Investment` line.
+//! recommendation divides in place of the Fund source's line, and `s`, which
+//! chooses the split that is the Fund source.
 //!
 //! No `Enter` here -- nothing yet draws a holding's long form, and a key
 //! that does nothing is worse than a key that is absent.
@@ -11,13 +12,14 @@ use crate::allocation::Class;
 use crate::config::ADD_SEC_CONTACT;
 use crate::db::account::{self, Kind};
 use crate::db::fund_mix;
-use crate::db::{AccountId, holding};
+use crate::db::{AccountId, SplitId, holding, split};
 use crate::mix::{self, Refreshed};
 use crate::money::Cents;
 use crate::rate::BasisPoints;
 use crate::tui::cursor;
 use crate::tui::form::{self, ValueForm};
 use crate::tui::fund::{HoldingForm, Row};
+use crate::tui::fund_source;
 use crate::tui::modal::{Confirm, Modal, ValueTarget};
 use crate::tui::search::{self, Search};
 use anyhow::{Context, Result};
@@ -43,6 +45,7 @@ impl App {
             KeyCode::Char('d') => self.open_delete_holding(),
             KeyCode::Char('g') => self.refresh_selected_mix()?,
             KeyCode::Char('G') => self.refresh_every_mix()?,
+            KeyCode::Char('s') => self.open_fund_source()?,
             KeyCode::Char('i') => self.open_investment_amount(),
             _ => {}
         }
@@ -77,7 +80,8 @@ impl App {
     ///
     /// Parsed before the modal closes, so a rejected figure keeps the form.
     /// Nothing is written and nothing is reloaded -- the override lives on
-    /// `Funds` until `Esc` on the screen or the app quitting.
+    /// `Funds` until `Esc` on the screen, another Fund source or the app
+    /// quitting.
     pub(super) fn commit_investment_amount(&mut self) -> Result<()> {
         let Some(Modal::Value(ValueTarget::InvestmentAmount, form)) = &self.modal else {
             return Ok(());
@@ -101,10 +105,58 @@ impl App {
         self.funds.set_amount_override(amount);
         self.status = match amount {
             Some(cents) => format!("investing {} this payday", crate::demo::figure(cents)),
-            None => "investing the Planning line".to_string(),
+            None if self.funds.investment_amount().is_some() => {
+                "investing the Fund source's line".to_string()
+            }
+            None => "no planned amount to invest".to_string(),
         };
         self.close_modal();
         Ok(())
+    }
+
+    /// Asks nothing of the investment account: which split is the source and
+    /// where its money is bought into are separate settings.
+    fn open_fund_source(&mut self) -> Result<()> {
+        let splits = split::list(&self.db)?;
+        self.modal = Some(Modal::FundSource(fund_source::Chooser::new(&splits)));
+        Ok(())
+    }
+
+    pub(super) fn fund_source_key(&mut self, key: KeyEvent) -> Result<()> {
+        let Some(Modal::FundSource(chooser)) = &mut self.modal else {
+            return Ok(());
+        };
+        if cursor::scroll_key(chooser, key.code) {
+            return Ok(());
+        }
+        match key.code {
+            KeyCode::Esc => self.close_modal(),
+            KeyCode::Enter => {
+                let chosen = chooser.selected();
+                return self.commit_fund_source(chosen);
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// A new source clears the amount `i` typed, which stood in for the old
+    /// one's line. Choosing the source already set changes nothing.
+    fn commit_fund_source(&mut self, chosen: Option<SplitId>) -> Result<()> {
+        let changed = split::fund_source(&self.db)? != chosen;
+        split::set_fund_source(&self.db, chosen)?;
+        if changed {
+            self.funds.set_amount_override(None);
+        }
+        self.status = match chosen {
+            Some(id) => format!(
+                "{} funds the next investment",
+                crate::demo::text(&split::get(&self.db, id)?.name)
+            ),
+            None => "no split funds the next investment".to_string(),
+        };
+        self.close_modal();
+        self.reload()
     }
 
     /// Refreshes the selected row's ticker alone.
@@ -231,10 +283,10 @@ impl App {
         self.reload()
     }
 
-    /// Re-read the `Investment` line the recommendation spends, and nothing
+    /// Re-read the Fund source's line the recommendation spends, and nothing
     /// else -- what a scrub moves on this screen.
     ///
-    /// At the scrubbed date, the one the Planning screen's `Investment` row is
+    /// At the scrubbed date, the one that split's row on Planning is
     /// quoted at: the recommendation spends that figure.
     pub(super) fn reload_investment(&mut self) -> Result<()> {
         self.funds
@@ -383,10 +435,12 @@ mod tests {
     use crate::allocation::{self, Class};
     use crate::db::fund_mix::{self, AssetClass, Slice};
     use crate::db::setting::{self, key};
+    use crate::db::split;
     use crate::money::Cents;
     use crate::rate::BasisPoints;
-    use crate::test_support::day;
+    use crate::test_support::{day, split_line, split_named};
     use crate::tui::app::test_support;
+    use crate::tui::cursor::Scroll as _;
     use crate::tui::modal::Modal;
     use ratatui::crossterm::event::KeyCode;
 
@@ -965,7 +1019,7 @@ mod tests {
 
     /// `planning_app`'s resolvable waterfall, with a portfolio short of
     /// bonds beside it and the taxable account chosen as the one the
-    /// `Investment` line buys into -- so the bond fund there is the answer.
+    /// Fund source's line buys into -- so the bond fund there is the answer.
     fn app_recommending() -> super::App {
         use crate::db::account::{self, Kind, TaxTreatment};
         use crate::db::holding;
@@ -1015,17 +1069,15 @@ mod tests {
         app
     }
 
-    /// The figure is the Planning screen's own `Investment` line, and the
+    /// The figure is the Fund source's own line on Planning, and the
     /// fund is the one in the chosen account that closes the bond gap.
     #[test]
-    fn the_investment_line_is_recommended_into_the_fund_that_closes_the_biggest_gap() {
+    fn the_fund_sources_line_is_recommended_into_the_fund_that_closes_the_biggest_gap() {
         let mut app = app_recommending();
         let settings = crate::plan::settings_from_db(&app.db).unwrap();
         let plan = crate::plan::compute_from_db(&app.db, &settings, app.adhoc).unwrap();
-        assert!(
-            plan.lines.investment > Cents::ZERO,
-            "the fixture's plan invests nothing"
-        );
+        let invested = split_line(&app.db, "Investment").amount(&plan.lines);
+        assert!(invested > Cents::ZERO, "the fixture's plan invests nothing");
 
         let (purchases, recommendation) = app.funds.recommendation().expect("a recommendation");
         let tickers: Vec<&str> = purchases
@@ -1035,14 +1087,11 @@ mod tests {
         // `USM` is the only other fund the chosen account holds, and U.S.
         // stock is already over, so nothing is worth splitting off to it.
         assert_eq!(tickers, ["USB"]);
-        assert_eq!(
-            recommendation.total(),
-            plan.lines.investment.trunc_to_dollar()
-        );
+        assert_eq!(recommendation.total(), invested.trunc_to_dollar());
 
         test_support::press(&mut app, KeyCode::Char('7'));
         let screen = test_support::drawn(&mut app);
-        let dollars = plan.lines.investment.to_whole_dollars();
+        let dollars = invested.to_whole_dollars();
         assert!(screen.contains(&format!("· USB: ${dollars}")), "{screen}");
         assert!(
             !screen.contains(&format!("${dollars} · USB")),
@@ -1103,9 +1152,9 @@ mod tests {
     }
 
     /// A typed amount is what the recommendation divides, it is marked as not
-    /// being the Planning line, and `Esc` puts the line back.
+    /// being the Fund source's, and `Esc` puts the line back.
     #[test]
-    fn a_typed_amount_replaces_the_investment_line_until_esc() {
+    fn a_typed_amount_replaces_the_fund_sources_line_until_esc() {
         let mut app = app_recommending();
         test_support::press(&mut app, KeyCode::Char('7'));
         let line = app.funds.investment_amount().expect("the fixture invests");
@@ -1227,6 +1276,7 @@ mod tests {
         app.funds.set_investment(Some(crate::fund::Investment {
             account,
             line: None,
+            source: None,
             withdrawn: false,
         }));
         assert!(app.funds.recommendation().is_none());
@@ -1235,5 +1285,243 @@ mod tests {
             .set_amount_override(Some(Cents::from_dollars(500)));
         let (_, recommendation) = app.funds.recommendation().expect("a recommendation");
         assert_eq!(recommendation.total(), Cents::from_dollars(500));
+    }
+
+    /// The split marked as the Fund source, by its stored name.
+    fn source(app: &super::App) -> Option<String> {
+        let splits = split::list(&app.db).unwrap();
+        splits.into_iter().find(|s| s.fund_source).map(|s| s.name)
+    }
+
+    /// `s`, then `rows` down the list from its top, then `Enter`.
+    fn choose_source(app: &mut super::App, rows: usize) {
+        test_support::press(app, KeyCode::Char('s'));
+        test_support::press(app, KeyCode::Home);
+        for _ in 0..rows {
+            test_support::press(app, KeyCode::Down);
+        }
+        test_support::press(app, KeyCode::Enter);
+        assert!(app.modal.is_none(), "the list stayed open: {}", app.status);
+    }
+
+    /// The list is `None` and then the splits, so `Investment`, third of the
+    /// starting three, is where it opens.
+    #[test]
+    fn s_opens_on_the_current_source_and_esc_changes_nothing() {
+        let mut app = app_recommending();
+        test_support::press(&mut app, KeyCode::Char('7'));
+        test_support::press(&mut app, KeyCode::Char('s'));
+
+        let chooser = test_support::fund_source(&app);
+        assert_eq!(chooser.selected_index(), 3);
+        assert_eq!(chooser.selected(), Some(split_named(&app.db, "Investment")));
+        let screen = test_support::drawn(&mut app);
+        for name in ["None", "Future Housing", "Retirement", "Investment"] {
+            assert!(screen.contains(name), "{name} is not offered: {screen}");
+        }
+
+        test_support::press(&mut app, KeyCode::Home);
+        test_support::press(&mut app, KeyCode::Esc);
+        assert!(app.modal.is_none());
+        assert_eq!(source(&app).as_deref(), Some("Investment"));
+    }
+
+    #[test]
+    fn enter_straight_away_keeps_the_source_and_what_a_payday_recorded_for_it() {
+        let mut app = app_recommending();
+        setting::set(&app.db, key::PINNED_INVESTMENT, Cents::from_dollars(1_500)).unwrap();
+        app.reload().unwrap();
+        test_support::press(&mut app, KeyCode::Char('7'));
+
+        test_support::press(&mut app, KeyCode::Char('s'));
+        test_support::press(&mut app, KeyCode::Enter);
+
+        assert!(app.modal.is_none());
+        assert_eq!(source(&app).as_deref(), Some("Investment"));
+        assert_eq!(
+            app.funds.investment_amount(),
+            Some(Cents::from_dollars(1_500))
+        );
+    }
+
+    #[test]
+    fn choosing_another_split_divides_that_splits_line() {
+        let mut app = app_recommending();
+        let settings = crate::plan::settings_from_db(&app.db).unwrap();
+        let plan = crate::plan::compute_from_db(&app.db, &settings, app.adhoc).unwrap();
+        let line = |name| split_line(&app.db, name).amount(&plan.lines);
+        let (before, after) = (line("Investment"), line("Retirement"));
+        assert_ne!(before, after, "the fixture cannot tell the two apart");
+        assert_eq!(app.funds.investment_amount(), Some(before));
+
+        test_support::press(&mut app, KeyCode::Char('7'));
+        choose_source(&mut app, 2);
+
+        assert_eq!(source(&app).as_deref(), Some("Retirement"));
+        assert_eq!(app.funds.investment_amount(), Some(after));
+        let (_, recommendation) = app.funds.recommendation().expect("a recommendation");
+        assert_eq!(recommendation.total(), after.trunc_to_dollar());
+    }
+
+    #[test]
+    fn changing_the_source_clears_a_typed_amount() {
+        let mut app = app_recommending();
+        let planned = app.funds.investment_amount();
+        test_support::press(&mut app, KeyCode::Char('7'));
+        // `Retirement`, `None`, and back to `Investment`.
+        for rows in [2, 0, 3] {
+            override_amount(&mut app, "1234");
+            choose_source(&mut app, rows);
+            assert_eq!(app.funds.amount_override(), None, "row {rows}");
+        }
+        assert_eq!(app.funds.investment_amount(), planned);
+    }
+
+    #[test]
+    fn choosing_the_source_already_set_keeps_a_typed_amount() {
+        let mut app = app_recommending();
+        test_support::press(&mut app, KeyCode::Char('7'));
+        for rows in [3, 0] {
+            choose_source(&mut app, rows);
+            override_amount(&mut app, "1234");
+            choose_source(&mut app, rows);
+            assert_eq!(
+                app.funds.amount_override(),
+                Some(Cents::from_dollars(1_234)),
+                "row {rows}"
+            );
+        }
+    }
+
+    #[test]
+    fn choosing_none_leaves_no_planned_amount_and_i_still_works() {
+        let mut app = app_recommending();
+        test_support::press(&mut app, KeyCode::Char('7'));
+        choose_source(&mut app, 0);
+
+        assert_eq!(source(&app), None);
+        assert_eq!(app.funds.investment_amount(), None);
+        assert!(app.funds.recommendation().is_none());
+
+        override_amount(&mut app, "1234");
+        let screen = test_support::drawn(&mut app);
+        assert!(screen.contains("Allocation · USB: $1,234*"), "{screen}");
+
+        override_amount(&mut app, "");
+        assert_eq!(app.funds.investment_amount(), None);
+        assert!(!app.status.contains("Fund source"), "{}", app.status);
+    }
+
+    /// Choosing the source needs nowhere to buy into, and no splits either.
+    #[test]
+    fn s_opens_with_no_investment_account_and_with_no_splits() {
+        let mut app = app_recommending();
+        setting::clear(&app.db, key::INVESTMENT_ACCOUNT).unwrap();
+        app.reload().unwrap();
+        test_support::press(&mut app, KeyCode::Char('7'));
+        assert!(test_support::footer(&app).contains("s source"));
+        choose_source(&mut app, 1);
+        assert_eq!(source(&app).as_deref(), Some("Future Housing"));
+
+        for split in split::list(&app.db).unwrap() {
+            split::delete(&app.db, split.id).unwrap();
+        }
+        app.reload().unwrap();
+        test_support::press(&mut app, KeyCode::Char('s'));
+        let chooser = test_support::fund_source(&app);
+        assert_eq!((chooser.row_count(), chooser.selected()), (1, None));
+        test_support::press(&mut app, KeyCode::Enter);
+        assert!(app.modal.is_none(), "the list stayed open: {}", app.status);
+        assert_eq!(source(&app), None);
+    }
+
+    #[test]
+    fn the_summary_names_the_source_split_beside_the_planned_amount() {
+        let mut app = app_recommending();
+        split::rename(&app.db, split_named(&app.db, "Investment"), "Boat").unwrap();
+        app.reload().unwrap();
+        test_support::press(&mut app, KeyCode::Char('7'));
+        let screen = test_support::drawn(&mut app);
+        assert!(screen.contains("Allocation · Boat · USB: $"), "{screen}");
+
+        setting::set(&app.db, key::PINNED_INVESTMENT, Cents::from_dollars(1_500)).unwrap();
+        app.reload().unwrap();
+        let screen = test_support::drawn(&mut app);
+        assert!(
+            screen.contains("· Boat · USB: $1,500 withdrawn"),
+            "{screen}"
+        );
+    }
+
+    #[cfg(feature = "demo")]
+    #[test]
+    fn a_demo_masks_the_source_in_the_summary_the_list_and_the_status_line() {
+        crate::demo::install_with_salt(7);
+        let mut app = app_recommending();
+        split::rename(&app.db, split_named(&app.db, "Investment"), "Sailing").unwrap();
+        app.reload().unwrap();
+        let masked = crate::demo::text("Sailing").into_owned();
+        test_support::press(&mut app, KeyCode::Char('7'));
+        let summary = test_support::drawn(&mut app);
+        assert!(summary.contains(&format!("· {masked} · ")), "{summary}");
+
+        // Narrowed, so the summary behind the list names no source.
+        test_support::press(&mut app, KeyCode::Tab);
+        test_support::press(&mut app, KeyCode::Char('s'));
+        let list = test_support::drawn(&mut app);
+        assert!(list.contains(&masked), "{list}");
+        test_support::press(&mut app, KeyCode::Enter);
+        assert!(app.status.contains(&masked), "{}", app.status);
+
+        for drawn in [summary, list, app.status.clone()] {
+            assert!(!drawn.contains("Sailing"), "{drawn}");
+        }
+    }
+
+    #[test]
+    fn a_typed_amount_names_no_source() {
+        let mut app = app_recommending();
+        split::rename(&app.db, split_named(&app.db, "Investment"), "Boat").unwrap();
+        app.reload().unwrap();
+        test_support::press(&mut app, KeyCode::Char('7'));
+        override_amount(&mut app, "1234");
+        let screen = test_support::drawn(&mut app);
+        assert!(screen.contains("Allocation · USB: $1,234*"), "{screen}");
+        assert!(!screen.contains("Boat"), "{screen}");
+    }
+
+    #[test]
+    fn deleting_the_source_split_under_a_pin_leaves_no_amount() {
+        let mut app = app_recommending();
+        setting::set(&app.db, key::PINNED_EXCESS, Cents::from_dollars(9_000)).unwrap();
+        setting::set(&app.db, key::PINNED_INVESTMENT, Cents::from_dollars(1_500)).unwrap();
+        app.reload().unwrap();
+        assert_eq!(
+            app.funds.investment_amount(),
+            Some(Cents::from_dollars(1_500))
+        );
+
+        split::delete(&app.db, split_named(&app.db, "Investment")).unwrap();
+        app.reload().unwrap();
+
+        assert_eq!(app.funds.investment_amount(), None);
+        test_support::press(&mut app, KeyCode::Char('7'));
+        let screen = test_support::drawn(&mut app);
+        assert!(!screen.contains("withdrawn"), "{screen}");
+    }
+
+    /// Tall enough that every row of the screen is drawn.
+    #[test]
+    fn nothing_on_planning_shows_the_source() {
+        let mut app = app_recommending();
+        test_support::press(&mut app, KeyCode::Char('5'));
+        let before = test_support::drawn_at(&mut app, 80);
+        assert!(before.contains("Destinations"), "{before}");
+
+        for source in [Some(split_named(&app.db, "Retirement")), None] {
+            split::set_fund_source(&app.db, source).unwrap();
+            app.reload().unwrap();
+            assert_eq!(test_support::drawn_at(&mut app, 80), before);
+        }
     }
 }

@@ -1,30 +1,14 @@
-//! The `split_profile` table: named sets of the three Planning splits, one
-//! of them active.
+//! The `split_profile` table: named sets of shares, one of them active. What
+//! each gives each split is [`super::split`]'s to read and write.
 
-use super::{Db, SplitProfileId};
-use crate::rate::BasisPoints;
+use super::{Db, SplitProfileId, split};
 use anyhow::{Context, Result, ensure};
 use rusqlite::{OptionalExtension, Row, params};
-
-/// The three shares a profile holds. Goals takes what they leave.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub struct Shares {
-    pub future_housing: BasisPoints,
-    pub retirement: BasisPoints,
-    pub investment: BasisPoints,
-}
-
-impl Shares {
-    pub fn total(self) -> BasisPoints {
-        self.future_housing + self.retirement + self.investment
-    }
-}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SplitProfile {
     pub id: SplitProfileId,
     pub name: String,
-    pub shares: Shares,
     /// Whether the waterfall reads this profile. Exactly one row carries it:
     /// the schema's partial index holds it to at most one, and every writer
     /// here leaves one.
@@ -37,12 +21,7 @@ fn from_row(row: &Row<'_>) -> rusqlite::Result<SplitProfile> {
     Ok(SplitProfile {
         id: row.get(0)?,
         name: row.get(1)?,
-        shares: Shares {
-            future_housing: BasisPoints(row.get(2)?),
-            retirement: BasisPoints(row.get(3)?),
-            investment: BasisPoints(row.get(4)?),
-        },
-        active: row.get(5)?,
+        active: row.get(2)?,
     })
 }
 
@@ -50,11 +29,7 @@ fn from_row(row: &Row<'_>) -> rusqlite::Result<SplitProfile> {
 /// with `$tail` appended. See [`crate::db`] for the idiom.
 macro_rules! select_split_profile {
     ($tail:literal) => {
-        concat!(
-            "SELECT id, name, future_housing_bp, retirement_bp, investment_bp, active \
-               FROM split_profile ",
-            $tail
-        )
+        concat!("SELECT id, name, active FROM split_profile ", $tail)
     };
 }
 
@@ -110,29 +85,26 @@ fn checked_name(db: &Db, name: &str, except: Option<SplitProfileId>) -> Result<S
     Ok(name.to_string())
 }
 
-/// A new profile, inactive. [`insert_active`] is the one that also takes
-/// the flag.
-pub fn insert(db: &Db, name: &str, shares: Shares) -> Result<SplitProfileId> {
+/// A new profile, inactive and giving no split anything. [`insert_active`]
+/// is the one that takes the flag and the active profile's shares.
+pub fn insert(db: &Db, name: &str) -> Result<SplitProfileId> {
     let name = checked_name(db, name, None)?;
     db.conn.execute(
-        "INSERT INTO split_profile (name, future_housing_bp, retirement_bp, investment_bp)
-         VALUES (?1, ?2, ?3, ?4)",
-        params![
-            name,
-            shares.future_housing.0,
-            shares.retirement.0,
-            shares.investment.0
-        ],
+        "INSERT INTO split_profile (name) VALUES (?1)",
+        params![name],
     )?;
     Ok(SplitProfileId(db.conn.last_insert_rowid()))
 }
 
-/// A new profile that becomes the active one, in one transaction: an insert
-/// committed without the flag would leave a profile the owner never sees
-/// selected, under a name a retry is then refused for.
-pub fn insert_active(db: &Db, name: &str, shares: Shares) -> Result<SplitProfileId> {
+/// A new profile that copies the active one's shares and takes its place, in
+/// one transaction: an insert committed without the flag would leave a
+/// profile the owner never sees selected, under a name a retry is then
+/// refused for.
+pub fn insert_active(db: &Db, name: &str) -> Result<SplitProfileId> {
     db.transaction(|db| {
-        let id = insert(db, name, shares)?;
+        let from = active(db)?.id;
+        let id = insert(db, name)?;
+        split::copy_shares(db, from, id)?;
         activate(db, id)?;
         Ok(id)
     })
@@ -145,22 +117,6 @@ pub fn rename(db: &Db, id: SplitProfileId, name: &str) -> Result<()> {
         "UPDATE split_profile SET name = ?2 WHERE id = ?1",
         params![id, name],
     )?;
-    Ok(())
-}
-
-pub fn set_shares(db: &Db, id: SplitProfileId, shares: Shares) -> Result<()> {
-    let changed = db.conn.execute(
-        "UPDATE split_profile
-            SET future_housing_bp = ?2, retirement_bp = ?3, investment_bp = ?4
-          WHERE id = ?1",
-        params![
-            id,
-            shares.future_housing.0,
-            shares.retirement.0,
-            shares.investment.0
-        ],
-    )?;
-    ensure!(changed == 1, "no split profile with id {id}");
     Ok(())
 }
 
@@ -187,7 +143,7 @@ fn activate(db: &Db, id: SplitProfileId) -> Result<()> {
     Ok(())
 }
 
-/// Delete a profile, returning the one active afterwards.
+/// Delete a profile and its shares, returning the one active afterwards.
 ///
 /// The last profile is refused, since the waterfall has nothing to read
 /// without one. Deleting the active profile hands the flag to the next by id,
@@ -203,16 +159,23 @@ pub fn delete(db: &Db, id: SplitProfileId) -> Result<SplitProfileId> {
         profiles.len() > 1,
         "the last split profile cannot be deleted"
     );
-    if !profiles[at].active {
-        db.conn
-            .execute("DELETE FROM split_profile WHERE id = ?1", params![id])?;
-        return Ok(active(db)?.id);
-    }
-    let now_active = profiles.get(at + 1).unwrap_or_else(|| &profiles[at - 1]).id;
+    let was_active = profiles[at].active;
+    let now_active = if was_active {
+        profiles.get(at + 1).unwrap_or_else(|| &profiles[at - 1]).id
+    } else {
+        active(db)?.id
+    };
     db.transaction(|db| {
+        db.conn.execute(
+            "DELETE FROM split_share WHERE split_profile_id = ?1",
+            params![id],
+        )?;
         db.conn
             .execute("DELETE FROM split_profile WHERE id = ?1", params![id])?;
-        activate(db, now_active)
+        if was_active {
+            activate(db, now_active)?;
+        }
+        Ok(())
     })?;
     Ok(now_active)
 }
@@ -221,13 +184,12 @@ pub fn delete(db: &Db, id: SplitProfileId) -> Result<SplitProfileId> {
 mod tests {
     use super::*;
     use crate::db;
+    use crate::rate::BasisPoints;
 
-    fn shares(fh: i64, rt: i64, inv: i64) -> Shares {
-        Shares {
-            future_housing: BasisPoints(fh),
-            retirement: BasisPoints(rt),
-            investment: BasisPoints(inv),
-        }
+    /// What a profile gives each split, in list order.
+    fn shares(db: &Db, id: SplitProfileId) -> Vec<i64> {
+        let shares = split::shares(db, id).unwrap();
+        shares.into_iter().map(|(_, bp)| bp.0).collect()
     }
 
     fn active_count(db: &Db) -> usize {
@@ -239,22 +201,17 @@ mod tests {
         let db = db::open_in_memory().unwrap();
         let found = active(&db).unwrap();
         assert_eq!(found.name, "Default");
-        assert_eq!(found.shares, shares(3_000, 2_000, 1_000));
+        assert_eq!(shares(&db, found.id), [3_000, 2_000, 1_000]);
         assert_eq!(list(&db).unwrap().len(), 1);
     }
 
     #[test]
-    fn shares_total_the_three_splits() {
-        assert_eq!(shares(1_000, 2_000, 3_000).total(), BasisPoints(6_000));
-    }
-
-    #[test]
-    fn a_new_profile_is_inserted_inactive_with_its_shares() {
+    fn a_new_profile_is_inserted_inactive_giving_every_split_nothing() {
         let db = db::open_in_memory().unwrap();
-        let id = insert(&db, "  Maxed ", shares(1_000, 4_000, 2_000)).unwrap();
+        let id = insert(&db, "  Maxed ").unwrap();
         let found = get(&db, id).unwrap();
         assert_eq!(found.name, "Maxed", "the name is trimmed");
-        assert_eq!(found.shares, shares(1_000, 4_000, 2_000));
+        assert_eq!(shares(&db, id), [0, 0, 0]);
         assert!(!found.active);
         assert_eq!(active(&db).unwrap().name, "Default");
     }
@@ -262,7 +219,7 @@ mod tests {
     #[test]
     fn set_active_leaves_exactly_one_profile_active() {
         let db = db::open_in_memory().unwrap();
-        let id = insert(&db, "Maxed", shares(0, 0, 0)).unwrap();
+        let id = insert(&db, "Maxed").unwrap();
         set_active(&db, id).unwrap();
         assert_eq!(active(&db).unwrap().name, "Maxed");
         assert_eq!(active_count(&db), 1);
@@ -276,12 +233,16 @@ mod tests {
     }
 
     #[test]
-    fn insert_active_adds_the_profile_and_hands_it_the_flag() {
+    fn insert_active_copies_the_active_profiles_shares_and_hands_over_the_flag() {
         let db = db::open_in_memory().unwrap();
-        let id = insert_active(&db, "Maxed", shares(1_000, 4_000, 2_000)).unwrap();
+        let retirement = split::list(&db).unwrap()[1].id;
+        let first = active(&db).unwrap().id;
+        split::set_share(&db, first, retirement, BasisPoints(4_000)).unwrap();
+        let id = insert_active(&db, "Maxed").unwrap();
+        assert_eq!(shares(&db, id), [3_000, 4_000, 1_000]);
         assert_eq!(active(&db).unwrap().id, id);
         assert_eq!(active_count(&db), 1);
-        assert!(insert_active(&db, "maxed", shares(0, 0, 0)).is_err());
+        assert!(insert_active(&db, "maxed").is_err());
         assert_eq!(
             active(&db).unwrap().id,
             id,
@@ -292,8 +253,8 @@ mod tests {
     #[test]
     fn profiles_list_in_the_order_they_were_created() {
         let db = db::open_in_memory().unwrap();
-        insert(&db, "Maxed", shares(0, 0, 0)).unwrap();
-        insert(&db, "Contributing", shares(0, 0, 0)).unwrap();
+        insert(&db, "Maxed").unwrap();
+        insert(&db, "Contributing").unwrap();
         let names: Vec<String> = list(&db).unwrap().into_iter().map(|p| p.name).collect();
         assert_eq!(names, ["Default", "Maxed", "Contributing"]);
     }
@@ -302,8 +263,8 @@ mod tests {
     fn deleting_the_active_profile_activates_the_next_one_by_id() {
         let db = db::open_in_memory().unwrap();
         let first = active(&db).unwrap().id;
-        let next = insert(&db, "Maxed", shares(0, 0, 0)).unwrap();
-        insert(&db, "Contributing", shares(0, 0, 0)).unwrap();
+        let next = insert(&db, "Maxed").unwrap();
+        insert(&db, "Contributing").unwrap();
         assert_eq!(delete(&db, first).unwrap(), next);
         assert_eq!(active(&db).unwrap().id, next);
         assert_eq!(active_count(&db), 1);
@@ -313,7 +274,7 @@ mod tests {
     fn deleting_the_last_listed_active_profile_activates_the_one_before_it() {
         let db = db::open_in_memory().unwrap();
         let first = active(&db).unwrap().id;
-        let last = insert(&db, "Maxed", shares(0, 0, 0)).unwrap();
+        let last = insert(&db, "Maxed").unwrap();
         set_active(&db, last).unwrap();
         assert_eq!(delete(&db, last).unwrap(), first);
         assert_eq!(active(&db).unwrap().id, first);
@@ -323,9 +284,38 @@ mod tests {
     fn deleting_an_inactive_profile_leaves_the_active_one_alone() {
         let db = db::open_in_memory().unwrap();
         let first = active(&db).unwrap().id;
-        let other = insert(&db, "Maxed", shares(0, 0, 0)).unwrap();
+        let other = insert(&db, "Maxed").unwrap();
         assert_eq!(delete(&db, other).unwrap(), first);
         assert_eq!(list(&db).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn deleting_a_profile_takes_its_shares_with_it_whether_or_not_it_was_active() {
+        let db = db::open_in_memory().unwrap();
+        let first = active(&db).unwrap().id;
+        let split = split::list(&db).unwrap()[0].id;
+        let rows = |profile: SplitProfileId| -> i64 {
+            db.conn
+                .query_row(
+                    "SELECT COUNT(*) FROM split_share WHERE split_profile_id = ?1",
+                    params![profile],
+                    |r| r.get(0),
+                )
+                .unwrap()
+        };
+        let other = insert(&db, "Maxed").unwrap();
+        let kept = insert(&db, "Contributing").unwrap();
+        for profile in [other, kept] {
+            split::set_share(&db, profile, split, BasisPoints(500)).unwrap();
+        }
+
+        delete(&db, other).unwrap();
+        assert_eq!(rows(other), 0, "an inactive profile's shares");
+        assert!(rows(first) > 0, "the active profile keeps its own");
+
+        assert_eq!(delete(&db, first).unwrap(), kept);
+        assert_eq!(rows(first), 0, "the active profile's shares");
+        assert_eq!(rows(kept), 1, "another profile's shares are untouched");
     }
 
     #[test]
@@ -340,21 +330,19 @@ mod tests {
     #[test]
     fn a_name_already_used_in_another_case_is_refused() {
         let db = db::open_in_memory().unwrap();
-        let err = insert(&db, "default", shares(0, 0, 0))
-            .unwrap_err()
-            .to_string();
+        let err = insert(&db, "default").unwrap_err().to_string();
         assert!(
             err.contains("\"Default\""),
             "names the profile already holding it: {err}"
         );
-        let id = insert(&db, "Maxed", shares(0, 0, 0)).unwrap();
+        let id = insert(&db, "Maxed").unwrap();
         assert!(rename(&db, id, "DEFAULT").is_err());
     }
 
     #[test]
     fn a_blank_name_is_refused() {
         let db = db::open_in_memory().unwrap();
-        assert!(insert(&db, "   ", shares(0, 0, 0)).is_err());
+        assert!(insert(&db, "   ").is_err());
         let id = active(&db).unwrap().id;
         assert!(rename(&db, id, "").is_err());
     }
@@ -368,20 +356,9 @@ mod tests {
     }
 
     #[test]
-    fn set_shares_rewrites_only_that_profile() {
-        let db = db::open_in_memory().unwrap();
-        let first = active(&db).unwrap().id;
-        let other = insert(&db, "Maxed", shares(0, 0, 0)).unwrap();
-        set_shares(&db, other, shares(500, 600, 700)).unwrap();
-        assert_eq!(get(&db, other).unwrap().shares, shares(500, 600, 700));
-        assert_eq!(get(&db, first).unwrap().shares, shares(3_000, 2_000, 1_000));
-    }
-
-    #[test]
     fn a_missing_profile_is_an_error_not_an_absence() {
         let db = db::open_in_memory().unwrap();
         assert!(get(&db, SplitProfileId(999)).is_err());
         assert!(rename(&db, SplitProfileId(999), "Maxed").is_err());
-        assert!(set_shares(&db, SplitProfileId(999), shares(0, 0, 0)).is_err());
     }
 }

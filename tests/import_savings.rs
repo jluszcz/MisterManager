@@ -9,6 +9,7 @@ use common::{container, imported, sheet_cents, workbook, workbook_today};
 use mistermanager::db::goal;
 use mistermanager::db::recurring_goal::{self, Cadence};
 use mistermanager::db::setting::{self, key};
+use mistermanager::db::split;
 use mistermanager::default_source::Source;
 use mistermanager::gate::{self, Gate};
 use mistermanager::goal as goal_engine;
@@ -317,10 +318,23 @@ fn the_planning_gates_record_their_goal_ids() {
         );
     }
 
-    // Every `Line` matched by name at import, paired with the container its
+    // The Future Housing split's goal is matched the same way, into a column
+    // rather than a key.
+    let future_housing = split::list(&db)
+        .unwrap()
+        .into_iter()
+        .find(|s| s.name == "Future Housing")
+        .expect("a fresh database holds the split");
+    let split::Destination::Goal(id) = future_housing.destination else {
+        panic!("no goal was recorded: {:?}", future_housing.destination);
+    };
+    let found = goal::get(&db, id).unwrap().expect("a live goal");
+    assert!(found.name.contains("Down Payment"), "{:?}", found.name);
+    assert_eq!(found.container_account_id, buckets);
+
+    // Every `Line` matched by name to a key at import, paired with the container its
     // goal lives in.
     let matched_lines = [
-        (Line::FutureHousing, buckets),
         (Line::Bills, goals),
         (Line::CurrentHousing, goals),
         (Line::MomAndDad, buckets),
@@ -362,7 +376,7 @@ fn an_import_with_unresolved_containers_creates_accounts_and_stops() {
     let report = import::import_all(&db, &path, today, false).unwrap();
 
     match report {
-        import::Report::AccountsOnly { accounts } => assert!(accounts > 0),
+        import::Report::AccountsOnly { accounts, .. } => assert!(accounts > 0),
         import::Report::Full(_) => panic!("an unconfigured database imported Savings"),
     }
     assert!(goal::count(&db).unwrap() == 0, "goals were imported");
@@ -426,7 +440,7 @@ fn an_import_with_resolved_containers_completes_in_one_pass() {
 
 /// The other three Accounts-screen settings that live in `setting` rather
 /// than on the row: which account `t` and `p` open their `From` on, and which
-/// one the Planning `Investment` line buys into.
+/// one the Fund source's line buys into.
 ///
 /// They are the owner's, they are set on the screen whose every other field
 /// survives a `--replace`, and the accounts they name survive it too -- so a

@@ -1,5 +1,5 @@
 use super::cell::{self, as_cents, as_date, as_text};
-use super::{CellData, SheetRange, Sheets, sheet};
+use super::{CellData, SheetRange, Workbook, sheet};
 use crate::db::account::{self, Kind};
 use crate::db::txn::{self, NewTxn};
 use crate::db::{AccountId, Db};
@@ -19,7 +19,7 @@ pub struct Imported {
     pub undescribed: Vec<String>,
 }
 
-pub fn import(db: &Db, sheets: &mut Sheets) -> Result<Imported> {
+pub fn import(db: &Db, sheets: &mut impl Workbook) -> Result<Imported> {
     let mut report = Imported::default();
     let mut import_sheet = |name, kind| {
         let range = sheet(sheets, name)?;

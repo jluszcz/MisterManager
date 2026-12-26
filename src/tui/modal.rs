@@ -15,13 +15,14 @@ use super::cursor::Scroll;
 use super::destination;
 use super::form::{self, FormFields, ValueForm};
 use super::fund::{self as fund_screen, HoldingForm};
+use super::fund_source;
 use super::goal_form::{self, AllocationForm, CloseForm, GoalForm, GoalTransferForm};
 use super::help::Topic;
 use super::history::{self, History, Mode as HistoryMode};
 use super::ledger_form::{self, TransferForm, TxnForm};
 use super::link::{self, Linker};
 use super::picker::{self, Picker};
-use super::planning::{self, BillForm, Target, TransferConfirm};
+use super::planning::{self, BillForm, SplitForm, Target, TransferConfirm};
 use super::recurring_goal::{self as recurring_goal_screen, RecurringGoalForm};
 use super::recurring_txn::{self as recurring_txn_screen, ExtendForm, RecurringTxnForm};
 use super::retirement::{self as retirement_screen, RetirementForm, WindowForm};
@@ -33,11 +34,12 @@ use crate::db::goal;
 use crate::db::holding;
 use crate::db::recurring_goal;
 use crate::db::recurring_txn;
+use crate::db::split;
 use crate::db::split_profile;
 use crate::db::txn;
 use crate::db::{
     AccountId, AllocationId, BatchId, BillId, Db, HoldingId, RecurringGoalId, RecurringTxnId,
-    SplitProfileId, TxnId,
+    SplitId, SplitProfileId, TxnId,
 };
 use anyhow::Result;
 use ratatui::Frame;
@@ -67,6 +69,9 @@ pub(super) enum Modal {
     /// collected for.
     Value(ValueTarget, ValueForm),
     Bill(BillForm),
+    /// `a` and `e` on Planning's Split block: a split's name, and what the
+    /// active profile gives it.
+    Split(SplitForm),
     RecurringTxn(RecurringTxnForm),
     /// `x` on Recurring Transactions: the date every one still running is
     /// written out to.
@@ -77,6 +82,9 @@ pub(super) enum Modal {
     /// `l` on Recurring Goals: the open goals no entry claims, one of which
     /// the selected entry is about to claim.
     Link(Linker),
+    /// `s` on Funds: the splits, and none of them, one of which is where the
+    /// next investment comes from.
+    FundSource(fund_source::Chooser),
     /// `Enter` on Planning: why the transfers are unresolved, at the length
     /// a panel can hold rather than the length a table cell can.
     Details(&'static str, Vec<String>),
@@ -117,10 +125,12 @@ impl Modal {
             Modal::Confirm { .. } => None,
             Modal::Value(_, form) => Some(form),
             Modal::Bill(form) => Some(form),
+            Modal::Split(form) => Some(form),
             Modal::RecurringTxn(form) => Some(form),
             Modal::ExtendRecurringTxns(form) => Some(form),
             Modal::Destination(_) => None,
             Modal::Link(_) => None,
+            Modal::FundSource(_) => None,
             Modal::Details(..) => None,
             Modal::RecurringGoalEntry(form) => Some(form),
             Modal::PlanTransfers(_) => None,
@@ -156,6 +166,7 @@ impl Modal {
             Modal::Destination(_) => Topic::Destination,
             Modal::Link(linker) if linker.is_searching() => Topic::LinkSearch,
             Modal::Link(_) => Topic::Link,
+            Modal::FundSource(_) => Topic::FundSource,
             Modal::Details(..) => Topic::Details,
             Modal::Confirm { .. } => Topic::Confirm,
             Modal::Txn(_) | Modal::Transfer(_) | Modal::RecurringTxn(_) => Topic::SuggestForm,
@@ -165,6 +176,7 @@ impl Modal {
             | Modal::GoalTransfer(_)
             | Modal::Value(..)
             | Modal::Bill(_)
+            | Modal::Split(_)
             | Modal::ExtendRecurringTxns(_)
             | Modal::RecurringGoalEntry(_)
             | Modal::Holding(_)
@@ -209,7 +221,7 @@ pub(super) enum ValueTarget {
     /// `e` on the Planning screen, parsed by the [`Target`] it was opened
     /// for.
     Planning(Target),
-    /// `a` on the Planning screen's Split block: the name of a new split
+    /// `a` on the Planning screen's Split heading: the name of a new split
     /// profile, which starts as a copy of the active one.
     NewSplitProfile,
     /// `r` on a ledger narrowed to one account: the balance a statement says
@@ -217,7 +229,7 @@ pub(super) enum ValueTarget {
     /// writes nothing and reloads nothing.
     Reconcile(AccountId),
     /// `i` on Funds: the amount the recommendation divides in place of the
-    /// Planning `Investment` line. View state on `Funds`, so committing it
+    /// Fund source's line. View state on `Funds`, so committing it
     /// writes nothing and reloads nothing.
     InvestmentAmount,
 }
@@ -256,6 +268,8 @@ pub(super) enum Confirm {
     /// takes over the active flag, so the dialog is the one chance to see
     /// which one is going.
     DeleteSplitProfile(SplitProfileId),
+    /// A split, whose share every profile hands to Goals.
+    DeleteSplit(SplitId),
 }
 
 impl Confirm {
@@ -271,6 +285,7 @@ impl Confirm {
             Confirm::DeleteAllocation(_) => "Delete this allocation?",
             Confirm::DeleteHolding(_) => "Delete this holding?",
             Confirm::DeleteSplitProfile(_) => "Delete this split profile?",
+            Confirm::DeleteSplit(_) => "Delete this split?",
         }
     }
 
@@ -289,7 +304,8 @@ impl Confirm {
             | Confirm::DeleteRecurringGoal(_)
             | Confirm::DeleteAllocation(_)
             | Confirm::DeleteHolding(_)
-            | Confirm::DeleteSplitProfile(_) => "y deletes · any other key cancels",
+            | Confirm::DeleteSplitProfile(_)
+            | Confirm::DeleteSplit(_) => "y deletes · any other key cancels",
         }
     }
 
@@ -304,7 +320,8 @@ impl Confirm {
             | Confirm::DeleteRecurringGoal(_)
             | Confirm::DeleteAllocation(_)
             | Confirm::DeleteHolding(_)
-            | Confirm::DeleteSplitProfile(_) => "delete cancelled",
+            | Confirm::DeleteSplitProfile(_)
+            | Confirm::DeleteSplit(_) => "delete cancelled",
         }
     }
 
@@ -342,6 +359,10 @@ impl Confirm {
                 holding::delete(db, id)?;
                 "holding deleted".to_string()
             }
+            Confirm::DeleteSplit(id) => {
+                split::delete(db, id)?;
+                "split deleted".to_string()
+            }
             Confirm::DeleteSplitProfile(id) => {
                 let now = split_profile::delete(db, id)?;
                 let name = split_profile::get(db, now)?.name;
@@ -349,6 +370,25 @@ impl Confirm {
             }
         })
     }
+}
+
+/// A confirmation's label over as many lines as it needs, broken only between
+/// its ` · ` parts: the box is a fixed width and cuts what overflows, and the
+/// last part can be the one that warns.
+fn label_lines(label: &str) -> Vec<TextLine<'static>> {
+    const SEPARATOR: &str = " · ";
+    let width = usize::from(widget::FORM_WIDTH) - 2;
+    let mut lines: Vec<String> = Vec::new();
+    for part in label.split(SEPARATOR) {
+        match lines.last_mut() {
+            Some(line) if [line.as_str(), SEPARATOR, part].concat().chars().count() <= width => {
+                line.push_str(SEPARATOR);
+                line.push_str(part);
+            }
+            _ => lines.push(part.to_string()),
+        }
+    }
+    lines.into_iter().map(TextLine::from).collect()
 }
 
 /// Draw whatever is open over the screen, and give back how many autocomplete
@@ -396,20 +436,19 @@ pub(super) fn render(frame: &mut Frame, modal: &mut Option<Modal>, popup: &Autoc
             viewport = Some(link::render(frame, linker));
             0
         }
+        Some(Modal::FundSource(chooser)) => {
+            viewport = Some(fund_source::render(frame, chooser));
+            0
+        }
         Some(Modal::Details(title, lines)) => {
             planning::render_details(frame, title, lines);
             0
         }
         Some(Modal::Confirm { action, label }) => {
-            widget::render_fields(
-                frame,
-                action.title(),
-                vec![
-                    TextLine::from(label.clone()),
-                    TextLine::from(""),
-                    TextLine::from(action.prompt()),
-                ],
-            );
+            let mut lines = label_lines(label);
+            lines.push(TextLine::from(""));
+            lines.push(TextLine::from(action.prompt()));
+            widget::render_fields(frame, action.title(), lines);
             0
         }
         Some(Modal::Value(_, f)) => {
@@ -418,6 +457,10 @@ pub(super) fn render(frame: &mut Frame, modal: &mut Option<Modal>, popup: &Autoc
         }
         Some(Modal::Bill(f)) => {
             planning::render_bill(frame, f);
+            0
+        }
+        Some(Modal::Split(f)) => {
+            planning::render_split(frame, f);
             0
         }
         Some(Modal::RecurringTxn(f)) => recurring_txn_screen::render_form(frame, f, popup),
@@ -479,6 +522,7 @@ pub(super) fn render(frame: &mut Frame, modal: &mut Option<Modal>, popup: &Autoc
             Some(Modal::Picker(p)) => p.record_viewport(viewport),
             Some(Modal::Destination(chooser)) => chooser.record_viewport(viewport),
             Some(Modal::Link(linker)) => linker.record_viewport(viewport),
+            Some(Modal::FundSource(chooser)) => chooser.record_viewport(viewport),
             Some(Modal::History(h)) => h.record_viewport(viewport),
             _ => {}
         }
@@ -508,6 +552,7 @@ mod tests {
             Confirm::DeleteAllocation(AllocationId(1)),
             Confirm::DeleteHolding(HoldingId(1)),
             Confirm::DeleteSplitProfile(SplitProfileId(1)),
+            Confirm::DeleteSplit(SplitId(1)),
         ] {
             let title = action.title();
             assert!(title.starts_with("Delete this "), "{title}");

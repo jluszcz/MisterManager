@@ -166,12 +166,14 @@ pub(super) enum Topic {
     LinkSearch,
     Worksheet,
     Picker,
-    /// `e` on a Planning destination row: the goals one line could be
+    /// `e` on a Planning destination row: the places one line could be
     /// pointed at.
     Destination,
     /// `l` on Recurring Goals: the open goals the selected entry could be
     /// linked to.
     Link,
+    /// `s` on Funds: the splits the next investment could come from.
+    FundSource,
     /// `Enter` on Planning: the long form of a failure the screen only had a
     /// table cell for.
     Details,
@@ -351,12 +353,12 @@ const PLANNING: [Entry; 10] = [
     Entry {
         key: "e",
         label: Label::Own("edit"),
-        detail: "Edit the selected row: a constant is typed into a field, a bill opens its full form, a destination is chosen from a list of goals, and the Split heading renames the split profile. A gate's goal and name are set in the Gates block. A figure typed into Excess (Used) pins it, in whole dollars and without what is owed back to checking, which is added on top. The three splits may not total over 100.",
+        detail: "Edit the selected row: a constant is typed in, a bill or a split opens its form, a destination is chosen from a list, and the Split heading renames the profile. A split's name is shared by every profile, and its percentages may not total over 100. A gate's goal and name are set in the Gates block. A figure typed into Excess (Used) pins it, in whole dollars; what is owed back to checking is added on top.",
     },
     Entry {
         key: "a",
         label: Label::Own("add"),
-        detail: "Add a bill. Housing bills and other bills reach different waterfall lines, so the category is part of the form. On the Split block, add a split profile instead: it starts as a copy of the one showing and becomes the active one.",
+        detail: "Add a bill. Housing bills and other bills reach different waterfall lines, so the category is part of the form. On the Split heading, add a split profile instead: it starts as a copy of the one showing and becomes the active one. On a split or on Goals, add a split: it goes last, at 0% in every other profile.",
     },
     Entry {
         key: "t",
@@ -381,7 +383,7 @@ const PLANNING: [Entry; 10] = [
     Entry {
         key: "d",
         label: Label::Own("delete"),
-        detail: "Delete the selected bill, after a confirmation. A dropped bill inflates the excess the waterfall has left, which moves every line below it. On the Split block, delete the split profile showing instead; the next one takes over, and the last one cannot be deleted.",
+        detail: "Delete the selected bill, after a confirmation. A dropped bill inflates the excess the waterfall has left, which moves every line below it. On the Split heading, delete the split profile showing instead; the next one takes over, and the last one cannot be deleted. On a split, delete it from every profile: Goals takes its share.",
     },
     Entry {
         key: "f",
@@ -391,16 +393,16 @@ const PLANNING: [Entry; 10] = [
     Entry {
         key: "←/→",
         label: Label::Own("profile"),
-        detail: "On the Split block, switch to the previous or next split profile. The switch is live: the waterfall, the transfers t writes and the report all divide by the profile showing. Edits to a split percentage land in that profile alone.",
+        detail: "On the Split block, switch to the previous or next split profile. The switch is live: the waterfall, the transfers t writes and the report all divide by the profile showing. A percentage edited belongs to that profile alone; the splits and their order are shared.",
     },
     Entry {
         key: "⇧↑↓",
         label: Label::Own("move"),
-        detail: "Move the selected gate one place in the priority order. The gates draw in the order shown, each taking what its goal still needs from what the ones above it left.",
+        detail: "Move the selected gate or split one place in its list. The gates draw in the order shown, each taking what its goal still needs, and empty the first split before the second. A split's place is the same in every profile.",
     },
 ];
 
-const FUNDS: [Entry; 10] = [
+const FUNDS: [Entry; 11] = [
     filter_entry(
         ACCOUNT_FILTER,
         "Cycle the account filter: All, then one entry per investment account.",
@@ -412,7 +414,7 @@ const FUNDS: [Entry; 10] = [
     },
     filter_entry(
         CLEAR_FILTER,
-        "Clear a kept search if one is narrowing the list; otherwise return the account filter to All; otherwise put back the Planning Investment line in place of an amount 'i' typed.",
+        "Clear a kept search if one is narrowing the list; otherwise return the account filter to All; otherwise put back the Fund source's line in place of an amount 'i' typed.",
     ),
     filter_entry(
         SEARCH_FILTER,
@@ -444,9 +446,14 @@ const FUNDS: [Entry; 10] = [
         detail: "Refresh every ticker any holding names.",
     },
     Entry {
+        key: "s",
+        label: Label::Own("source"),
+        detail: "Choose the Fund source: the split whose line on Planning is the amount to invest, or None. Its name is drawn beside that amount. A change clears an amount typed with 'i'.",
+    },
+    Entry {
         key: "i",
         label: Label::Own("invest"),
-        detail: "Type the amount the recommendation divides, in place of the Planning Investment line -- marked * while it stands. Nothing is written: Esc, or an empty field, puts the line back.",
+        detail: "Type the amount the recommendation divides, in place of the Fund source's line -- marked * while it stands. Nothing is written: Esc, an empty field, or another source chosen with 's' puts the line back.",
     },
 ];
 
@@ -458,9 +465,9 @@ const FUNDS: [Entry; 10] = [
 /// run and what survives it would be answering a question that build cannot
 /// be asked. What is left is true of both, and is what the key does.
 #[cfg(feature = "import")]
-const ACCOUNT_EDIT: &str = "Edit the selected account: its name, color and band; for a cash account, how interest is divided, which Savings block it holds (what the first mm import waits on), and whether 't' and 'p' open on it; for an investment account, its tax treatment and tax-free part, whether it is retirement, and whether the Investment line buys into it. The code and the kind are set by 'a'. All of it survives a --replace.";
+const ACCOUNT_EDIT: &str = "Edit the selected account: its name, color and band; for a cash account, how interest is divided, which Savings block it holds (what the first mm import waits on), and whether 't' and 'p' open on it; for an investment account, its tax treatment and tax-free part, whether it is retirement, and whether the Fund source buys into it. The code and the kind are set by 'a'. All of it survives a --replace.";
 #[cfg(not(feature = "import"))]
-const ACCOUNT_EDIT: &str = "Edit the selected account: its name, its color, its Overview band, and -- for a cash account -- how an interest posting is divided, which block of the Savings sheet it is the container for, and whether 't' and 'p' open on it; for an investment account, its tax treatment and tax-free part, whether it is retirement, and whether the Investment line buys into it. The code and the kind are set by 'a', not here.";
+const ACCOUNT_EDIT: &str = "Edit the selected account: its name, its color, its Overview band, and -- for a cash account -- how an interest posting is divided, which block of the Savings sheet it is the container for, and whether 't' and 'p' open on it; for an investment account, its tax treatment and tax-free part, whether it is retirement, and whether the Fund source buys into it. The code and the kind are set by 'a', not here.";
 
 /// Four keys, and no `d`. An account is created here or by the workbook
 /// naming it, and deleting one would orphan every transaction, goal and
@@ -796,12 +803,12 @@ const DESTINATION: [Entry; 4] = [
     Entry {
         key: "/",
         label: Label::Hidden,
-        detail: "Filter the goals by name as you type. The withdrawal row survives every search, so clearing a line's destination never depends on what the goals are called.",
+        detail: "Filter the list by name as you type. The withdrawal row survives every search, so clearing a line's destination never depends on what the goals are called.",
     },
     Entry {
         key: "Enter",
         label: Label::Hidden,
-        detail: "Point this line at the goal under the cursor, storing its id rather than its name. The list opens on the goal the line already names, or on the withdrawal when it names none.",
+        detail: "Point this line at the row under the cursor, storing its id rather than its name. A split is offered cash accounts as well as goals. The list opens on what the line already names, or on the withdrawal when it names none.",
     },
     Entry {
         key: "Esc",
@@ -835,6 +842,19 @@ const LINK: [Entry; 4] = [
         key: "u",
         label: Label::Hidden,
         detail: "Unlink the goal under the cursor, if it is linked to this entry. The list stays open, so the right goal can be linked next.",
+    },
+];
+
+const FUND_SOURCE: [Entry; 2] = [
+    Entry {
+        key: "Enter",
+        label: Label::Hidden,
+        detail: "Invest the line of the split under the cursor from now on, or no line on None. The list opens on the current source.",
+    },
+    Entry {
+        key: "Esc",
+        label: Label::Hidden,
+        detail: "Close without changing the source.",
     },
 ];
 
@@ -1057,6 +1077,7 @@ impl Topic {
             | Topic::LinkSearch => &SEARCH,
             Topic::Destination => &DESTINATION,
             Topic::Link => &LINK,
+            Topic::FundSource => &FUND_SOURCE,
             Topic::Details => &DETAILS,
             Topic::Worksheet => &WORKSHEET,
             Topic::Picker => &PICKER,
@@ -1089,6 +1110,7 @@ impl Topic {
             Topic::Destination => "Where a line lands",
             Topic::LinkSearch => "Link search",
             Topic::Link => "Link a recurring goal",
+            Topic::FundSource => "Fund source",
             Topic::Details => "Why the transfers are unresolved",
             Topic::Worksheet => "Worksheet",
             Topic::Picker => "Recurring goal picker",
@@ -1137,6 +1159,7 @@ impl Topic {
             | Topic::Picker
             | Topic::Destination
             | Topic::Link
+            | Topic::FundSource
             | Topic::Details
             | Topic::Confirm
             | Topic::History
@@ -1179,6 +1202,7 @@ impl Topic {
             | Topic::Picker
             | Topic::Destination
             | Topic::Link
+            | Topic::FundSource
             | Topic::Details
             | Topic::Confirm
             | Topic::History
@@ -1223,6 +1247,7 @@ impl Topic {
             | Topic::Picker
             | Topic::Destination
             | Topic::Link
+            | Topic::FundSource
             | Topic::Details
             | Topic::History
             | Topic::Confirm => false,
@@ -1434,7 +1459,7 @@ mod tests {
 
     /// Every topic there is. `SCREENS` stays separate because only those nine
     /// join a footer.
-    const ALL: [Topic; 26] = [
+    const ALL: [Topic; 27] = [
         Topic::Overview,
         Topic::Ledger,
         Topic::Savings,
@@ -1455,6 +1480,7 @@ mod tests {
         Topic::Picker,
         Topic::Destination,
         Topic::Link,
+        Topic::FundSource,
         Topic::Details,
         Topic::Confirm,
         Topic::History,
@@ -1503,9 +1529,9 @@ mod tests {
     fn every_screen_footer_fits_the_minimum_width() {
         for topic in SCREENS {
             // Planning's focus keys belong to different rows: no one footer
-            // names the Split block's, the gates' and the countable rows'.
+            // names a split's, the gates' and the countable rows'.
             let apart: &[&[&str]] = match topic {
-                Topic::Planning => &[&["←/→", "⇧↑↓"], &["f", "⇧↑↓"], &["d", "f", "←/→"]],
+                Topic::Planning => &[&["←/→", "⇧↑↓"], &["f"], &["d", "f", "←/→"]],
                 _ => &[&[]],
             };
             for omit in apart {
@@ -1633,7 +1659,7 @@ mod tests {
         );
         assert_eq!(
             Topic::Funds.footer(),
-            "Tab acct · Esc clear · / search · a/e/d holding · g refresh · G all · i invest"
+            "Tab acct · Esc clear · / search · a/e/d holding · g refresh · G all · s source · i invest"
         );
         assert_eq!(
             Topic::RecurringTxns.footer(),

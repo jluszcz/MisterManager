@@ -12,11 +12,11 @@ use crate::db::account::{self, AccountColor, Kind};
 use crate::db::goal::Goal;
 use crate::db::setting::Key;
 use crate::db::txn::{self, NewTxn};
-use crate::db::{AccountId, Db, GoalId, goal, setting};
-use crate::gate::{Gate, Names};
+use crate::db::{AccountId, Db, GoalId, SplitId, goal, setting, split};
+use crate::gate::Gate;
 use crate::goal as goal_engine;
 use crate::money::Cents;
-use crate::plan_line::{Destination, Line};
+use crate::plan_line::{Destination, Line, Names};
 use crate::reading::Reading;
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use chrono::{Months, NaiveDate};
@@ -54,10 +54,16 @@ pub enum Row {
         repaid: Vec<(GoalId, Cents)>,
     },
     /// Money leaving the tracked system. One row per line, not one lump:
-    /// Retirement and Investment go to different places in the real world,
+    /// two splits go to different places in the real world,
     /// and reading `2,070 Retirement` off the ledger is worth more than one
     /// row reading `4,140`.
-    Withdrawal { line: Line, cents: Cents },
+    Withdrawal {
+        line: Line,
+        /// What the ledger row is described as: [`Names::stored`], which a
+        /// display never draws. One draws [`Names::drawn`] for `line`.
+        label: String,
+        cents: Cents,
+    },
 }
 
 impl Row {
@@ -76,15 +82,15 @@ impl Row {
         }
     }
 
-    /// What this row carries for `line`, before any repayment is netted off.
-    fn carried(&self, line: Line) -> Cents {
+    /// What this row carries for `split`, before any repayment is netted off.
+    fn carried(&self, split: SplitId) -> Cents {
         match self {
             Row::Transfer { lines, .. } => lines
                 .iter()
-                .filter(|(l, _)| *l == line)
+                .filter(|(line, _)| line.split() == Some(split))
                 .map(|(_, cents)| *cents)
                 .sum(),
-            Row::Withdrawal { line: l, cents } if *l == line => *cents,
+            Row::Withdrawal { line, cents, .. } if line.split() == Some(split) => *cents,
             Row::Withdrawal { .. } => Cents::ZERO,
         }
     }
@@ -390,10 +396,10 @@ fn container_names(db: &Db, ids: &[AccountId]) -> Result<Vec<String>> {
 /// refuses. A screen showing a corrupt database still has to draw itself.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Landing {
-    /// The key names this goal, which sits in this container.
+    /// The line names this goal, which sits in this container.
     Goal { goal: String, container: Container },
-    /// The key names this account directly -- the two lines with no goal
-    /// behind them.
+    /// The line names this account directly -- a split with no goal behind
+    /// it.
     Account { account: Container },
     /// The plug, spread over the unclaimed goals of this one container.
     Spread { container: Container },
@@ -402,23 +408,26 @@ pub enum Landing {
     Ambiguous { containers: Vec<String> },
     /// The plug with no unclaimed goal at all to spread over.
     Nowhere,
-    /// The key is unset. For a destination that is a supported state and not
-    /// an error: the money leaves the tracked system.
+    /// The line names nothing. For a destination that is a supported state and
+    /// not an error: the money leaves the tracked system.
     Withdrawal,
-    /// The key names a goal or account that is gone -- a corrupt database,
-    /// and never to be read as a withdrawal.
+    /// The key names a goal that is gone -- a corrupt database, and never to
+    /// be read as a withdrawal. Only a key can: what a split names is a
+    /// reference the schema holds.
     Dangling { key: String },
-    /// The key names a goal that has ended. No listing shows a closed goal, so
+    /// The line names a goal that has ended. No listing shows a closed goal, so
     /// money moved for one would have nothing on screen to say what it is for.
     Closed,
+    /// The split names the account the payday leaves from, which is no
+    /// transfer at all. A goal held there is still [`Landing::Goal`].
+    Source { account: Container },
 }
 
 impl Landing {
     /// Whether this landing is why [`plan`] would refuse.
     ///
     /// [`Landing::Withdrawal`] is deliberately not one: unset means the money
-    /// leaves the tracked system, which is how Retirement and Investment are
-    /// meant to stand.
+    /// leaves the tracked system, which is how a split is born.
     pub fn breaks_the_plan(&self) -> bool {
         matches!(
             self,
@@ -426,6 +435,7 @@ impl Landing {
                 | Landing::Nowhere
                 | Landing::Dangling { .. }
                 | Landing::Closed
+                | Landing::Source { .. }
         )
     }
 }
@@ -465,7 +475,7 @@ pub struct Wiring {
 /// instead of reading the goals again and risking a breakdown that
 /// contradicts the row above it.
 pub struct Wired {
-    /// One entry per [`Line::ALL`], in that order.
+    /// One entry per [`Line::all`], in that order.
     pub lines: Vec<Wiring>,
     /// The goals the plug spreads over, as this pass read them --
     /// tolerantly, which is why it is [`diagnose`]'s alone and not something
@@ -492,41 +502,42 @@ pub fn wiring(db: &Db) -> Result<Wired> {
     };
     let name_of = |id: AccountId| container_of(id).map(|c| c.name);
 
+    let lines = Line::all(&split::list(db)?);
     let mut landings: Vec<(Line, Landing)> = Vec::new();
-    for line in Line::ALL {
-        let landing = match line.destination() {
-            // Resolved in the second pass, once every claim is known.
-            Destination::Spread => continue,
-            Destination::Goal(key) => match resolve(db, key)? {
-                Resolved::Unset => Landing::Withdrawal,
-                Resolved::Dangling(_) => Landing::Dangling {
-                    key: key.name().to_string(),
-                },
-                // A goal whose *container* is gone is dangling too, and only
-                // this reader can say so: `resolve` answers for the goal the
-                // key names, and the account under it is a second row.
-                Resolved::Found(goal) => match container_of(goal.container_account_id) {
-                    None => Landing::Dangling {
-                        key: key.name().to_string(),
-                    },
-                    Some(_) if goal.closed => Landing::Closed,
-                    Some(container) => Landing::Goal {
+    for line in &lines {
+        // The plug is resolved in the second pass, once every claim is known.
+        if matches!(line.destination(), Destination::Spread) {
+            continue;
+        }
+        let landing = match resolve_line(db, *line)? {
+            Resolved::Unset => Landing::Withdrawal,
+            Resolved::Dangling { key, .. } => Landing::Dangling {
+                key: key.name().to_string(),
+            },
+            Resolved::Goal(goal) => {
+                let container = container_of(goal.container_account_id)
+                    .with_context(|| format!("goal {} names no account", goal.id))?;
+                match goal.closed {
+                    true => Landing::Closed,
+                    false => Landing::Goal {
                         goal: goal.name,
                         container,
                     },
-                },
-            },
-            Destination::Account(key) => match setting::get(db, key)? {
-                None => Landing::Withdrawal,
-                Some(id) => match container_of(id) {
-                    None => Landing::Dangling {
-                        key: key.name().to_string(),
-                    },
-                    Some(account) => Landing::Account { account },
-                },
-            },
+                }
+            }
+            Resolved::Account(id) => {
+                let account = container_of(id)
+                    .with_context(|| format!("a split names account {id}, which is gone"))?;
+                // Tolerantly, like the claims: with no one account in the
+                // Checking band there is no plan, and that refusal is drawn in
+                // this block's place.
+                match source(db).ok() == Some(id) {
+                    true => Landing::Source { account },
+                    false => Landing::Account { account },
+                }
+            }
         };
-        landings.push((line, landing));
+        landings.push((*line, landing));
     }
 
     // The same tolerant reader `diagnose` uses. Accumulating a second claim
@@ -546,7 +557,7 @@ pub fn wiring(db: &Db) -> Result<Wired> {
         },
     };
 
-    let lines = Line::ALL
+    let lines = lines
         .iter()
         .map(|line| {
             let landing = match line.destination() {
@@ -607,17 +618,24 @@ pub fn diagnose(
         if w.landing == Landing::Closed && w.line.gate().is_none() {
             out.push(format!(
                 "{}.",
-                capitalized(&closed_line(&w.line.drawn(&names)))
+                capitalized(&closed_line(&names.drawn(w.line)))
+            ));
+            out.push(String::new());
+        }
+        if matches!(w.landing, Landing::Source { .. }) {
+            out.push(format!(
+                "{}.",
+                capitalized(&into_source(&names.drawn(w.line)))
             ));
             out.push(String::new());
         }
         if let Landing::Dangling { key } = &w.landing {
             out.push(format!(
                 "{} points at a row that is gone.",
-                w.line.drawn(&names)
+                names.drawn(w.line)
             ));
             out.push(format!(
-                "The setting {key} names a goal or account this database no longer holds. That is \
+                "The setting {key} names a goal this database no longer holds. That is \
                  corruption rather than a gap: nothing moves for this line until it is pointed at \
                  something real, and it must never be read as a withdrawal."
             ));
@@ -713,21 +731,45 @@ fn unclaimed_by_container(db: &Db, goals: &[Goal]) -> Result<Vec<String>> {
     Ok(out)
 }
 
-/// What a destination key resolved to: the three states it can be in, told
+/// What a line's destination resolved to: the states it can be in, told
 /// apart rather than collapsed.
 ///
-/// Two of the three are what this module exists to keep separate -- an unset
+/// Two of them are what this module exists to keep separate -- an unset
 /// key is a supported withdrawal and a dangling one is a corrupt database --
 /// and the readers below disagree only about what to *do* with the second.
-/// [`resolve_goal`] refuses it or drops it according to a [`Reading`];
+/// [`Resolved::goal`] refuses it or drops it according to a [`Reading`];
 /// [`wiring`] draws it, which is a third answer no `Option` could carry.
 enum Resolved {
-    /// The key is unset: the money leaves the tracked system.
+    /// The line names nothing: the money leaves the tracked system.
     Unset,
-    /// The key names a goal that is gone. It carries the id, because the
-    /// refusal names it.
-    Dangling(GoalId),
-    Found(Goal),
+    /// The key names a goal that is gone. Both halves are carried, because the
+    /// refusal names them.
+    Dangling {
+        key: Key<GoalId>,
+        id: GoalId,
+    },
+    Goal(Goal),
+    Account(AccountId),
+}
+
+impl Resolved {
+    /// The goal this is, if it is one: `None` for a line that names nothing
+    /// or an account -- and, under [`Reading::Tolerant`], for a key naming a
+    /// goal that is gone.
+    ///
+    /// Those states arriving as one `None` is the whole reason [`wiring`]
+    /// matches for itself: a screen that has to draw them differently cannot
+    /// be handed an answer that has already merged them.
+    fn goal(self, reading: Reading) -> Result<Option<Goal>> {
+        match (self, reading) {
+            (Resolved::Goal(goal), _) => Ok(Some(goal)),
+            (Resolved::Unset | Resolved::Account(_), _) => Ok(None),
+            (Resolved::Dangling { .. }, Reading::Tolerant) => Ok(None),
+            (Resolved::Dangling { key, id }, Reading::Strict) => {
+                bail!("setting {key} = {id} names no goal")
+            }
+        }
+    }
 }
 
 /// The goal a setting key names, in whichever of the three states it is in.
@@ -741,26 +783,37 @@ fn resolve(db: &Db, key: Key<GoalId>) -> Result<Resolved> {
         return Ok(Resolved::Unset);
     };
     Ok(match goal::get(db, id)? {
-        Some(goal) => Resolved::Found(goal),
-        None => Resolved::Dangling(id),
+        Some(goal) => Resolved::Goal(goal),
+        None => Resolved::Dangling { key, id },
     })
 }
 
-/// [`resolve`] as the money path reads it: `None` when the key is unset --
-/// and, under [`Reading::Tolerant`], when it names a goal that is gone.
+/// [`resolve`] for a line, whether its destination is a key or its split's
+/// own.
 ///
-/// The two states arriving as one `None` is the whole reason [`wiring`] takes
-/// the three-armed reader instead: a screen that has to draw them differently
-/// cannot be handed an answer that has already merged them.
-fn resolve_goal(db: &Db, key: Key<GoalId>, reading: Reading) -> Result<Option<Goal>> {
-    match (resolve(db, key)?, reading) {
-        (Resolved::Found(goal), _) => Ok(Some(goal)),
-        (Resolved::Unset, _) => Ok(None),
-        (Resolved::Dangling(_), Reading::Tolerant) => Ok(None),
-        (Resolved::Dangling(id), Reading::Strict) => {
-            bail!("setting {key} = {id} names no goal")
-        }
+/// A split has no dangling state to report: its goal and its account are
+/// references the schema enforces, so one that is gone is an error whatever
+/// the reading.
+///
+/// Never called with the plug, which names no destination of its own.
+fn resolve_line(db: &Db, line: Line) -> Result<Resolved> {
+    match line.destination() {
+        Destination::Goal(key) => resolve(db, key),
+        Destination::Split(id) => Ok(match split::get(db, id)?.destination {
+            split::Destination::Withdrawal => Resolved::Unset,
+            split::Destination::Account(account) => Resolved::Account(account),
+            split::Destination::Goal(goal) => Resolved::Goal(
+                goal::get(db, goal)?
+                    .with_context(|| format!("split {id} names goal {goal}, which is gone"))?,
+            ),
+        }),
+        Destination::Spread => unreachable!("the plug is resolved through the goals"),
     }
+}
+
+/// [`resolve`] as the money path reads it.
+fn resolve_goal(db: &Db, key: Key<GoalId>, reading: Reading) -> Result<Option<Goal>> {
+    resolve(db, key)?.goal(reading)
 }
 
 /// Every goal a line names, so the plug is not spread over one of them and
@@ -772,10 +825,11 @@ fn resolve_goal(db: &Db, key: Key<GoalId>, reading: Reading) -> Result<Option<Go
 /// that line's own turn comes up.
 fn claimed_goals(db: &Db, reading: Reading) -> Result<Vec<GoalId>> {
     let mut claimed = Vec::new();
-    for line in Line::ALL {
-        if let Destination::Goal(key) = line.destination()
-            && let Some(goal) = resolve_goal(db, key, reading)?
-        {
+    for line in Line::all(&split::list(db)?) {
+        if matches!(line.destination(), Destination::Spread) {
+            continue;
+        }
+        if let Some(goal) = resolve_line(db, line)?.goal(reading)? {
             claimed.push(goal.id);
         }
     }
@@ -785,35 +839,30 @@ fn claimed_goals(db: &Db, reading: Reading) -> Result<Vec<GoalId>> {
 /// Where one line's money goes, or `None` when it leaves the tracked system.
 ///
 /// An unset key is `None`: the feature is off, and for a destination key off
-/// means the money goes out. A key pointing at a goal or account that is gone
+/// means the money goes out. A key pointing at a goal that is gone
 /// is an error naming the key -- never a silently reinterpreted withdrawal,
-/// which would move real money to the wrong place. So is one naming a closed
-/// goal, whose share of the container no listing would show.
+/// which would move real money to the wrong place. So is a line naming a
+/// closed goal, whose share of the container no listing would show, and a
+/// split naming the account the payday leaves from.
 ///
 /// Never called with a line whose destination is `Spread`: `plan` is this
 /// function's only caller and resolves the plug itself, through
 /// `spread_container`, so it can defer "nowhere to spread" rather than
 /// letting it fall out as an ordinary withdrawal -- the exact conflation
 /// this module exists to prevent.
-fn destination_account(db: &Db, line: Line) -> Result<Option<AccountId>> {
-    match line.destination() {
-        Destination::Goal(key) => {
-            let goal = resolve_goal(db, key, Reading::Strict)?;
-            if goal.as_ref().is_some_and(|g| g.closed) {
-                bail!(closed_line(&line.drawn(&Names::load(db)?)));
-            }
-            Ok(goal.map(|g| g.container_account_id))
+fn destination_account(db: &Db, line: Line, names: &Names) -> Result<Option<AccountId>> {
+    let resolved = resolve_line(db, line)?;
+    if let Resolved::Account(id) = resolved {
+        if id == source(db)? {
+            bail!(into_source(&names.drawn(line)));
         }
-        Destination::Account(key) => match setting::get(db, key)? {
-            None => Ok(None),
-            Some(id) => {
-                account::get(db, id)
-                    .with_context(|| format!("setting {key} = {id} names no account"))?;
-                Ok(Some(id))
-            }
-        },
-        Destination::Spread => unreachable!("plan resolves the plug itself"),
+        return Ok(Some(id));
     }
+    let goal = resolved.goal(Reading::Strict)?;
+    if goal.as_ref().is_some_and(|g| g.closed) {
+        bail!(closed_line(&names.drawn(line)));
+    }
+    Ok(goal.map(|g| g.container_account_id))
 }
 
 /// The account every transfer leaves from.
@@ -935,7 +984,8 @@ pub fn debts(db: &Db, restored: Option<NaiveDate>) -> Result<Debts> {
             | Landing::Nowhere
             | Landing::Withdrawal
             | Landing::Dangling { .. }
-            | Landing::Closed => None,
+            | Landing::Closed
+            | Landing::Source { .. } => None,
         })
         .collect();
     Ok(Debts { owed, landings })
@@ -978,6 +1028,15 @@ fn closed_line(line: &str) -> String {
     )
 }
 
+/// What to do about a split naming the account the payday leaves from, shared
+/// by the refusal and the details panel.
+fn into_source(line: &str) -> String {
+    format!(
+        "the {line} line would land in the account the payday leaves from: point it at another \
+         destination, in the Destinations block of the Planning screen"
+    )
+}
+
 /// What to do about each gate naming a closed goal, one sentence per gate.
 fn closed_gates(db: &Db) -> Result<Vec<String>> {
     let names = Names::load(db)?;
@@ -987,7 +1046,7 @@ fn closed_gates(db: &Db) -> Result<Vec<String>> {
             out.push(format!(
                 "the {} gate names a closed goal: choose another, or switch it off, in the Gates \
                  block of the Planning screen",
-                names.drawn(gate)
+                names.drawn(Line::Gate(gate))
             ));
         }
     }
@@ -996,7 +1055,7 @@ fn closed_gates(db: &Db) -> Result<Vec<String>> {
 
 /// The rows a payday writes, grouped by destination and summed.
 ///
-/// Transfers first, in the order their lines appear in [`Line::ALL`], then
+/// Transfers first, in the order their lines appear in [`Line::all`], then
 /// the withdrawals in the same order.
 ///
 /// A zero-valued line writes no row at all, transfer or withdrawal: it moves
@@ -1018,6 +1077,9 @@ fn closed_gates(db: &Db) -> Result<Vec<String>> {
 /// refuses a dangling key and it is made here only when the plug is nonzero:
 /// demanding it up front would refuse a plan that resolves today, on the
 /// strength of a key belonging to a line moving nothing.
+///
+/// A split naming [`source`] as its account is refused rather than dropped or
+/// written: its two legs would cancel, and the money would read as moved.
 pub fn plan(db: &Db, lines: &Lines, spread: Option<&Asks>) -> Result<Vec<Row>> {
     // Ahead of the amounts, because a gate on a closed goal draws nothing: the
     // payday would resolve, with its money on the lines below the gate.
@@ -1029,7 +1091,14 @@ pub fn plan(db: &Db, lines: &Lines, spread: Option<&Asks>) -> Result<Vec<Row>> {
     let mut withdrawals: Vec<Row> = Vec::new();
     let mut plug_error: Option<anyhow::Error> = None;
 
-    for line in Line::ALL {
+    let names = Names::load(db)?;
+    // A split `lines` does not reach would be money dropped without a word,
+    // and one the list does not hold would move under the wrong name.
+    ensure!(
+        names.splits().len() == lines.splits.len(),
+        "the splits changed since the plan was computed"
+    );
+    for line in Line::all(names.splits()) {
         let cents = line.amount(lines);
         if cents == Cents::ZERO {
             continue;
@@ -1051,9 +1120,13 @@ pub fn plan(db: &Db, lines: &Lines, spread: Option<&Asks>) -> Result<Vec<Row>> {
                     }
                 }
             }
-            _ => match destination_account(db, line)? {
+            _ => match destination_account(db, line, &names)? {
                 Some(to) => merge_transfer(&mut transfers, db, to, line, cents)?,
-                None => withdrawals.push(Row::Withdrawal { line, cents }),
+                None => withdrawals.push(Row::Withdrawal {
+                    line,
+                    label: names.stored(line).to_string(),
+                    cents,
+                }),
             },
         }
     }
@@ -1086,10 +1159,9 @@ pub fn plan(db: &Db, lines: &Lines, spread: Option<&Asks>) -> Result<Vec<Row>> {
 /// transaction rather than erroring, and a hand-built zero-cent withdrawal
 /// would write a zero row to the ledger -- neither shape `plan` itself
 /// produces, since it drops every zero-valued line before a `Row` is built.
-/// A `Row::Transfer` whose `to` equals `from` would likewise write a
-/// self-cancelling pair of legs; `plan` cannot construct one today, because
-/// every line's destination resolves to a goal's or account's own container,
-/// never to `from` itself.
+/// A `Row::Transfer` whose `to` equals `from` writes two legs that cancel:
+/// `plan` builds one for a line whose goal is held in [`source`], or a Goals
+/// spread held there, and refuses a split naming that account itself.
 ///
 /// Under a pin, a payday that repays checking also records what it invested:
 /// see [`setting::key::PINNED_INVESTMENT`].
@@ -1134,14 +1206,14 @@ pub fn execute(db: &Db, from: AccountId, date: NaiveDate, rows: &[Row]) -> Resul
                 // `txn::write_transfer` applies -- correct because `from` is
                 // always [`source`], the Everyday cash account, never a credit
                 // account whose sign runs the other way.
-                Row::Withdrawal { line, cents } => {
+                Row::Withdrawal { label, cents, .. } => {
                     txn::insert(
                         db,
                         &NewTxn {
                             date,
                             cents: -*cents,
                             account_id: from,
-                            description: line.label().to_string(),
+                            description: label.clone(),
                             recurring_txn_id: None,
                         },
                     )?;
@@ -1152,7 +1224,7 @@ pub fn execute(db: &Db, from: AccountId, date: NaiveDate, rows: &[Row]) -> Resul
     })
 }
 
-/// Keep what a pinned payday put on the `Investment` line once writing it has
+/// Keep what a pinned payday put on the Fund source's line once writing it has
 /// cleared the debt that line was planned with.
 ///
 /// Cleared by any other payday, whose own plan still answers.
@@ -1160,7 +1232,10 @@ fn record_investment(db: &Db, rows: &[Row]) -> Result<()> {
     let key = setting::key::PINNED_INVESTMENT;
     let pinned = setting::get(db, setting::key::PINNED_EXCESS)?.is_some();
     let repaid: Cents = rows.iter().map(Row::repaid).sum();
-    let invested: Cents = rows.iter().map(|r| r.carried(Line::Investment)).sum();
+    let invested: Cents = match split::fund_source(db)? {
+        Some(source) => rows.iter().map(|r| r.carried(source)).sum(),
+        None => Cents::ZERO,
+    };
     if pinned && repaid > Cents::ZERO && invested > Cents::ZERO {
         setting::set(db, key, invested)
     } else {
@@ -1422,7 +1497,7 @@ pub fn already_written(
                         }
                     }
                 }
-                Row::Withdrawal { line, cents } => carries(&existing, line.label(), -*cents),
+                Row::Withdrawal { label, cents, .. } => carries(&existing, label, -*cents),
             };
             if clashes {
                 break;
@@ -1445,7 +1520,7 @@ mod tests {
     use crate::db::{self, GoalId, account, goal, setting};
     use crate::gate::Gate;
     use crate::rate::BasisPoints;
-    use crate::test_support::day;
+    use crate::test_support::{day, split_line, split_named, starting_split};
 
     /// A database shaped like the imported workbook: Everyday checking, Rainy Day and
     /// Brokerage containers, and one goal behind each configured line.
@@ -1491,7 +1566,12 @@ mod tests {
         setting::set(&db, key(Line::Bills), bill_payments).unwrap();
         setting::set(&db, key(Line::CurrentHousing), housing).unwrap();
         setting::set(&db, Gate::Roth.key(), roth).unwrap();
-        setting::set(&db, key(Line::FutureHousing), down_payment).unwrap();
+        split::set_destination(
+            &db,
+            split_named(&db, "Future Housing"),
+            split::Destination::Goal(down_payment),
+        )
+        .unwrap();
         setting::set(&db, key(Line::MomAndDad), mom_and_dad).unwrap();
         setting::set(&db, Gate::EmergencyFund.key(), emergency).unwrap();
         (db, savings, brokerage)
@@ -1503,6 +1583,12 @@ mod tests {
             Destination::Goal(key) => key,
             other => panic!("{line:?} resolves to {other:?}"),
         }
+    }
+
+    /// Point a split at nothing, so its money leaves the tracked system.
+    fn withdraw(db: &db::Db, name: &str) {
+        let to = split::Destination::Withdrawal;
+        split::set_destination(db, split_named(db, name), to).unwrap();
     }
 
     fn insert_goal(db: &db::Db, container: AccountId, name: &str) -> GoalId {
@@ -1568,10 +1654,8 @@ mod tests {
             current_housing: Cents::from_dollars(693),
             goals: Cents::from_dollars(4_832),
             gates: Default::default(),
-            future_housing: Cents::from_dollars(4_830),
+            splits: [4_830, 2_070, 2_070].map(Cents::from_dollars).to_vec(),
             mom_and_dad: Cents::from_dollars(461),
-            retirement: Cents::from_dollars(2_070),
-            investment: Cents::from_dollars(2_070),
         }
     }
 
@@ -1585,7 +1669,7 @@ mod tests {
     fn withdrawals(rows: &[Row]) -> Vec<(Line, Cents)> {
         rows.iter()
             .filter_map(|r| match r {
-                Row::Withdrawal { line, cents } => Some((*line, *cents)),
+                Row::Withdrawal { line, cents, .. } => Some((*line, *cents)),
                 _ => None,
             })
             .collect()
@@ -1922,11 +2006,8 @@ mod tests {
     #[test]
     fn a_met_goal_in_another_container_does_not_make_the_plug_ambiguous() {
         let (db, savings, _) = configured();
-        let done = setting::get(&db, key_of(Line::FutureHousing))
-            .unwrap()
-            .unwrap();
-        fund(&db, done, 1_000);
-        setting::clear(&db, key_of(Line::FutureHousing)).unwrap();
+        fund(&db, goal_id(&db, "Home Down Payment"), 1_000);
+        withdraw(&db, "Future Housing");
 
         assert_eq!(spread_container(&db).unwrap(), Some(savings));
     }
@@ -2000,7 +2081,10 @@ mod tests {
     #[test]
     fn wiring_reports_an_unset_line_as_a_withdrawal() {
         let (db, _, _) = configured();
-        assert_eq!(landing_of(&db, Line::Retirement), Landing::Withdrawal);
+        assert_eq!(
+            landing_of(&db, split_line(&db, "Retirement")),
+            Landing::Withdrawal
+        );
     }
 
     /// `plan` refuses outright on a dangling key, which is right -- it is
@@ -2276,30 +2360,26 @@ mod tests {
         assert_eq!(
             withdrawals(&rows),
             vec![
-                (Line::Retirement, Cents::from_dollars(2_070)),
-                (Line::Investment, Cents::from_dollars(2_070)),
+                (split_line(&db, "Retirement"), Cents::from_dollars(2_070)),
+                (split_line(&db, "Investment"), Cents::from_dollars(2_070)),
             ]
         );
     }
 
     /// The switch the owner will actually make: when the down payment is
-    /// funded, nulling Future Housing's key turns 4,830 of Brokerage's
+    /// funded, taking Future Housing off its goal turns 4,830 of Brokerage's
     /// transfer into a withdrawal. No code change, and Brokerage drops to
     /// Mom & Dad alone.
     #[test]
-    fn clearing_future_housings_key_moves_its_money_out_of_brokerage() {
+    fn clearing_future_housings_goal_moves_its_money_out_of_brokerage() {
         let (db, _, brokerage) = configured();
-        let Destination::Goal(key) = Line::FutureHousing.destination() else {
-            panic!("Future Housing is goal-backed");
-        };
         // The down payment goal is funded and closed, same as the owner
-        // would do -- clearing the key alone would leave it open and
+        // would do -- clearing the split alone would leave it open and
         // unclaimed, spanning Brokerage and Rainy Day's Lego/Dropbox together
         // and tripping the container-span error a genuinely stray goal
         // should trip.
-        let down_payment = setting::get(&db, key).unwrap().unwrap();
-        goal::close(&db, down_payment).unwrap();
-        setting::clear(&db, key).unwrap();
+        goal::close(&db, goal_id(&db, "Home Down Payment")).unwrap();
+        withdraw(&db, "Future Housing");
 
         let rows = plan(&db, &lines(), None).unwrap();
 
@@ -2308,7 +2388,10 @@ mod tests {
             Some(Cents::from_dollars(461))
         );
         assert!(
-            withdrawals(&rows).contains(&(Line::FutureHousing, Cents::from_dollars(4_830))),
+            withdrawals(&rows).contains(&(
+                split_line(&db, "Future Housing"),
+                Cents::from_dollars(4_830)
+            )),
             "{rows:?}"
         );
     }
@@ -2373,19 +2456,184 @@ mod tests {
         );
     }
 
-    /// The same for an account key: a dangling account id must not read as
-    /// "not configured".
+    /// A split's destination is a reference the schema holds rather than an id
+    /// in a setting, so there is no dangling one for a payday to misread.
     #[test]
-    fn a_key_pointing_at_a_deleted_account_is_an_error_naming_the_key() {
+    fn a_split_cannot_be_pointed_at_an_account_or_a_goal_that_is_gone() {
         let (db, _, _) = configured();
-        let Destination::Account(key) = Line::Retirement.destination() else {
-            panic!("Retirement is account-backed");
-        };
-        setting::set(&db, key, AccountId(9_999)).unwrap();
+        let split = split_named(&db, "Retirement");
+        for gone in [
+            split::Destination::Account(AccountId(9_999)),
+            split::Destination::Goal(GoalId(9_999)),
+        ] {
+            assert!(split::set_destination(&db, split, gone).is_err());
+        }
+        assert_eq!(
+            landing_of(&db, split_line(&db, "Retirement")),
+            Landing::Withdrawal
+        );
+    }
 
-        let err = plan(&db, &lines(), None).unwrap_err();
-        let text = err.to_string();
-        assert!(text.contains("planning.account.retirement_id"), "{text}");
+    #[test]
+    fn a_split_naming_a_closed_goal_stops_a_payday_that_moves_money_through_it() {
+        let (db, _, _) = configured();
+        goal::close(&db, goal_id(&db, "Home Down Payment")).unwrap();
+        let line = split_line(&db, "Future Housing");
+        assert_eq!(landing_of(&db, line), Landing::Closed);
+
+        let refusal = plan(&db, &lines(), None).unwrap_err().to_string();
+        assert!(
+            refusal.contains("Future Housing line names a closed goal"),
+            "{refusal}"
+        );
+
+        let idle = Lines {
+            splits: [0, 2_070, 2_070].map(Cents::from_dollars).to_vec(),
+            ..lines()
+        };
+        assert!(plan(&db, &idle, None).is_ok(), "nothing moves through it");
+    }
+
+    fn checking_id(db: &db::Db) -> AccountId {
+        account::checking(db).unwrap().id
+    }
+
+    #[test]
+    fn a_split_landing_in_the_account_a_payday_leaves_from_is_refused() {
+        let (db, _, _) = configured();
+        let to = split::Destination::Account(checking_id(&db));
+        split::set_destination(&db, split_named(&db, "Retirement"), to).unwrap();
+
+        let landing = landing_of(&db, split_line(&db, "Retirement"));
+        assert_eq!(
+            landing,
+            Landing::Source {
+                account: container(&db, "CHK")
+            }
+        );
+        assert!(landing.breaks_the_plan());
+
+        let sentence = "Retirement line would land in the account the payday leaves from";
+        let refusal = plan(&db, &lines(), None).unwrap_err().to_string();
+        assert!(refusal.contains(sentence), "{refusal}");
+        let text = diagnosed(&db, &lines()).unwrap().join("\n");
+        assert_eq!(text.matches(sentence).count(), 1, "{text}");
+
+        let idle = Lines {
+            splits: [4_830, 0, 2_070].map(Cents::from_dollars).to_vec(),
+            ..lines()
+        };
+        assert!(plan(&db, &idle, None).is_ok(), "nothing moves through it");
+        assert!(
+            !diagnosed(&db, &idle).unwrap().is_empty(),
+            "the row is red whatever the amount"
+        );
+    }
+
+    /// Lands `line` in a goal held in checking, and checks that the payday is
+    /// planned, drawn and written as any other.
+    fn assert_written_into_checking(db: &db::Db, line: Line) {
+        let checking = checking_id(db);
+        let landing = landing_of(db, line);
+        assert!(!landing.breaks_the_plan(), "{landing:?}");
+        assert!(diagnosed(db, &lines()).unwrap().is_empty());
+
+        let rows = plan(db, &lines(), None).unwrap();
+        let cents = line.amount(&lines());
+        assert_eq!(transfer_to(&rows, checking), Some(cents));
+
+        let date = day(2026, 8, 12);
+        execute(db, checking, date, &rows).unwrap();
+        let written = txn::on_date(db, checking, date).unwrap();
+        for leg in [cents, -cents] {
+            let legs = written.iter().filter(|t| t.cents == leg);
+            assert_eq!(legs.count(), 1, "{leg:?}: {written:?}");
+        }
+    }
+
+    #[test]
+    fn a_line_whose_goal_is_held_in_checking_still_writes_its_payday() {
+        let (db, _, _) = configured();
+        let goal = insert_goal(&db, checking_id(&db), "Vacation");
+        let parked = setting::get(&db, key_of(Line::MomAndDad)).unwrap().unwrap();
+        setting::set(&db, key_of(Line::MomAndDad), goal).unwrap();
+        // Closed, so that the plug keeps its one container.
+        goal::close(&db, parked).unwrap();
+        assert_written_into_checking(&db, Line::MomAndDad);
+    }
+
+    #[test]
+    fn a_split_whose_goal_is_held_in_checking_still_writes_its_payday() {
+        let (db, _, _) = configured();
+        let goal = insert_goal(&db, checking_id(&db), "Vacation");
+        let to = split::Destination::Goal(goal);
+        split::set_destination(&db, split_named(&db, "Future Housing"), to).unwrap();
+        goal::close(&db, goal_id(&db, "Home Down Payment")).unwrap();
+        assert_written_into_checking(&db, split_line(&db, "Future Housing"));
+    }
+
+    #[test]
+    fn a_goals_spread_held_in_checking_still_writes_its_payday() {
+        let (db, _, _) = configured();
+        for name in ["Lego", "Dropbox"] {
+            goal::close(&db, goal_id(&db, name)).unwrap();
+        }
+        insert_goal(&db, checking_id(&db), "Vacation");
+        assert_written_into_checking(&db, Line::Goals);
+    }
+
+    #[test]
+    fn a_goal_a_split_names_is_left_out_of_the_goals_spread() {
+        let (db, savings, _) = configured();
+        let lego = goal_id(&db, "Lego");
+        split::set_destination(
+            &db,
+            split_named(&db, "Retirement"),
+            split::Destination::Goal(lego),
+        )
+        .unwrap();
+
+        assert_eq!(spread_names(&db), ["Dropbox"]);
+        let rows = plan(&db, &lines(), None).unwrap();
+        assert_eq!(
+            transfer_to(&rows, savings),
+            Some(Cents::from_dollars(8_069 + 2_070)),
+            "the split's own money still lands with its goal"
+        );
+    }
+
+    #[test]
+    fn a_plan_over_another_list_of_splits_is_refused() {
+        let (db, _, _) = configured();
+        for splits in [Vec::new(), vec![Cents::from_dollars(100); 4]] {
+            let other = Lines { splits, ..lines() };
+            let err = plan(&db, &other, None).unwrap_err().to_string();
+            assert!(err.contains("splits changed"), "{err}");
+        }
+    }
+
+    /// The Fund source is the owner's to move, so what a pinned payday keeps
+    /// for Funds is whatever that split carried.
+    #[test]
+    fn a_pinned_payday_records_what_the_fund_source_carried() {
+        let (db, savings, _) = configured();
+        let checking = source(&db).unwrap();
+        let today = day(2026, 8, 20);
+        split::set_fund_source(&db, Some(split_named(&db, "Retirement"))).unwrap();
+        crate::plan::pin(&db, Cents::from_dollars(20_000), today).unwrap();
+        owe(&db, savings, 15_000, day(2026, 8, 10));
+        let moved = Lines {
+            splits: [4_830, 2_000, 1_000].map(Cents::from_dollars).to_vec(),
+            ..lines()
+        };
+
+        let rows = plan(&db, &moved, None).unwrap();
+        execute(&db, checking, today, &rows).unwrap();
+
+        assert_eq!(
+            setting::get(&db, key::PINNED_INVESTMENT).unwrap(),
+            Some(Cents::from_dollars(2_000))
+        );
     }
 
     /// The plug goes to the container holding the goals no line claims. Bill
@@ -2506,6 +2754,7 @@ mod tests {
         account::set_group(&db, checking, Group::Checking).unwrap();
         let l = Lines {
             goals: Cents::from_dollars(100),
+            splits: vec![Cents::ZERO; 3],
             ..Lines::default()
         };
 
@@ -2519,7 +2768,11 @@ mod tests {
     #[test]
     fn a_plan_with_every_line_zero_is_refused_as_nothing_to_transfer() {
         let (db, _, _) = configured();
-        let rows = plan(&db, &Lines::default(), None).unwrap_err();
+        let zero = Lines {
+            splits: vec![Cents::ZERO; 3],
+            ..Lines::default()
+        };
+        let rows = plan(&db, &zero, None).unwrap_err();
         // Every line zero means every group zero, which is the unconfigured
         // case below -- asserted there. Here, only that it does not silently
         // produce rows.
@@ -2572,14 +2825,14 @@ mod tests {
         let checking = account::insert(&db, "CHK", "Everyday", Kind::Cash, 0, None).unwrap();
         account::set_group(&db, checking, Group::Checking).unwrap();
         let l = Lines {
-            retirement: Cents::from_dollars(100),
+            splits: [0, 100, 0].map(Cents::from_dollars).to_vec(),
             ..Lines::default()
         };
 
         let rows = plan(&db, &l, None).unwrap();
         assert_eq!(
             withdrawals(&rows),
-            vec![(Line::Retirement, Cents::from_dollars(100))]
+            vec![(split_line(&db, "Retirement"), Cents::from_dollars(100))]
         );
     }
 
@@ -2591,8 +2844,7 @@ mod tests {
         let checking = account::insert(&db, "CHK", "Everyday", Kind::Cash, 0, None).unwrap();
         account::set_group(&db, checking, Group::Checking).unwrap();
         let l = Lines {
-            retirement: Cents::from_dollars(100),
-            investment: Cents::from_dollars(100),
+            splits: [0, 100, 100].map(Cents::from_dollars).to_vec(),
             ..Lines::default()
         };
 
@@ -2651,7 +2903,8 @@ mod tests {
             repaid: Vec::new(),
         };
         let withdrawal = Row::Withdrawal {
-            line: Line::Retirement,
+            line: starting_split("Retirement"),
+            label: "Retirement".to_string(),
             cents: Cents::from_dollars(50),
         };
         assert_eq!(transfer.cents(), Cents::from_dollars(100));
@@ -2741,6 +2994,33 @@ mod tests {
             descriptions.contains(&"Investment".to_string()),
             "{descriptions:?}"
         );
+    }
+
+    /// What reaches the ledger is a write and never masked; what a screen
+    /// heads the same row with is a display and always is.
+    #[cfg(feature = "demo")]
+    #[test]
+    fn a_withdrawn_split_is_masked_when_drawn_and_stored_under_its_real_name() {
+        crate::demo::install_with_salt(7);
+        let (db, _, _) = configured();
+        split::rename(&db, split_named(&db, "Retirement"), "Boat").unwrap();
+        let line = split_line(&db, "Boat");
+        let rows = plan(&db, &lines(), None).unwrap();
+
+        let drawn = Names::load(&db).unwrap().drawn(line);
+        assert_ne!(drawn, "Boat");
+        assert_eq!(drawn, crate::demo::text("Boat"));
+
+        execute(&db, source(&db).unwrap(), day(2026, 8, 20), &rows).unwrap();
+        let filter = txn::Filter {
+            kind: Kind::Cash,
+            account_id: None,
+            from: day(2026, 1, 1),
+            to: day(2026, 12, 31),
+        };
+        let written = txn::list(&db, &filter).unwrap();
+        assert!(written.iter().any(|t| t.description == "Boat"));
+        assert!(written.iter().all(|t| t.description != drawn));
     }
 
     /// Both legs of a payday transfer read `Transfer`, not the account the
@@ -2854,6 +3134,7 @@ mod tests {
     fn goals_only() -> Lines {
         Lines {
             goals: Cents::from_dollars(5_000),
+            splits: vec![Cents::ZERO; 3],
             ..Lines::default()
         }
     }

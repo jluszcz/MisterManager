@@ -14,8 +14,9 @@
 //! Every figure reachable from here is invented; see the no-real-data rule in
 //! `AGENTS.md`.
 
-use crate::db::AccountId;
 use crate::db::account::{Account, Group, Kind, TaxTreatment};
+use crate::db::{self, AccountId, Db, SplitId, split};
+use crate::plan_line::{Line, Names};
 
 pub use jluszcz_finance_utils::testing::day;
 
@@ -133,6 +134,36 @@ pub fn fund_name(ticker: &str) -> &'static str {
         "UNC" => "Overseas Growth Fund",
         _ => panic!("{ticker} is not a fund ticker in AGENTS.md's fixture table"),
     }
+}
+
+/// The split of that name. A test names a split where the app never does, so
+/// one that is gone panics rather than answering `None`.
+pub fn split_named(db: &Db, name: &str) -> SplitId {
+    split_line(db, name)
+        .split()
+        .expect("a split's line carries its id")
+}
+
+/// The line of the split of that name, at its place in `db`'s list.
+pub fn split_line(db: &Db, name: &str) -> Line {
+    let splits = split::list(db).unwrap();
+    let index = splits.iter().position(|s| s.name == name);
+    let index = index.unwrap_or_else(|| panic!("no split called {name}"));
+    Line::Split {
+        id: splits[index].id,
+        index,
+    }
+}
+
+/// [`split_line`] among the splits every database starts with, for a fixture
+/// that holds no database of its own. [`starting_names`] is what names it.
+pub fn starting_split(name: &str) -> Line {
+    split_line(&db::open_in_memory().unwrap(), name)
+}
+
+/// What every line is called in a database nobody has touched.
+pub fn starting_names() -> Names {
+    Names::load(&db::open_in_memory().unwrap()).unwrap()
 }
 
 /// How many steps [`walk_until`] takes before it calls a state unreachable.

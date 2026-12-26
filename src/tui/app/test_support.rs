@@ -10,12 +10,14 @@ use crate::db;
 use crate::db::account::Group;
 use crate::db::goal;
 use crate::db::holding;
+use crate::db::split;
 use crate::db::txn::NewTxn;
 use crate::gate::Gate;
 use crate::money::Cents;
 use crate::plan_line::{Destination, Line};
-use crate::test_support::{day, walk_until};
+use crate::test_support::{day, split_named, walk_until};
 use crate::tui::MIN_WIDTH;
+use crate::tui::fund_source;
 use crate::tui::goal_form::GoalForm;
 use crate::tui::history::{History, Mode};
 use crate::tui::ledger_form::{TxnField, TxnForm};
@@ -195,6 +197,12 @@ open_modal!(
     destination::Chooser,
     "destination chooser"
 );
+open_modal!(
+    fund_source,
+    FundSource,
+    fund_source::Chooser,
+    "Fund source list"
+);
 
 /// The goal form that is open, whether `n` put it up alone or `e` opened the
 /// panel on it.
@@ -261,8 +269,8 @@ pub(super) fn with_bills(db: &Db) {
 ///
 /// The two spare unclaimed goals that divide the Goals plug live in
 /// Brokerage rather than Rainy Day, unlike `transfer::tests::configured`:
-/// `nulling_a_lines_destination_key_moves_it_out_of_its_group_on_screen`
-/// clears Future Housing's key, which un-claims a Brokerage goal. If the
+/// `clearing_a_splits_destination_moves_it_out_of_its_group_on_screen`
+/// clears Future Housing's goal, which un-claims a Brokerage goal. If the
 /// plug's goals sat in Rainy Day, that would leave two containers each holding
 /// an unclaimed goal and `spread_container` would refuse to pick one.
 pub(super) fn planning_app() -> App {
@@ -324,7 +332,12 @@ pub(super) fn planning_app() -> App {
     setting::set(&db, key(Line::Bills), bill_payments).unwrap();
     setting::set(&db, key(Line::CurrentHousing), housing).unwrap();
     setting::set(&db, Gate::Roth.key(), roth).unwrap();
-    setting::set(&db, key(Line::FutureHousing), down_payment).unwrap();
+    split::set_destination(
+        &db,
+        split_named(&db, "Future Housing"),
+        split::Destination::Goal(down_payment),
+    )
+    .unwrap();
     setting::set(&db, key(Line::MomAndDad), mom_and_dad).unwrap();
     setting::set(&db, Gate::EmergencyFund.key(), emergency).unwrap();
 

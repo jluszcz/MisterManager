@@ -51,8 +51,10 @@ holds the split up. The divergences so far:
 
 - **`n` creates a goal on Savings**, because `a` there is the allocation the screen is mostly used for.
 - **`l` links a recurring-goal entry to an existing goal** — no relative elsewhere.
-- **`i` on Funds overrides the `Investment` amount** — *investment*; `e` is the selected holding's,
+- **`i` on Funds overrides the Fund source's amount** — *investment*; `e` is the selected holding's,
   and `i` on Savings (interest) is an unrelated action on another screen.
+- **`s` on Funds chooses the Fund source** — *source*. It is a setting of the screen, not of a
+  holding, so `e` is not free for it, and it works with no holding and no investment account.
 - **`{`/`}` step the end of Retirement's chart window** where `[`/`]` step its start — the month keys
   shifted for the window's other edge. **`w` types both edges**; `E` would read as the full form of
   what `e` edits rather than a second object.
@@ -437,12 +439,18 @@ or a result would expire on the frame it appeared in.
   the same as the report); `Unmet Asks` and `Shortfall` foot the block outside the `match` a failure
   empties, and are absent rather than zero on an ordinary payday. `App::planning_view` reads
   `spread_ask_total` on its own, not through `transfer::plan`.
-- **Some destination rows are read-only.** The plug has no key; Retirement and Investment hold an
-  account and unset is how they stand; Roth and Emergency Fund share their gate's key, so a pick
-  there would decide the gate — it is changed from the Gates block, and a destination row must not
-  become a quieter second door to it.
-- **The Split block answers `←`/`→`, `a` and `d` for the split profile** (`Target::in_split_block`);
-  everywhere else on the screen `a`/`d` act on bills. A switch is live, not a preview.
+- **Some destination rows are read-only.** The plug has no destination of its own; Roth and
+  Emergency Fund share their gate's key, so a pick there would decide the gate — it is changed from
+  the Gates block, and a destination row must not become a quieter second door to it.
+- **Only a split is offered accounts in the destination list**, because a fixed line and a gate are
+  keys holding a goal. The accounts are the open cash ones outside the Checking band, plus whichever
+  the split already names, so that the list can open on it.
+- **In the Split block `a`, `e` and `d` act on the row's own thing** (`Target::in_split_block`): the
+  profile on the heading, a split on the rows under it; everywhere else on the screen `a`/`d` act on
+  bills. `←`/`→` switch profile from every row of the block, and a switch is live, not a preview.
+  **The Goals row is selectable though nothing on it can be edited**, because with no splits left it
+  is the only row to add one from. Planning neither shows nor sets the Fund source; only the
+  confirmation for deleting it says so.
 
 ### Ledgers
 
@@ -527,7 +535,8 @@ or a result would expire on the frame it appeared in.
   day the balance was struck. The search reaches the fund name.
 - **The allocation summary and the recommendation are drawn only while no filter narrows the rows**
   (the recommendation, `Funds::recommendation`), because they are judged against the whole
-  portfolio. `i`'s override is view state, marked `*`, and `Esc` drops it last.
+  portfolio. `i`'s override is view state, marked `*`; `Esc` drops it last, and
+  choosing another Fund source drops it too.
 - **Accounts has no `Kind` column**: `Band` is total over the kind. **`Default` is the one column two
   kinds answer** (money-form source for cash, `INVESTMENT_ACCOUNT` for investment). **Tax treatment is
   asked only for an investment account**, on both forms, because the schema refuses that row

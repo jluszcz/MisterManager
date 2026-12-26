@@ -32,7 +32,7 @@ fn waterfall(view: &PlanView) -> Vec<plan_rows::Row> {
         // there is no hypothetical balance for a row to name.
         scrubbed_adhoc: None,
         split_profile: &view.split_profile,
-        gate_names: &view.gate_names,
+        names: &view.names,
     })
 }
 

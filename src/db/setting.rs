@@ -292,10 +292,10 @@ pub mod key {
     /// which is the reason only `Constants!G2` is imported for the pay
     /// cadence. Domestic is what is left.
     pub const INTL_EQUITY_SHARE: Key<BasisPoints> = Key::new("allocation.intl_equity_share");
-    /// The investment account the Planning waterfall's `Investment` line is
+    /// The investment account the Fund source's line of the waterfall is
     /// bought into, which is what the Funds screen recommends a fund from.
     ///
-    /// Not the line's own destination key: that names the *cash* account
+    /// Not that split's own destination: that names the *cash* account
     /// the money lands in, or nothing when it leaves as a withdrawal, and
     /// the brokerage it is spent in afterwards is a second fact. Nothing is
     /// spent on the answer, so a stale id reads as unset rather than as a
@@ -312,12 +312,13 @@ pub mod key {
     /// import, which transcribes `Planning!D3` and has no date to go with it,
     /// so the drift line must render without one.
     pub const PINNED_AT: Key<NaiveDate> = Key::new("plan.pinned_at");
-    /// What the last payday written under the pin put on the `Investment`
+    /// What the last payday written under the pin put on the Fund source's
     /// line, when it repaid checking.
     ///
     /// Writing that payday clears the debt it planned, so the pinned plan no
     /// longer says what left to be invested. `transfer::execute` writes it,
-    /// `plan::pin` and `plan::unpin` clear it, and `fund::investment` is its
+    /// `plan::pin` and `plan::unpin` clear it, as does moving the Fund source
+    /// in `split`, and `fund::investment` is its
     /// one reader.
     pub const PINNED_INVESTMENT: Key<Cents> = Key::new("plan.pinned_investment_cents");
     /// `Planning!E19`.
@@ -591,15 +592,14 @@ mod tests {
         );
         // Only the keys `Line` owns: the two gate-backed lines borrow the
         // gate's key, and counting it twice would report a clash with itself.
-        names.extend(
-            crate::plan_line::Line::ALL
-                .iter()
-                .filter_map(|l| match l.destination() {
-                    crate::plan_line::Destination::Goal(key) => l.owned_goal().map(|_| key.name()),
-                    crate::plan_line::Destination::Account(key) => Some(key.name()),
-                    crate::plan_line::Destination::Spread => None,
-                }),
-        );
+        names.extend(crate::plan_line::Line::all(&[]).iter().filter_map(
+            |l| match l.destination() {
+                crate::plan_line::Destination::Goal(key) => l.owned_goal().map(|_| key.name()),
+                crate::plan_line::Destination::Split(_) | crate::plan_line::Destination::Spread => {
+                    None
+                }
+            },
+        ));
         let before = names.len();
         names.sort_unstable();
         names.dedup();

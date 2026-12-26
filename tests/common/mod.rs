@@ -136,7 +136,7 @@ pub fn imported(today: NaiveDate) -> Option<(Db, import::Sheets)> {
     let db = db::open_in_memory().unwrap();
 
     match import::import_all(&db, &path, today, false).unwrap() {
-        import::Report::AccountsOnly { accounts } => assert!(accounts > 0),
+        import::Report::AccountsOnly { accounts, .. } => assert!(accounts > 0),
         import::Report::Full(_) => panic!("an unconfigured database imported Savings"),
     }
     configure(&db, &roles);

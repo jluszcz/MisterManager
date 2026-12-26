@@ -41,6 +41,7 @@ row_id!(AllocationId, "allocation");
 row_id!(BillId, "bill");
 row_id!(HoldingId, "holding");
 row_id!(SplitProfileId, "split_profile");
+row_id!(SplitId, "split");
 
 #[cfg(test)]
 mod tests {

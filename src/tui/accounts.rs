@@ -2,7 +2,7 @@
 //! which Overview band it sits in, in what order, how an interest posting
 //! against it is divided, which block of the `Savings` sheet it is the
 //! container for, which of the two money forms open their `From` on it, and
-//! whether it is the brokerage the Planning `Investment` line buys into.
+//! whether it is the brokerage the Fund source's line buys into.
 //!
 //! The workbook carries a short code per account and nothing else. Everything
 //! on this screen is therefore the owner's rather than the importer's, and
@@ -104,8 +104,8 @@ pub struct Row {
 /// What the `Band` column says of an archived account.
 const ARCHIVED: &str = "archived";
 
-/// What the `Default` column and field say of the account the Planning
-/// `Investment` line buys into.
+/// What the `Default` column and field say of the account the Fund
+/// source's line buys into.
 ///
 /// The same column as the money forms' defaults because it is the same
 /// question -- what this account is the default answer for -- asked of the
@@ -202,7 +202,7 @@ pub enum AccountField {
     Interest,
     Savings,
     /// Which money forms open their `From` on this account -- or, on an
-    /// investment account, whether the Planning `Investment` line buys into
+    /// investment account, whether the Fund source's line buys into
     /// it.
     Default,
 }
@@ -325,7 +325,7 @@ pub struct AccountEdit {
     /// answers for, so dropping a source is the only way a form's default
     /// goes away from here.
     pub defaults: Vec<Source>,
-    /// Whether the Planning `Investment` line buys into this account. Always
+    /// Whether the Fund source's line buys into this account. Always
     /// `false` on any kind but `Investment`, and `false` *clears* the key when
     /// this account is the one it names, for `defaults`' reason.
     pub invests: bool,
@@ -659,7 +659,7 @@ impl AccountForm {
     /// asked about it -- `set_tax_treatment` refuses any other. `Default`
     /// is asked of both kinds that have one, and means a different thing on
     /// each: the money forms that open on a cash account, or whether the
-    /// Planning `Investment` line buys into an investment one. A card has
+    /// Fund source's line buys into an investment one. A card has
     /// neither. Every other field an edit form's kind decides is an ordinary
     /// placement, gated the same way.
     pub fn fields(&self) -> Vec<AccountField> {
@@ -686,8 +686,8 @@ impl AccountForm {
                 fields.push(AccountField::TaxFreeAmount);
             }
             fields.push(AccountField::Retirement);
-            // The investment account's own default: whether the Planning
-            // `Investment` line buys into it.
+            // The investment account's own default: whether the Fund
+            // source's line buys into it.
             fields.push(AccountField::Default);
         }
         if self.kind() == Kind::Cash {
@@ -1297,11 +1297,11 @@ mod tests {
     }
 
     /// An investment account's `Default` is a yes or no -- whether the
-    /// Planning `Investment` line buys into it -- rather than the cash
+    /// Fund source's line buys into it -- rather than the cash
     /// accounts' subset of money forms, which no investment account's `From`
     /// could ever land on.
     #[test]
-    fn an_investment_accounts_default_is_whether_the_investment_line_buys_into_it() {
+    fn an_investment_accounts_default_is_whether_the_fund_sources_line_buys_into_it() {
         let mut investment = account(3, "Long Haul", Kind::Investment, Group::Investment);
         investment.tax_treatment = Some(TaxTreatment::Taxable);
         let mut form = AccountForm::edit(&investment, InterestPolicy::Manual, None, &[], false);

@@ -7,10 +7,9 @@
 
 use crate::db::account::{self, Group};
 use crate::db::setting::{self, key};
-use crate::db::{AccountId, Db, goal, holding, recurring_txn, txn};
+use crate::db::{AccountId, Db, goal, holding, recurring_txn, split, txn};
 use crate::default_source::Source;
 use crate::money::Cents;
-use crate::plan_line::{Destination, Line};
 use crate::savings_block::Block;
 use anyhow::{Result, ensure};
 use chrono::NaiveDate;
@@ -19,7 +18,7 @@ use chrono::NaiveDate;
 /// it may be.
 ///
 /// The settings are read by walking the enums that own their keys, so a new
-/// line, form or block is covered here without an edit.
+/// form or block is covered here without an edit.
 pub fn blockers(db: &Db, id: AccountId, today: NaiveDate) -> Result<Vec<String>> {
     let account = account::get(db, id)?;
     let mut found = Vec::new();
@@ -76,11 +75,12 @@ pub fn blockers(db: &Db, id: AccountId, today: NaiveDate) -> Result<Vec<String>>
         found.push("it is in the Checking band".to_string());
     }
 
-    for line in Line::ALL {
-        if let Destination::Account(key) = line.destination()
-            && setting::get(db, key)? == Some(id)
-        {
-            found.push(format!("Planning sends {} to it", line.label()));
+    for split in split::list(db)? {
+        if split.destination == split::Destination::Account(id) {
+            found.push(format!(
+                "Planning sends {} to it",
+                crate::demo::text(&split.name)
+            ));
         }
     }
     for source in Source::ALL {
@@ -120,7 +120,7 @@ mod tests {
     use crate::db::setting::Key;
     use crate::db::txn::NewTxn;
     use crate::db::{self, GoalId};
-    use crate::test_support::day;
+    use crate::test_support::{day, split_named};
 
     /// A Saturday, so a weekend end date can fall on it.
     fn today() -> NaiveDate {
@@ -303,17 +303,32 @@ mod tests {
         let mut keys: Vec<Key<AccountId>> = vec![key::INVESTMENT_ACCOUNT];
         keys.extend(Source::ALL.map(Source::key));
         keys.extend(Block::ALL.map(Block::key));
-        keys.extend(Line::ALL.into_iter().filter_map(|l| match l.destination() {
-            Destination::Account(key) => Some(key),
-            Destination::Goal(_) | Destination::Spread => None,
-        }));
-        assert_eq!(keys.len(), 7);
+        assert_eq!(keys.len(), 5);
         for key in keys {
             let (db, everyday, rainy) = db();
             setting::set(&db, key, rainy).unwrap();
             assert_eq!(blockers(&db, rainy, today()).unwrap().len(), 1, "{key}");
             setting::set(&db, key, everyday).unwrap();
             assert!(blockers(&db, rainy, today()).unwrap().is_empty(), "{key}");
+        }
+    }
+
+    #[test]
+    fn an_account_a_split_lands_in_cannot_be_archived() {
+        let (db, everyday, rainy) = db();
+        for name in ["Retirement", "Investment"] {
+            let split = split_named(&db, name);
+            let land_in = |id| {
+                split::set_destination(&db, split, split::Destination::Account(id)).unwrap();
+            };
+            land_in(rainy);
+            assert_eq!(
+                blockers(&db, rainy, today()).unwrap(),
+                [format!("Planning sends {name} to it")]
+            );
+            assert!(archive(&db, rainy, today()).is_err());
+            land_in(everyday);
+            assert!(blockers(&db, rainy, today()).unwrap().is_empty());
         }
     }
 

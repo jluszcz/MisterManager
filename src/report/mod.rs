@@ -180,7 +180,7 @@ pub struct PlanView {
     pub expense_constants: Vec<plan_rows::Target>,
     /// The active split profile's name, which heads the Split block.
     pub split_profile: String,
-    pub gate_names: crate::gate::Names,
+    pub names: crate::plan_line::Names,
 }
 
 /// Everything the report draws, read in one pass.
@@ -431,7 +431,7 @@ fn plan_view(db: &Db, today: NaiveDate, adhoc: NaiveDate) -> Result<PlanView> {
         goals_level,
         expense_constants: plan::expense_constants(db)?,
         split_profile: crate::db::split_profile::active(db)?.name,
-        gate_names: crate::gate::Names::load(db)?,
+        names: crate::plan_line::Names::load(db)?,
     })
 }
 

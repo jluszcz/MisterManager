@@ -7,7 +7,7 @@ use chrono::NaiveDate;
 use mistermanager::calc::planning;
 use mistermanager::db::bill;
 use mistermanager::db::setting::{Key, key};
-use mistermanager::db::{goal, txn};
+use mistermanager::db::{goal, split, split_profile, txn};
 use mistermanager::gate::Gate;
 use mistermanager::money::Cents;
 use mistermanager::plan_line::Line;
@@ -128,6 +128,11 @@ fn the_waterfall_reproduces_the_workbooks_transfer_instructions() {
     // is asserted either way.
     let comparable = common::eve_is_comparable(today, add_paycheck_rule(&db, &path));
     let computed = computed_plan(&db, today);
+    let splits = split::list(&db).unwrap();
+    let split_amount = |name: &str| {
+        let index = splits.iter().position(|s| s.name == name);
+        computed.lines.splits[index.expect("a fresh database holds the split")]
+    };
 
     if comparable {
         let planning = import::sheet(&mut sheets, "Planning").unwrap();
@@ -158,14 +163,14 @@ fn the_waterfall_reproduces_the_workbooks_transfer_instructions() {
             "D29"
         );
         assert_eq!(
-            computed.lines.future_housing
+            split_amount("Future Housing")
                 + computed.lines.mom_and_dad
                 + computed.lines.gates[Gate::EmergencyFund.index()],
             sheet_cents(&planning, 33, 3),
             "D34"
         );
         assert_eq!(
-            computed.lines.retirement + computed.lines.investment,
+            split_amount("Retirement") + split_amount("Investment"),
             sheet_cents(&planning, 37, 3),
             "D38"
         );
@@ -224,14 +229,15 @@ fn every_planning_constant_comes_from_the_sheet() {
     assert_eq!(got, sheet_pct(18), "F19");
 
     // The splits land in the active profile rather than in settings.
-    let split = mistermanager::db::split_profile::active(&db)
-        .unwrap()
-        .shares;
-    for (got, row, cell) in [
-        (split.future_housing, 24, "F25"),
-        (split.retirement, 25, "F26"),
-        (split.investment, 26, "F27"),
+    let active = split_profile::active(&db).unwrap().id;
+    let shares = split::shares(&db, active).unwrap();
+    for (name, row, cell) in [
+        ("Future Housing", 24, "F25"),
+        ("Retirement", 25, "F26"),
+        ("Investment", 26, "F27"),
     ] {
+        let (_, got) = shares.iter().find(|(s, _)| s.name == name).unwrap();
+        let got = *got;
         assert_eq!(got, sheet_pct(row), "{cell}");
     }
 }
@@ -449,7 +455,7 @@ fn every_planning_destination_key_resolves_against_the_workbook() {
             gate.key()
         );
     }
-    for line in Line::ALL {
+    for line in Line::all(&split::list(&db).unwrap()) {
         let Some((key, substring)) = line.owned_goal() else {
             continue;
         };
