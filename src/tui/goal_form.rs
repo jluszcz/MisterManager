@@ -1867,16 +1867,16 @@ mod tests {
         assert_eq!(form.commit().unwrap().base_cents, Cents(100_000));
     }
 
-    /// A goal typed from scratch is untaxed too, like every other flag on the
-    /// form: nothing has told it otherwise yet.
+    /// Nothing has told the form otherwise yet.
     #[test]
-    fn a_goal_typed_from_scratch_opens_untaxed() {
+    fn a_goal_typed_from_scratch_opens_untaxed_and_not_floating() {
         let form = GoalForm::add(
             Account::named(&accounts(), AccountId(1)),
             Some(BasisPoints(625)),
             today(),
         );
         assert_eq!(form.display(GoalField::Taxed).plain_text(), "no");
+        assert_eq!(form.display(GoalField::Floating).plain_text(), "no");
     }
 
     /// The fields the form actually offers, in order, read off the walk
@@ -2142,17 +2142,6 @@ mod tests {
 
         typed_goal(&mut form, GoalField::Name, "!");
         assert!(form.commit().unwrap().floating);
-    }
-
-    /// Like every other flag on the form: nothing has told it otherwise yet.
-    #[test]
-    fn a_goal_typed_from_scratch_does_not_float() {
-        let form = GoalForm::add(
-            Account::named(&accounts(), AccountId(1)),
-            Some(BasisPoints(625)),
-            today(),
-        );
-        assert_eq!(form.display(GoalField::Floating).plain_text(), "no");
     }
 
     fn siblings() -> Vec<(GoalId, String)> {
