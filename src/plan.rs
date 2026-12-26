@@ -1123,6 +1123,26 @@ mod tests {
         assert_eq!(invested(&db, today).unwrap_or(Cents::ZERO), line);
     }
 
+    /// Unpinned with no second [`pin`] between, which would clear the recorded
+    /// figure itself and leave nothing for [`unpin`] to do.
+    #[test]
+    fn unpinning_straight_after_a_pinned_payday_puts_funds_back_on_the_plan() {
+        let d = Cents::from_dollars;
+        let (db, today) = owing_a_thousand(30);
+        with_an_investment_account(&db);
+        pin(&db, d(4_000), today).unwrap();
+        write_payday(&db, today);
+        assert_eq!(
+            setting::get(&db, key::PINNED_INVESTMENT).unwrap(),
+            Some(d(1_500))
+        );
+
+        unpin(&db).unwrap();
+
+        let line = split_line(&db, "Investment").amount(&computed(&db, today).lines);
+        assert_eq!(invested(&db, today).unwrap_or(Cents::ZERO), line);
+    }
+
     /// Off the live balance the payday is its own excess spent, and no figure
     /// outlives it.
     #[test]
