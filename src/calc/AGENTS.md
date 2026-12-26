@@ -98,8 +98,8 @@ paycheck that has not landed yet. That is deliberate and not a second decision: 
 the day the Overview shows. Where that is wrong, the scrub moves it and `p` pins the figure shown.
 
 **The split percentages are bounded one at a time and as a set**, at both writers —
-`tui::form::parse_percent` and `write_split` at the form, `plan::check_shares` at the import (since
-`import::cell::as_rate_bp` does not clamp). A share below zero is the case the set rule alone cannot
+`tui::form::parse_percent` and `plan::check_shares` at the form, `plan::check_shares` alone at the
+import (`import::cell::as_rate_bp` does not clamp). A share below zero is the case the set rule alone cannot
 catch: `BasisPoints::of` does not clamp, and nothing downstream reads a line's sign. Goals' share is
 `BasisPoints::ONE.saturating_sub(sum)`, which saturates only on a database written before those
 rules; the per-share clamp in `compute` is likewise a **silent** backstop.

@@ -443,8 +443,12 @@ or a result would expire on the frame it appeared in.
 - **Only a split is offered accounts in the destination list**, because a fixed line and a gate are
   keys holding a goal. The accounts are the open cash ones outside the Checking band, plus whichever
   the split already names, so that the list can open on it.
-- **The Split block answers `←`/`→`, `a` and `d` for the split profile** (`Target::in_split_block`);
-  everywhere else on the screen `a`/`d` act on bills. A switch is live, not a preview.
+- **In the Split block `a`, `e` and `d` act on the row's own thing** (`Target::in_split_block`): the
+  profile on the heading, a split on the rows under it; everywhere else on the screen `a`/`d` act on
+  bills. `←`/`→` switch profile from every row of the block, and a switch is live, not a preview.
+  **The Goals row is selectable though nothing on it can be edited**, because with no splits left it
+  is the only row to add one from. Planning neither shows nor sets the Fund source; only the
+  confirmation for deleting it says so.
 
 ### Ledgers
 

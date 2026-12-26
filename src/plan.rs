@@ -149,11 +149,10 @@ pub fn check_share(what: &str, pct: BasisPoints) -> Result<()> {
 /// figures it produces are not the ones the percentages claim, and nothing on
 /// any screen says so.
 ///
-/// Both bounds, because a cell is not a field. The form's writer is two
-/// refusals -- `tui::form::parse_percent` will not let a percentage
-/// outside `0..=100` be typed at all, and `write_split` refuses the set it
-/// would join -- but `import::cell::as_rate_bp` reads whatever the sheet
-/// carries and does not clamp, so an import stating only the set would let a
+/// Both bounds, because a cell is not a field. `tui::form::parse_percent` will
+/// not let a percentage outside `0..=100` be typed at all, but
+/// `import::cell::as_rate_bp` reads whatever the sheet carries and does not
+/// clamp, so an import stating only the set would let a
 /// `150 / -60 / 5` totalling 95 through a rule written for `60 / 30 / 30`.
 /// `BasisPoints::of` does not clamp either, so what that reaches is
 /// `calc::planning` handing a line a negative share: `transfer::plan` skips a
@@ -164,8 +163,8 @@ pub fn check_share(what: &str, pct: BasisPoints) -> Result<()> {
 /// anything: shares that sum inside 100 by cancelling each other out are
 /// the arithmetic the set rule assumes cannot happen.
 ///
-/// On values rather than the database, because the import has to check the
-/// set it is about to write: the table's `CHECK` would refuse an out-of-range
+/// On values rather than the database, because the split form and the import
+/// each check the set they are about to write: the table's `CHECK` would refuse an out-of-range
 /// share with a constraint error, where this names the split and the sheet's
 /// figure. Each is named as the caller hands it over, so one whose error
 /// reaches a screen masks the names first.
@@ -191,7 +190,9 @@ pub fn check_shares(shares: &[(String, BasisPoints)]) -> Result<()> {
 
 /// A name for a gate or a split, trimmed, refused when blank, too long, or
 /// already another Planning line's in any case: the two would be one label
-/// over two rows. `except` is the line being named, which may keep its own.
+/// over two rows. `except` is the line being named, which may keep its own; a
+/// split is known by its id, since its index is only its place in one reading
+/// of the list.
 ///
 /// Folded with `to_lowercase` rather than by SQLite's `NOCASE`, which reaches
 /// ASCII alone.
@@ -204,8 +205,12 @@ pub fn check_line_name(db: &Db, name: &str, except: Option<Line>) -> Result<Stri
     );
     let names = Names::load(db)?;
     for line in Line::all(names.splits()) {
+        let own = match except.and_then(Line::split) {
+            Some(id) => line.split() == Some(id),
+            None => Some(line) == except,
+        };
         anyhow::ensure!(
-            Some(line) == except || names.stored(line).to_lowercase() != name.to_lowercase(),
+            own || names.stored(line).to_lowercase() != name.to_lowercase(),
             "another Planning line is already called that"
         );
     }
@@ -765,6 +770,10 @@ mod tests {
         let retirement = Some(split_line(&db, "Retirement"));
         let own = check_line_name(&db, "RETIREMENT", retirement);
         assert_eq!(own.unwrap(), "RETIREMENT");
+        // Named by its id, so one read before the list was reordered is still
+        // itself.
+        split::reorder(&db, split_named(&db, "Retirement"), 0).unwrap();
+        assert!(check_line_name(&db, "Retirement", retirement).is_ok());
         assert!(check_line_name(&db, "investment", retirement).is_err());
     }
 

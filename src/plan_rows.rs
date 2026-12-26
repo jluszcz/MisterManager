@@ -48,15 +48,17 @@ pub enum Target {
     BillPaymentPct,
     MomAndDadAnnual,
     GoalsFloor,
-    /// What the active split profile gives this split.
+    /// One of the owner's splits, edited through its own form.
     Split(SplitId),
+    /// What the splits leave, so there is nothing to type. Selectable because
+    /// it is the one row of the block that is always there to add a split from.
+    GoalsSplit,
     PinnedExcess,
     Bill(BillId),
     /// A gate, which is edited by choosing the goal it names.
     Gate(Gate),
     /// The split profile the Split block is divided by: the block's heading,
-    /// which edits the profile's name. Its shares are the
-    /// [`Target::Split`]s.
+    /// which edits the profile's name.
     SplitProfile,
 }
 
@@ -260,7 +262,7 @@ pub struct Row {
     /// block's own lines are `1`, and a line belonging to the one above it is
     /// `2`.
     pub depth: u8,
-    /// The constant this row *is*, for the medium that lets the owner edit
+    /// The constant this row *is*, for the medium that lets the owner act on
     /// one. At most one per row, so a key that edits is never ambiguous about
     /// what it edits.
     pub target: Option<Target>,
@@ -355,16 +357,10 @@ impl Row {
     /// A figure the waterfall computed, with the percentage that produced it
     /// beside it. Editing the row edits the percentage, which is why the
     /// prefill is the share rather than the amount.
-    fn split(
-        label: &str,
-        value: Cents,
-        pct: BasisPoints,
-        target: Option<Target>,
-        depth: u8,
-    ) -> Row {
+    fn split(label: &str, value: Cents, pct: BasisPoints, target: Target, depth: u8) -> Row {
         Row {
             extra: Extra::Percent(pct),
-            target,
+            target: Some(target),
             edit: pct.exact_percent(),
             ..Row::figure(label, value, depth)
         }
@@ -581,6 +577,7 @@ pub fn rows(input: &Input) -> Vec<Row> {
 
     rows.push(Row::blank());
     rows.push(Row::heading("Gates"));
+    let undrawn = s.splits.iter().all(|share| *share == BasisPoints::ZERO);
     for gate in p.gate_order.map(|i| Gate::ALL[i]) {
         let value = match p.gates[gate.index()] {
             GateState::Off => Value::Stated("off"),
@@ -588,7 +585,13 @@ pub fn rows(input: &Input) -> Vec<Row> {
             GateState::Open(progress) if progress.needed() => Value::Progress(progress),
             GateState::Open(_) => Value::Stated("met"),
         };
+        // A gate draws from the splits alone, never from Goals.
+        let extra = match value {
+            Value::Progress(_) if undrawn => Extra::Fault("no split funds it"),
+            _ => Extra::None,
+        };
         rows.push(Row {
+            extra,
             target: Some(Target::Gate(gate)),
             ..Row::new(Kind::Figure, &input.names.drawn(Line::Gate(gate)), value, 1)
         });
@@ -600,7 +603,7 @@ pub fn rows(input: &Input) -> Vec<Row> {
         "Bill Payments",
         p.bill_payments,
         s.bill_payment_pct,
-        Some(Target::BillPaymentPct),
+        Target::BillPaymentPct,
         1,
     ));
     rows.push(
@@ -642,17 +645,15 @@ pub fn rows(input: &Input) -> Vec<Row> {
             &input.names.drawn(line),
             p.splits[index],
             s.splits[index],
-            Some(Target::Split(id)),
+            Target::Split(id),
             1,
         ));
     }
-    // The plug takes what the others leave, so there is no share of its own to
-    // type.
     rows.push(Row::split(
         &input.names.drawn(Line::Goals),
         p.goals,
         s.goals_pct(),
-        None,
+        Target::GoalsSplit,
         1,
     ));
 
@@ -814,6 +815,38 @@ mod tests {
         assert_eq!(gates, [Gate::Roth, Gate::EmergencyFund], "priority order");
     }
 
+    #[test]
+    fn an_unmet_gate_says_so_when_no_split_has_a_share() {
+        let gates = |shares: &[i64]| {
+            let db = db::open_in_memory().unwrap();
+            for split in split::list(&db).unwrap().iter().skip(shares.len()) {
+                split::delete(&db, split.id).unwrap();
+            }
+            let mut plan = plan();
+            plan.gates[Gate::Roth.index()] = GateState::Open(Progress {
+                current: Cents::ZERO,
+                target: Cents::from_dollars(5_500),
+            });
+            plan.splits = vec![Cents::ZERO; shares.len()];
+            let settings = PlanSettings {
+                splits: shares.iter().copied().map(BasisPoints).collect(),
+                ..settings()
+            };
+            let rows = with_input(&Names::load(&db).unwrap(), &[], |input| {
+                rows(&Input {
+                    plan: &plan,
+                    settings: &settings,
+                    ..input
+                })
+            });
+            [at(&rows, "Roth").extra, at(&rows, "Emergency Fund").extra]
+        };
+        let unfunded = Extra::Fault("no split funds it");
+        assert_eq!(gates(&[]), [unfunded, Extra::None], "a met gate is quiet");
+        assert_eq!(gates(&[0, 0, 0]), [unfunded, Extra::None]);
+        assert_eq!(gates(&[0, 1, 0]), [Extra::None, Extra::None]);
+    }
+
     /// The waterfall over the fixture above, with one of its inputs moved.
     fn built(transfers: &[Transfer], edit: impl FnOnce(&mut Input)) -> Vec<Row> {
         built_under(&starting_names(), transfers, edit)
@@ -825,11 +858,18 @@ mod tests {
         transfers: &[Transfer],
         edit: impl FnOnce(&mut Input),
     ) -> Vec<Row> {
+        with_input(names, transfers, |mut input| {
+            edit(&mut input);
+            rows(&input)
+        })
+    }
+
+    fn with_input<T>(names: &Names, transfers: &[Transfer], read: impl FnOnce(Input) -> T) -> T {
         let plan = plan();
         let settings = settings();
         let housing = vec![bill(1, "Mortgage", 1_200), bill(2, "HOA", 300)];
         let other = vec![bill(3, "Plumber", 90)];
-        let mut input = Input {
+        read(Input {
             plan: &plan,
             settings: &settings,
             housing: &housing,
@@ -841,9 +881,7 @@ mod tests {
             expense_constants: &[],
             split_profile: "Default",
             names,
-        };
-        edit(&mut input);
-        rows(&input)
+        })
     }
 
     fn labels(rows: &[Row]) -> Vec<String> {
@@ -979,18 +1017,18 @@ mod tests {
             assert_eq!(row.extra, Extra::Percent(settings.splits[index]));
             assert_eq!(row.target, Some(Target::Split(split.id)));
         }
-        assert_eq!(block[3].target, None);
+        assert_eq!(block[3].target, Some(Target::GoalsSplit));
     }
 
-    /// The plug takes what the other shares leave, so there is nothing
-    /// to type on its row -- and it still carries the share it came to, which
-    /// is what makes the block foot to 100.
+    /// The plug takes what the other shares leave, and still carries the share
+    /// it came to, which is what makes the block foot to 100. It is a target
+    /// because a list with no splits in it has no other row to add one from.
     #[test]
-    fn the_goals_plug_shows_its_share_and_offers_nothing_to_edit() {
+    fn the_goals_plug_shows_its_share_and_can_be_selected() {
         let rows = built(&[], |_| {});
         let goals = at(&rows, "Goals");
 
-        assert_eq!(goals.target, None);
+        assert_eq!(goals.target, Some(Target::GoalsSplit));
         assert_eq!(goals.extra, Extra::Percent(BasisPoints(3_500)));
     }
 
@@ -1397,6 +1435,7 @@ mod tests {
             Target::MomAndDadAnnual,
             Target::GoalsFloor,
             Target::Split(SplitId(1)),
+            Target::GoalsSplit,
             Target::PinnedExcess,
             Target::Bill(BillId(1)),
         ] {
@@ -1424,6 +1463,7 @@ mod tests {
             Target::MomAndDadAnnual,
             Target::GoalsFloor,
             Target::Split(SplitId(1)),
+            Target::GoalsSplit,
             Target::PinnedExcess,
             Target::Bill(BillId(1)),
         ] {

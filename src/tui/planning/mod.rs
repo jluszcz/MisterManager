@@ -3,14 +3,15 @@
 //! View state only -- no ratatui above the render functions at the bottom, and
 //! no `Db` on the type. `App` runs the queries and hands a [`View`] in.
 //!
-//! Five modules over one screen, split the way `plan_rows` already splits the
+//! Six modules over one screen, split the way `plan_rows` already splits the
 //! subject: [`target`] is what a constant may be edited to, [`view`] is the
 //! waterfall as rows, this file is the screen those rows sit in and the
-//! cursor that walks them, and [`bill`] and [`confirm`] are the two modals it
-//! opens.
+//! cursor that walks them, and [`bill`], [`split`] and [`confirm`] are the
+//! three modals it opens.
 
 mod bill;
 mod confirm;
+mod split;
 mod target;
 #[cfg(test)]
 mod test_support;
@@ -18,6 +19,7 @@ mod view;
 
 pub use bill::{BillField, BillForm, render_bill};
 pub use confirm::{TransferConfirm, render_transfers};
+pub use split::{SplitField, SplitForm, render_split};
 pub use target::Target;
 use view::build;
 pub use view::{Column, Editable, Row, Tint, View};
@@ -66,17 +68,25 @@ impl Planning {
     /// By target rather than by index: `e` writes and `App` reloads, and a
     /// cursor that reset to the top on every keystroke would make editing
     /// three constants in a row unusable. A target that no longer exists --
-    /// a deleted bill -- falls back to the first editable row.
+    /// a deleted bill -- falls back to the first editable row, and a deleted
+    /// split to the row that took its place, which is Goals after the last.
     pub fn set_view(&mut self, view: View) -> Result<()> {
         let held = self.selected_editable();
         let was_at = self.cursor.index();
+        let below = match held {
+            Some(Editable::Constant(Target::Split(_))) => self
+                .editable_at_or_after(was_at + 1)
+                .and_then(|index| self.rows[index].editable),
+            _ => None,
+        };
         self.rows = build(&view)?;
         self.excess_actual = view.plan.excess_actual;
         self.transfer_detail = view.transfer_detail;
         self.pinned = view.pinned;
         self.pinned_at = view.pinned_at;
         self.message = None;
-        let found = held.and_then(|e| self.rows.iter().position(|r| r.editable == Some(e)));
+        let row_of = |e: Editable| self.rows.iter().position(|r| r.editable == Some(e));
+        let found = held.and_then(row_of).or_else(|| below.and_then(row_of));
         self.cursor.select(found.unwrap_or(0));
         // Rows can come and go above the cursor -- a split profile with a zero
         // share has no line in the transfers block -- so the view moves by as

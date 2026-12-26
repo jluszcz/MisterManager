@@ -351,12 +351,12 @@ const PLANNING: [Entry; 10] = [
     Entry {
         key: "e",
         label: Label::Own("edit"),
-        detail: "Edit the selected row: a constant is typed into a field, a bill opens its full form, a destination is chosen from a list, and the Split heading renames the split profile. A gate's goal and name are set in the Gates block. A figure typed into Excess (Used) pins it, in whole dollars and without what is owed back to checking, which is added on top. The splits may not total over 100.",
+        detail: "Edit the selected row: a constant is typed in, a bill or a split opens its form, a destination is chosen from a list, and the Split heading renames the profile. A split's name is shared by every profile, and its percentages may not total over 100. A gate's goal and name are set in the Gates block. A figure typed into Excess (Used) pins it, in whole dollars; what is owed back to checking is added on top.",
     },
     Entry {
         key: "a",
         label: Label::Own("add"),
-        detail: "Add a bill. Housing bills and other bills reach different waterfall lines, so the category is part of the form. On the Split block, add a split profile instead: it starts as a copy of the one showing and becomes the active one.",
+        detail: "Add a bill. Housing bills and other bills reach different waterfall lines, so the category is part of the form. On the Split heading, add a split profile instead: it starts as a copy of the one showing and becomes the active one. On a split or on Goals, add a split: it goes last, at 0% in every other profile.",
     },
     Entry {
         key: "t",
@@ -381,7 +381,7 @@ const PLANNING: [Entry; 10] = [
     Entry {
         key: "d",
         label: Label::Own("delete"),
-        detail: "Delete the selected bill, after a confirmation. A dropped bill inflates the excess the waterfall has left, which moves every line below it. On the Split block, delete the split profile showing instead; the next one takes over, and the last one cannot be deleted.",
+        detail: "Delete the selected bill, after a confirmation. A dropped bill inflates the excess the waterfall has left, which moves every line below it. On the Split heading, delete the split profile showing instead; the next one takes over, and the last one cannot be deleted. On a split, delete it from every profile: Goals takes its share.",
     },
     Entry {
         key: "f",
@@ -391,12 +391,12 @@ const PLANNING: [Entry; 10] = [
     Entry {
         key: "←/→",
         label: Label::Own("profile"),
-        detail: "On the Split block, switch to the previous or next split profile. The switch is live: the waterfall, the transfers t writes and the report all divide by the profile showing. Edits to a split percentage land in that profile alone.",
+        detail: "On the Split block, switch to the previous or next split profile. The switch is live: the waterfall, the transfers t writes and the report all divide by the profile showing. A percentage edited belongs to that profile alone; the splits and their order are shared.",
     },
     Entry {
         key: "⇧↑↓",
         label: Label::Own("move"),
-        detail: "Move the selected gate one place in the priority order. The gates draw in the order shown, each taking what its goal still needs from what the ones above it left.",
+        detail: "Move the selected gate or split one place in its list. The gates draw in the order shown, each taking what its goal still needs, and empty the first split before the second. A split's place is the same in every profile.",
     },
 ];
 
@@ -1503,9 +1503,9 @@ mod tests {
     fn every_screen_footer_fits_the_minimum_width() {
         for topic in SCREENS {
             // Planning's focus keys belong to different rows: no one footer
-            // names the Split block's, the gates' and the countable rows'.
+            // names a split's, the gates' and the countable rows'.
             let apart: &[&[&str]] = match topic {
-                Topic::Planning => &[&["←/→", "⇧↑↓"], &["f", "⇧↑↓"], &["d", "f", "←/→"]],
+                Topic::Planning => &[&["←/→", "⇧↑↓"], &["f"], &["d", "f", "←/→"]],
                 _ => &[&[]],
             };
             for omit in apart {

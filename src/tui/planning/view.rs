@@ -42,8 +42,8 @@ pub struct Row {
     pub label: String,
     pub value: String,
     pub extra: String,
-    /// What `e` would act on here, if anything. The cursor skips rows
-    /// without one, so `↑`/`↓` move between the things `e` acts on.
+    /// What the keys would act on here, if anything. The cursor skips rows
+    /// without one, so `↑`/`↓` move between the things there is a key for.
     pub editable: Option<Editable>,
     /// What `e` prefills its field with: the stored value, unformatted for a
     /// percentage and with its cents for an amount.
@@ -1186,7 +1186,7 @@ mod tests {
         assert_eq!(targets.len(), before, "two rows write the same setting");
         assert_eq!(
             before,
-            12 + Gate::ALL.len(),
+            13 + Gate::ALL.len(),
             "every Target variant but Bill must have a row: {targets:?}"
         );
     }
@@ -1235,18 +1235,17 @@ mod tests {
         );
     }
 
-    /// The Goals share is whatever the other three leave. Giving it a target
-    /// would let the four sum to something other than 100 with no way to say
-    /// which one is wrong.
+    /// The Goals share is whatever the splits leave, so its row is there to add
+    /// a split from rather than to be typed into.
     #[test]
-    fn the_goals_split_is_computed_and_not_editable() {
+    fn the_goals_split_is_selectable_and_its_share_is_what_the_splits_leave() {
         let planning = screen();
         let goals = planning
             .rows()
             .iter()
             .find(|r| r.label.trim() == "Goals" && r.extra == "35%")
             .expect("no Goals split row");
-        assert_eq!(goals.editable, None);
+        assert_eq!(goals.editable, Some(Editable::Constant(Target::GoalsSplit)));
     }
 
     #[test]

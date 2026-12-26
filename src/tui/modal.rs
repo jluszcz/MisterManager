@@ -21,7 +21,7 @@ use super::history::{self, History, Mode as HistoryMode};
 use super::ledger_form::{self, TransferForm, TxnForm};
 use super::link::{self, Linker};
 use super::picker::{self, Picker};
-use super::planning::{self, BillForm, Target, TransferConfirm};
+use super::planning::{self, BillForm, SplitForm, Target, TransferConfirm};
 use super::recurring_goal::{self as recurring_goal_screen, RecurringGoalForm};
 use super::recurring_txn::{self as recurring_txn_screen, ExtendForm, RecurringTxnForm};
 use super::retirement::{self as retirement_screen, RetirementForm, WindowForm};
@@ -33,11 +33,12 @@ use crate::db::goal;
 use crate::db::holding;
 use crate::db::recurring_goal;
 use crate::db::recurring_txn;
+use crate::db::split;
 use crate::db::split_profile;
 use crate::db::txn;
 use crate::db::{
     AccountId, AllocationId, BatchId, BillId, Db, HoldingId, RecurringGoalId, RecurringTxnId,
-    SplitProfileId, TxnId,
+    SplitId, SplitProfileId, TxnId,
 };
 use anyhow::Result;
 use ratatui::Frame;
@@ -67,6 +68,9 @@ pub(super) enum Modal {
     /// collected for.
     Value(ValueTarget, ValueForm),
     Bill(BillForm),
+    /// `a` and `e` on Planning's Split block: a split's name, and what the
+    /// active profile gives it.
+    Split(SplitForm),
     RecurringTxn(RecurringTxnForm),
     /// `x` on Recurring Transactions: the date every one still running is
     /// written out to.
@@ -117,6 +121,7 @@ impl Modal {
             Modal::Confirm { .. } => None,
             Modal::Value(_, form) => Some(form),
             Modal::Bill(form) => Some(form),
+            Modal::Split(form) => Some(form),
             Modal::RecurringTxn(form) => Some(form),
             Modal::ExtendRecurringTxns(form) => Some(form),
             Modal::Destination(_) => None,
@@ -165,6 +170,7 @@ impl Modal {
             | Modal::GoalTransfer(_)
             | Modal::Value(..)
             | Modal::Bill(_)
+            | Modal::Split(_)
             | Modal::ExtendRecurringTxns(_)
             | Modal::RecurringGoalEntry(_)
             | Modal::Holding(_)
@@ -209,7 +215,7 @@ pub(super) enum ValueTarget {
     /// `e` on the Planning screen, parsed by the [`Target`] it was opened
     /// for.
     Planning(Target),
-    /// `a` on the Planning screen's Split block: the name of a new split
+    /// `a` on the Planning screen's Split heading: the name of a new split
     /// profile, which starts as a copy of the active one.
     NewSplitProfile,
     /// `r` on a ledger narrowed to one account: the balance a statement says
@@ -256,6 +262,8 @@ pub(super) enum Confirm {
     /// takes over the active flag, so the dialog is the one chance to see
     /// which one is going.
     DeleteSplitProfile(SplitProfileId),
+    /// A split, whose share every profile hands to Goals.
+    DeleteSplit(SplitId),
 }
 
 impl Confirm {
@@ -271,6 +279,7 @@ impl Confirm {
             Confirm::DeleteAllocation(_) => "Delete this allocation?",
             Confirm::DeleteHolding(_) => "Delete this holding?",
             Confirm::DeleteSplitProfile(_) => "Delete this split profile?",
+            Confirm::DeleteSplit(_) => "Delete this split?",
         }
     }
 
@@ -289,7 +298,8 @@ impl Confirm {
             | Confirm::DeleteRecurringGoal(_)
             | Confirm::DeleteAllocation(_)
             | Confirm::DeleteHolding(_)
-            | Confirm::DeleteSplitProfile(_) => "y deletes · any other key cancels",
+            | Confirm::DeleteSplitProfile(_)
+            | Confirm::DeleteSplit(_) => "y deletes · any other key cancels",
         }
     }
 
@@ -304,7 +314,8 @@ impl Confirm {
             | Confirm::DeleteRecurringGoal(_)
             | Confirm::DeleteAllocation(_)
             | Confirm::DeleteHolding(_)
-            | Confirm::DeleteSplitProfile(_) => "delete cancelled",
+            | Confirm::DeleteSplitProfile(_)
+            | Confirm::DeleteSplit(_) => "delete cancelled",
         }
     }
 
@@ -342,6 +353,10 @@ impl Confirm {
                 holding::delete(db, id)?;
                 "holding deleted".to_string()
             }
+            Confirm::DeleteSplit(id) => {
+                split::delete(db, id)?;
+                "split deleted".to_string()
+            }
             Confirm::DeleteSplitProfile(id) => {
                 let now = split_profile::delete(db, id)?;
                 let name = split_profile::get(db, now)?.name;
@@ -349,6 +364,25 @@ impl Confirm {
             }
         })
     }
+}
+
+/// A confirmation's label over as many lines as it needs, broken only between
+/// its ` · ` parts: the box is a fixed width and cuts what overflows, and the
+/// last part can be the one that warns.
+fn label_lines(label: &str) -> Vec<TextLine<'static>> {
+    const SEPARATOR: &str = " · ";
+    let width = usize::from(widget::FORM_WIDTH) - 2;
+    let mut lines: Vec<String> = Vec::new();
+    for part in label.split(SEPARATOR) {
+        match lines.last_mut() {
+            Some(line) if [line.as_str(), SEPARATOR, part].concat().chars().count() <= width => {
+                line.push_str(SEPARATOR);
+                line.push_str(part);
+            }
+            _ => lines.push(part.to_string()),
+        }
+    }
+    lines.into_iter().map(TextLine::from).collect()
 }
 
 /// Draw whatever is open over the screen, and give back how many autocomplete
@@ -401,15 +435,10 @@ pub(super) fn render(frame: &mut Frame, modal: &mut Option<Modal>, popup: &Autoc
             0
         }
         Some(Modal::Confirm { action, label }) => {
-            widget::render_fields(
-                frame,
-                action.title(),
-                vec![
-                    TextLine::from(label.clone()),
-                    TextLine::from(""),
-                    TextLine::from(action.prompt()),
-                ],
-            );
+            let mut lines = label_lines(label);
+            lines.push(TextLine::from(""));
+            lines.push(TextLine::from(action.prompt()));
+            widget::render_fields(frame, action.title(), lines);
             0
         }
         Some(Modal::Value(_, f)) => {
@@ -418,6 +447,10 @@ pub(super) fn render(frame: &mut Frame, modal: &mut Option<Modal>, popup: &Autoc
         }
         Some(Modal::Bill(f)) => {
             planning::render_bill(frame, f);
+            0
+        }
+        Some(Modal::Split(f)) => {
+            planning::render_split(frame, f);
             0
         }
         Some(Modal::RecurringTxn(f)) => recurring_txn_screen::render_form(frame, f, popup),
@@ -508,6 +541,7 @@ mod tests {
             Confirm::DeleteAllocation(AllocationId(1)),
             Confirm::DeleteHolding(HoldingId(1)),
             Confirm::DeleteSplitProfile(SplitProfileId(1)),
+            Confirm::DeleteSplit(SplitId(1)),
         ] {
             let title = action.title();
             assert!(title.starts_with("Delete this "), "{title}");

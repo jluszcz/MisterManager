@@ -832,14 +832,15 @@ impl App {
                 let target = self.planning.selected_target();
                 let in_split = target.is_some_and(planning_screen::Target::in_split_block);
                 let bill = matches!(target, Some(planning_screen::Target::Bill(_)));
+                let goals = target == Some(planning_screen::Target::GoalsSplit);
                 let drawn = self.planning.message().is_none();
                 vec![
-                    ("e", self.planning.selected_editable().is_some()),
+                    ("e", self.planning.selected_editable().is_some() && !goals),
                     ("t", drawn),
                     ("p", drawn),
                     ("P", self.planning.is_pinned()),
                     ("Enter", !self.planning.transfer_detail().is_empty()),
-                    ("d", bill || in_split),
+                    ("d", bill || (in_split && !goals)),
                     (
                         "f",
                         bill || target.is_some_and(|t| t.counts_as_expense_key().is_some()),
@@ -847,7 +848,13 @@ impl App {
                     ("←/→", in_split),
                     (
                         "⇧↑↓",
-                        matches!(target, Some(planning_screen::Target::Gate(_))),
+                        matches!(
+                            target,
+                            Some(
+                                planning_screen::Target::Gate(_)
+                                    | planning_screen::Target::Split(_)
+                            )
+                        ),
                     ),
                 ]
             }
@@ -1038,6 +1045,7 @@ impl App {
                 },
             ),
             Some(Modal::Bill(_)) => self.form_key(key, App::commit_bill),
+            Some(Modal::Split(_)) => self.form_key(key, App::commit_split),
             Some(Modal::RecurringTxn(_)) => self.form_key(key, App::commit_recurring_txn),
             Some(Modal::ExtendRecurringTxns(_)) => {
                 self.form_key(key, App::commit_extend_recurring_txns)
@@ -2495,7 +2503,8 @@ mod tests {
         let split = crate::test_support::split_named(&app.db, "Investment");
         for (target, keys) in [
             (Target::SplitProfile, " · d delete · ←/→ profile"),
-            (Target::Split(split), " · d delete · ←/→ profile"),
+            (Target::Split(split), " · d delete · ←/→ profile · ⇧↑↓ move"),
+            (Target::GoalsSplit, " · ←/→ profile"),
             (Target::Gate(crate::gate::Gate::Roth), " · ⇧↑↓ move"),
             (Target::GoalsFloor, " · f expense"),
             (Target::Buffer, ""),
@@ -2506,9 +2515,13 @@ mod tests {
                 press(&mut app, KeyCode::Down)
             );
             let footer = footer(&app);
+            let edit = match target {
+                Target::GoalsSplit => "",
+                _ => "e edit · ",
+            };
             assert_eq!(
                 footer,
-                format!("e edit · a add · t transfers · p pin{keys}"),
+                format!("{edit}a add · t transfers · p pin{keys}"),
                 "{target:?}"
             );
         }

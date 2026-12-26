@@ -124,14 +124,22 @@ written until it is pointed at another. Where a line lands works the same way: o
 been closed stops any payday it moves money in, until it is pointed at another goal or cleared, which
 makes its money a withdrawal.
 
-The split's shares belong to a named **split profile** — one for while a 401k is being funded and
-one for once it is maxed, say — and the Split heading names the one in use. With the cursor in the Split
-block, `←`/`→` switches profiles, `a` adds one copied from the current one, `d` deletes the current
-one, and `e` on the heading renames it; elsewhere `a` and `d` add and delete bills. A switch is
-live: the waterfall, `t` and the report all divide by the profile showing. The first import writes
-the workbook's split into the current profile and leaves the others alone, as long as the splits are
-still the three the workbook has cells for (`Future Housing`, `Retirement` and `Investment`). If you
-have changed that list it keeps yours, and says the percentages were not read.
+The splits are yours to change. On a split, `e` edits its percentage and name, `d` deletes it after a
+confirmation, and `Shift`+`↑`/`↓` moves it; `a`, on a split or on `Goals`, adds one at the end of the
+list. The percentages may not total over 100, and `Goals` gets the rest, so a deleted split's share
+goes there. The gates empty the first split before they take from the second. With no splits, or all
+of them at 0%, `Goals` gets everything and a gate that still needs money says `no split funds it`.
+A new split leaves as a withdrawal until its line under `Destinations` is pointed somewhere.
+
+The percentages belong to a named **split profile** — one for while a 401k is being funded and one
+for once it is maxed, say — and the Split heading names the one in use. The splits and their order
+are the same in every profile; a new split is at 0% in the others. With the cursor in the Split
+block, `←`/`→` switches profiles. On the heading, `a` adds one copied from the current one, `d`
+deletes the current one, and `e` renames it. Outside the block `a` and `d` add and delete bills. A
+switch is live: the waterfall, `t` and the report all divide by the profile showing. The first
+import writes the workbook's split into the current profile and leaves the others alone, as long as
+the splits are still the three the workbook has cells for (`Future Housing`, `Retirement` and
+`Investment`). If you have changed that list it keeps yours, and says the percentages were not read.
 
 `p` pins the excess so the plan stops moving underneath a payday; pressing it again re-pins at
 whatever the excess reads now, and `P` unpins. `Excess (Used)` is an editable constant like any
@@ -350,9 +358,9 @@ carries no account code beside either, so nothing in the workbook says which
 account holds which block. The first run therefore imports the accounts and
 stops, printing what to do next: open the app, press `0`, and set the
 `Savings` field on the two container accounts. Re-run the identical command
-and the whole import completes in one pass. Only that first run is ever two
-steps — the mapping is read before anything is cleared and written back
-after, so `--replace` cannot reopen it.
+and the whole import completes in one pass. Once both fields are set, no later
+run takes two steps — the mapping is read before anything is cleared and written
+back after, so `--replace` cannot reopen it.
 
 The accounts arrive named after their codes, in the kind's default band. The
 name, color, band, position, interest policy, tax treatment and tax-free part, `Savings` block
@@ -399,7 +407,10 @@ mm import --replace path/to/Money.xlsx
 A `--replace` keeps your splits: the list, every profile's percentages, the accounts they
 land in and which one is the Fund source, and does not read the workbook's. The goals are
 recreated, so a split that landed in one is pointed at the new goal of the same name. If there is
-none, or more than one, the split becomes a withdrawal and `mm import` names it.
+none, or more than one, the split becomes a withdrawal and `mm import` names it. Set both `Savings`
+fields before a `--replace`: without them it clears the data and stops after the accounts, and the
+next run is a first import again, which reads the workbook's percentages if the splits are still its
+three.
 
 The whole import runs in one SQL transaction, so a failure partway through
 (a half-filled bill row, a missing sheet) leaves the database exactly
