@@ -33,8 +33,8 @@ whatever the others leave, up to all of it.
 
 ### The list
 
-- A split has a name, a position, an optional destination and an optional Fund source mark. The list
-  and its order are shared by every profile; each profile holds a percentage per split.
+- A split has a name, a position, an optional destination, and may be the Fund source. The list and its
+  order are shared by every profile; each profile holds a percentage per split.
 - A name is trimmed, at most `gate::NAME_LIMIT` characters, and unique in any case across splits,
   gates and the other Planning lines. Renaming a gate checks against splits too.
 - Each percentage is within 0 to 100, and a profile's total may not pass 100. Goals has the rest.
@@ -63,18 +63,20 @@ The Goals Floor is unchanged: at or below it, everything goes to Goals.
 
 ### Funds
 
-The next investment is the Fund source's line. With no Fund source, that figure is absent, and the
-typed amount still works. `INVESTMENT_ACCOUNT`, the account to buy in, stays a separate setting.
+The next investment is the Fund source's line. `s` on Funds opens a list of the splits, plus `None`,
+with the cursor on the current source; `Enter` sets it and `Esc` leaves it alone. Funds names the
+source split beside the amount, and nothing on Planning shows or sets it. With no Fund source, the
+planned amount is absent, and the amount typed with `i` still works. `INVESTMENT_ACCOUNT`, the account to buy in, stays a separate setting.
 
 A pinned payday that repaid checking records what the Fund source invested, as it does now for
-Investment. Changing the mark, or deleting the marked split, clears that record.
+Investment. Changing the Fund source, or deleting that split, clears that record.
 
 ## Planning screen
 
 ```
 Split · Default
   Future Housing     1,500   30%
-  Investment ◆       2,000   40%
+  Investment         2,000   40%
   Goals              1,500   30%
 ```
 
@@ -85,14 +87,13 @@ Split · Default
 | `d` | delete the profile | delete the split | refused, with a message |
 | `←` / `→` | change profile | change profile | change profile |
 | `Shift`+`↑` / `↓` | - | move the split | - |
-| `f` | - | mark or unmark the Fund source | - |
 
 - The Goals row becomes selectable, so a split can be added when there are none.
 - `e` opens on the percentage, the field edited most.
 - `a` and `d` on a split act on the profile today. The delete confirmation names the split, says its
   share goes to Goals in every profile, and says so if it is the Fund source.
 - A destination is changed from the Destinations block, as it is for Future Housing now.
-- The report draws the same rows in the same order, without the Fund source mark.
+- The report draws the same rows in the same order.
 - `--demo` masks split names, which are now text the owner typed.
 
 ## Data
@@ -102,7 +103,7 @@ Split · Default
 - `split_profile` loses its three share columns.
 - The migration creates Future Housing, Retirement and Investment in that order, with every
   profile's percentages and each destination from its setting, then removes those settings.
-  Investment is marked as the Fund source.
+  Investment is the Fund source.
 - A destination setting that names a missing row fails the migration, naming the setting. Dropping
   it would turn that money into a withdrawal without a word.
 
@@ -115,7 +116,8 @@ three. No code identifies a split by its name after the import.
 - **First import.** When the list still holds exactly the three original names, the sheet's
   percentages go into the active profile and Future Housing is pointed at the sheet's Down Payment
   goal. Otherwise the list and percentages are kept, and `mm import` says it skipped the sheet's.
-- **`--replace` over imported data** keeps the list, percentages, account destinations and mark.
+- **`--replace` over imported data** keeps the list, percentages, account destinations and Fund
+  source.
   Goals are recreated, so a split's goal destination is reconnected when exactly one new open goal
   has the same name as the old one. Otherwise the split becomes a withdrawal and `mm import` names
   it.
@@ -124,12 +126,12 @@ three. No code identifies a split by its name after the import.
 ## Testing
 
 - The workbook tests keep asserting the three original splits against the sheet, on a fresh import.
-- Migration: percentages in every profile, destinations, the mark, and a missing destination row.
+- Migration: percentages in every profile, destinations, the Fund source, and a missing destination row.
 - Waterfall: zero, one and four splits; gates draining in list order; the back-to-checking search
   with zero splits and with Goals at 0%.
 - `Retirement` deleted: its share reaches Goals in every profile, and a `--replace` does not bring
   it back.
-- Funds with a mark, with none, and after the marked split is deleted under a pin.
+- Funds with a source, with none, and after the source split is deleted under a pin.
 
 `AGENTS.md`, the module `AGENTS.md` files, `README.md` and the in-app help change with the code.
 
@@ -137,7 +139,7 @@ three. No code identifies a split by its name after the import.
 
 - Shared list, per-profile percentages.
 - Cash accounts in the destination list, so the account destination can be used at all.
-- The key table, including `f` for the Fund source and `a`/`d` changing meaning on a split row.
+- The key table, including `a`/`d` changing meaning on a split row, and `s` on Funds.
 - Mom & Dad is listed before the splits in transfers, so the splits stay together.
 - The import rules for a customized list, a lost goal destination, and a failed migration.
 - Known limit: the duplicate-payday warning matches a withdrawal by its description, so it can miss
@@ -145,4 +147,4 @@ three. No code identifies a split by its name after the import.
 
 ## Left to the builder
 
-Module layout, exact messages, how the mark is drawn, and how to order the work.
+Module layout, exact messages, and how to order the work.
