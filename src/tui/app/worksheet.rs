@@ -611,14 +611,36 @@ mod tests {
     /// where a date moving unseen would stamp the batch with the wrong day.
     #[test]
     fn the_brackets_step_the_worksheets_date_a_month_only_while_it_has_focus() {
+        use worksheet_screen::Focus;
+
         let mut app = payday_app();
-        for key in ['[', ']'] {
-            press(&mut app, KeyCode::Char(key));
-            assert_eq!(worksheet(&app).date_text(), "2026-08-15", "{key}");
-            assert_eq!(worksheet(&app).amount(), Cents(50_000), "{key}");
+        for focus in [Focus::Amount, Focus::Lines] {
+            walk_until!(
+                worksheet(&app).focus() == focus,
+                press(&mut app, KeyCode::BackTab)
+            );
+            // Each on its own, since a pair would step there and back.
+            for key in ['[', ']'] {
+                press(&mut app, KeyCode::Char(key));
+                assert_eq!(
+                    worksheet(&app).date_text(),
+                    "2026-08-15",
+                    "{key} on {focus:?}"
+                );
+                assert_eq!(
+                    worksheet(&app).amount(),
+                    Cents(50_000),
+                    "{key} on {focus:?}"
+                );
+                assert_eq!(
+                    line_amounts(&app),
+                    [Cents::ZERO, Cents(50_000)],
+                    "{key} on {focus:?}"
+                );
+            }
         }
 
-        press(&mut app, KeyCode::Tab);
+        press(&mut app, KeyCode::BackTab);
         press(&mut app, KeyCode::Char(']'));
         assert_eq!(worksheet(&app).date_text(), "2026-09-15");
         press(&mut app, KeyCode::Char('['));

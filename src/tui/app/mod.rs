@@ -1395,6 +1395,8 @@ mod tests {
     use crate::test_support::{day, walk_until};
     use crate::tui::app::test_support::*;
     use crate::tui::cursor::Scroll;
+    #[cfg(feature = "demo")]
+    use crate::tui::goal_form::GoalTransferField;
     use crate::tui::help::{self, Topic};
     #[cfg(feature = "demo")]
     use crate::tui::history::Mode;
@@ -2037,17 +2039,19 @@ mod tests {
         /// owner's in it.
         names: &'static [&'static str],
         figures: &'static [&'static str],
+        /// Whether `place` scrolled Planning down to the waterfall, whose
+        /// `Bill Payments` row is the app's own word and also a goal's name.
+        over_the_waterfall: bool,
     }
 
     #[cfg(feature = "demo")]
     impl DemoModal {
-        /// The fixture's names, less `Bill Payments` on Planning: it is the
-        /// goal's name and that screen's own word for the waterfall row above
-        /// it, so there it is in view or not by how far the list is scrolled.
+        /// The fixture's names, less `Bill Payments` where Planning's own row
+        /// of that name is in view.
         fn frame_names(&self) -> Vec<&'static str> {
             let names = self.fixture.names().iter().copied();
             names
-                .filter(|name| self.screen != '5' || *name != "Bill Payments")
+                .filter(|name| !self.over_the_waterfall || *name != "Bill Payments")
                 .collect()
         }
 
@@ -2296,6 +2300,30 @@ mod tests {
     }
 
     #[cfg(feature = "demo")]
+    fn after_a_transfer_lowering_its_target(app: &mut App) {
+        press(app, KeyCode::Char('t'));
+        type_str(app, "128");
+        walk_until!(
+            matches!(&app.modal, Some(Modal::GoalTransfer(f)) if f.focus == GoalTransferField::LowerTarget),
+            press(app, KeyCode::Tab)
+        );
+        press(app, KeyCode::Right);
+        press(app, KeyCode::Enter);
+    }
+
+    /// `i` divides what the container holds past its goals, which is nothing
+    /// until a row lands there.
+    #[cfg(feature = "demo")]
+    fn after_interest_lands(app: &mut App) {
+        let savings = account::by_code(&app.db, "SAV", account::Kind::Cash)
+            .unwrap()
+            .unwrap()
+            .id;
+        write(&app.db, savings, day(2026, 8, 15), 1_100_000, "Interest");
+        app.reload().unwrap();
+    }
+
+    #[cfg(feature = "demo")]
     fn after_closing_a_goal(app: &mut App) {
         press(app, KeyCode::Char('c'));
         press(app, KeyCode::Enter);
@@ -2328,7 +2356,11 @@ mod tests {
             names: &'static [&'static str],
             figures: &'static [&'static str],
         ) -> DemoModal {
-            DemoModal { fixture, screen, place, key, opens, names, figures }
+            DemoModal { fixture, screen, place, key, opens, names, figures, over_the_waterfall: false }
+        }
+
+        const fn over_the_waterfall(modal: DemoModal) -> DemoModal {
+            DemoModal { over_the_waterfall: true, ..modal }
         }
 
         &[
@@ -2343,6 +2375,7 @@ mod tests {
             m((Planning, '4', stay, Char('e')), "goal panel, editing the goal", &["Bill Payments"], &["1,000"]),
             m((Planning, '4', stay, Char('a')), "allocation", &["Bill Payments", "Rainy Day"], &["1,000"]),
             m((EveryList, '4', stay, Char('A')), "worksheet", &["Rainy Day", "Couch", "Vacation 2027"], &["500.00"]),
+            m((EveryList, '4', after_interest_lands, Char('i')), "worksheet", &["Rainy Day", "Couch"], &["950.00"]),
             m((Planning, '4', stay, Char('n')), "goal", &["Rainy Day"], &[]),
             m((EveryList, '4', stay, Char('c')), "close out", &["Couch"], &["250.00"]),
             m((EveryList, '4', stay, Char('t')), "goal transfer", &["Couch", "Vacation 2027"], &["250.00"]),
@@ -2351,18 +2384,19 @@ mod tests {
             m((Planning, '4', into_a_history, Char('e')), "goal panel, editing an allocation", &["Roth IRA"], &["1,000"]),
             m((Planning, '4', into_a_history, Char('d')), "goal panel, deleting an allocation", &["Roth IRA"], &["1,000"]),
             m((EveryList, '4', after_a_goal_transfer, Char('U')), "Undo this batch?", &[], &["128.00"]),
+            m((EveryList, '4', after_a_transfer_lowering_its_target, Char('U')), "Undo this batch?", &[], &["base +128.00"]),
             m((EveryList, '4', after_closing_a_goal, Char('U')), "Undo this batch?", &["Couch"], &["250.00"]),
             m((Planning, '5', onto_a_bill, Char('e')), "bill", &["Mortgage"], &["1,200"]),
             m((Planning, '5', onto_a_bill, Char('a')), "bill", &[], &[]),
             m((Planning, '5', onto_a_bill, Char('d')), "Delete this bill?", &["Mortgage"], &["1,200"]),
             m((Planning, '5', stay, Char('t')), "payday", &["Rainy Day", "Brokerage", "Retirement"], &["2,955", "22,571"]),
-            m((Planning, '5', onto_a_split, Char('a')), "split", &[], &[]),
-            m((Planning, '5', onto_a_split, Char('e')), "split", &["Future Housing"], &[]),
-            m((Planning, '5', onto_a_split, Char('d')), "Delete this split?", &["Future Housing"], &[]),
-            m((Planning, '5', onto_a_second_split_profile, Char('e')), "split profile name", &["Lean Year"], &[]),
-            m((Planning, '5', onto_a_second_split_profile, Char('d')), "Delete this split profile?", &["Lean Year", "Future Housing"], &[]),
-            m((Planning, '5', onto_the_goals_floor, Char('e')), "planning constant", &[], &["1,200"]),
-            m((Planning, '5', onto_a_destination, Char('e')), "destination", &["Bill Payments", "Mom & Dad", "Rainy Day"], &[]),
+            over_the_waterfall(m((Planning, '5', onto_a_split, Char('a')), "split", &[], &[])),
+            over_the_waterfall(m((Planning, '5', onto_a_split, Char('e')), "split", &["Future Housing"], &[])),
+            over_the_waterfall(m((Planning, '5', onto_a_split, Char('d')), "Delete this split?", &["Future Housing"], &[])),
+            over_the_waterfall(m((Planning, '5', onto_a_second_split_profile, Char('e')), "split profile name", &["Lean Year"], &[])),
+            over_the_waterfall(m((Planning, '5', onto_a_second_split_profile, Char('d')), "Delete this split profile?", &["Lean Year", "Future Housing"], &[])),
+            over_the_waterfall(m((Planning, '5', onto_the_goals_floor, Char('e')), "planning constant", &[], &["1,200"])),
+            over_the_waterfall(m((Planning, '5', onto_a_destination, Char('e')), "destination", &["Bill Payments", "Mom & Dad", "Rainy Day"], &[])),
             m((Planning, '5', into_a_gates_goals, Char('e')), "gate name", &["Emergency Fund"], &[]),
             m((Unresolved, '5', stay, Enter), "Transfers unresolved", &["Sabbatical", "Rainy Day"], &["12,635.00"]),
             m((EveryList, '6', stay, Char('a')), "recurring goal", &[], &[]),
