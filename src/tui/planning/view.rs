@@ -11,9 +11,8 @@ use crate::calc::planning::{Plan, PlanSettings};
 use crate::db::AccountId;
 use crate::db::account::AccountColor;
 use crate::db::bill::Bill;
-use crate::gate::Names;
 use crate::money::Cents;
-use crate::plan_line::{Destination, Line};
+use crate::plan_line::{Destination, Line, Names};
 use crate::plan_rows;
 use crate::transfer::{self, Container, Landing, Wiring};
 use crate::tui::style::{self, Tone};
@@ -91,8 +90,8 @@ pub enum Column {
     /// The transfers block: each row is headed by the account its money
     /// lands in, and the name is the row's label.
     Label,
-    /// The two account-backed destination lines, which name an account
-    /// where the others name a goal.
+    /// A split that lands in an account, which names it where the others name
+    /// a goal.
     Value,
     /// A goal's container, or the one container the plug spreads over.
     Extra,
@@ -261,7 +260,7 @@ impl Row {
     /// column, and its container beside it.
     fn destination(w: &Wiring, names: &Names) -> Row {
         // Which of the two right-hand cells names an account, if either.
-        // The account-backed lines name theirs in `value`; every other
+        // A split landing in an account names it in `value`; every other
         // landing that names one at all puts its container in `extra`.
         let mut tint = None;
         let (value, extra) = match &w.landing {
@@ -301,13 +300,10 @@ impl Row {
             Landing::Nowhere => ("nowhere to spread".to_string(), String::new()),
             Landing::Withdrawal => ("withdrawal".to_string(), String::new()),
             Landing::Closed => ("goal closed".to_string(), String::new()),
-            Landing::Dangling { .. } => match w.line.destination() {
-                Destination::Account(_) => ("no such account".to_string(), String::new()),
-                _ => ("no such goal".to_string(), String::new()),
-            },
+            Landing::Dangling { .. } => ("no such goal".to_string(), String::new()),
         };
         Row {
-            label: format!("  {}", w.line.drawn(names)),
+            label: format!("  {}", names.drawn(w.line)),
             value,
             extra,
             tone: if w.landing.breaks_the_plan() {
@@ -315,10 +311,8 @@ impl Row {
             } else {
                 Tone::Plain
             },
-            // Three kinds of row are read-only here. The plug has no key to
-            // point anywhere. The two account lines hold an account id
-            // rather than a goal's, and unset there means "leaves the
-            // tracked system", which is how they are meant to stand.
+            // Two kinds of row are read-only here. The plug has no key to
+            // point anywhere.
             //
             // And the two gate-backed lines borrow `gate::Gate`'s key --
             // deliberately, so a line and its gate cannot name two different
@@ -329,7 +323,7 @@ impl Row {
             // amounts on the next reload. The Gates block above is where that
             // belongs; a destination row must not be a second, quieter door
             // to it.
-            editable: (matches!(w.line.destination(), Destination::Goal(_))
+            editable: (!matches!(w.line.destination(), Destination::Spread)
                 && w.line.gate().is_none())
             .then_some(Editable::Destination(w.line)),
             account: tint,
@@ -353,7 +347,7 @@ pub struct View {
     pub plan: Plan,
     /// The active split profile's name, already masked for `--demo`.
     pub split_profile: String,
-    pub gate_names: Names,
+    pub names: Names,
     /// How many split profiles there are, which is whether `←`/`→` has
     /// anywhere to go.
     pub split_profiles: usize,
@@ -433,7 +427,7 @@ pub(super) fn build(view: &View) -> Result<Vec<Row>> {
         goals_level: view.goals_level,
         scrubbed_adhoc: view.scrubbed_adhoc,
         split_profile: &view.split_profile,
-        gate_names: &view.gate_names,
+        names: &view.names,
     });
     let mut rows: Vec<Row> = waterfall
         .iter()
@@ -466,11 +460,7 @@ pub(super) fn build(view: &View) -> Result<Vec<Row>> {
     // to offer that.
     rows.push(Row::blank());
     rows.push(Row::heading("Destinations"));
-    rows.extend(
-        view.wiring
-            .iter()
-            .map(|w| Row::destination(w, &view.gate_names)),
-    );
+    rows.extend(view.wiring.iter().map(|w| Row::destination(w, &view.names)));
 
     Ok(rows)
 }
@@ -485,7 +475,7 @@ mod tests {
     use crate::plan_line::{Destination, Line};
     use crate::plan_rows;
 
-    use crate::test_support::day;
+    use crate::test_support::{day, starting_names, starting_split};
     use crate::transfer::{self, Landing};
 
     use crate::tui::style::Tone;
@@ -864,15 +854,24 @@ mod tests {
         assert_eq!(row.extra, crate::demo::text("Brokerage"));
     }
 
-    /// Unset means the money leaves the tracked system, which is what two of
-    /// the nine lines are supposed to do -- so the state is named for what it
+    /// Unset means the money leaves the tracked system, which is what some
+    /// lines are supposed to do -- so the state is named for what it
     /// does rather than for the key being empty.
     #[test]
     fn an_unset_destination_reads_as_the_withdrawal_it_is() {
         let planning = screen();
-        assert_eq!(destination(&planning, Line::Retirement).value, "withdrawal");
-        assert_eq!(destination(&planning, Line::Retirement).extra, "");
-        assert_eq!(destination(&planning, Line::Retirement).tone, Tone::Plain);
+        assert_eq!(
+            destination(&planning, starting_split("Retirement")).value,
+            "withdrawal"
+        );
+        assert_eq!(
+            destination(&planning, starting_split("Retirement")).extra,
+            ""
+        );
+        assert_eq!(
+            destination(&planning, starting_split("Retirement")).tone,
+            Tone::Plain
+        );
     }
 
     /// An unset line is a withdrawal the owner chose, not a gap to fill,
@@ -880,7 +879,7 @@ mod tests {
     #[test]
     fn an_unset_goal_line_is_drawn_as_a_plain_withdrawal() {
         let planning = screen();
-        let row = destination(&planning, Line::FutureHousing);
+        let row = destination(&planning, starting_split("Future Housing"));
         assert_eq!(row.value, "withdrawal");
         assert_eq!(row.extra, "");
         assert_eq!(row.tone, Tone::Plain);
@@ -1036,7 +1035,8 @@ mod tests {
     fn a_withdrawal_row_carries_no_tint() {
         let mut v = view(None, None);
         v.transfers = vec![transfer::Row::Withdrawal {
-            line: Line::Retirement,
+            line: starting_split("Retirement"),
+            label: "Retirement".to_string(),
             cents: Cents::from_dollars(2_070),
         }];
         let mut planning = Planning::new();
@@ -1070,18 +1070,18 @@ mod tests {
         );
     }
 
-    /// The two account-backed lines name an account in the value column
-    /// rather than a container in the extra one, so that is where their tint
+    /// A split landing in an account names it in the value column
+    /// rather than a container in the extra one, so that is where its tint
     /// goes.
     #[test]
     fn an_account_backed_destination_carries_its_color_in_the_value_column() {
         let planning = screen_with(
-            Line::Retirement,
+            starting_split("Retirement"),
             Landing::Account {
                 account: container("Brokerage"),
             },
         );
-        let row = destination(&planning, Line::Retirement);
+        let row = destination(&planning, starting_split("Retirement"));
         assert_eq!(row.value, "Brokerage");
         assert_eq!(
             row.account,
@@ -1124,7 +1124,7 @@ mod tests {
         assert_eq!(row.account, None);
 
         let plain = screen();
-        let withdrawal = destination(&plain, Line::Retirement);
+        let withdrawal = destination(&plain, starting_split("Retirement"));
         assert_eq!(withdrawal.value, "withdrawal");
         assert_eq!(withdrawal.account, None);
     }
@@ -1148,16 +1148,15 @@ mod tests {
         }
     }
 
-    /// The two account lines hold an account id, and unset there is how they
-    /// are meant to stand. The plug has no key at all. And the two
-    /// gate-backed lines share a key with something bigger than a
+    /// Every split holds a destination of its own. The plug has none at all,
+    /// and the two gate-backed lines share a key with something bigger than a
     /// destination -- see the test above.
     #[test]
-    fn only_the_lines_that_own_their_key_are_editable_from_the_block() {
+    fn only_the_lines_that_own_their_destination_are_editable_from_the_block() {
         let planning = screen();
-        for line in Line::ALL {
+        for line in Line::all(starting_names().splits()) {
             let expected =
-                matches!(line.destination(), Destination::Goal(_)) && line.gate().is_none();
+                !matches!(line.destination(), Destination::Spread) && line.gate().is_none();
             assert_eq!(
                 destination(&planning, line).editable == Some(Editable::Destination(line)),
                 expected,
@@ -1253,10 +1252,11 @@ mod tests {
     #[test]
     fn a_percentage_row_prefills_the_bare_number_and_shows_the_sign() {
         let planning = screen();
+        let target = Target::Split(starting_split("Future Housing").split().unwrap());
         let split = planning
             .rows()
             .iter()
-            .find(|r| r.editable == Some(Editable::Constant(Target::FutureHousingPct)))
+            .find(|r| r.editable == Some(Editable::Constant(target)))
             .unwrap();
         assert_eq!(split.extra, "35%");
         assert_eq!(split.edit, "35");

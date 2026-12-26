@@ -621,8 +621,7 @@ mod tests {
         assert_eq!(plan.shortfall.total(), Cents::ZERO);
     }
 
-    /// Future Housing is the whole `future_housing_pct` share under one
-    /// destination: `plan.splits[0]` is the raw share, and
+    /// A split no gate draws on is its whole share under one destination: `plan.splits[0]` is the raw share, and
     /// `lines.splits[0]` floors that whole share to the dollar exactly
     /// once, at the line itself rather than at any component of it.
     #[test]
@@ -1113,7 +1112,7 @@ mod tests {
         let d = Cents::from_dollars;
         let settings = PlanSettings {
             goals_floor: d(400),
-            splits: vec![BasisPoints(5_000), BasisPoints::ZERO, BasisPoints(0)],
+            splits: vec![BasisPoints(5_000), BasisPoints::ZERO, BasisPoints::ZERO],
             ..split_only(0)
         };
         let owed = d(600);
@@ -1130,7 +1129,7 @@ mod tests {
     fn a_debt_every_share_repays_is_planned_where_none_is_floored() {
         let d = Cents::from_dollars;
         let settings = PlanSettings {
-            splits: vec![BasisPoints(6_000), BasisPoints::ZERO, BasisPoints(4000)],
+            splits: vec![BasisPoints(6_000), BasisPoints::ZERO, BasisPoints(4_000)],
             ..split_only(0)
         };
         let owed = d(601);
@@ -1292,10 +1291,29 @@ mod tests {
         assert_eq!(plan.lines.goals, d(5_000));
     }
 
+    /// Below the floor every split is zero, and a plan one short would leave a
+    /// line with no figure to read.
+    #[test]
+    fn below_the_goals_floor_there_is_still_one_figure_for_every_split() {
+        for count in [0, 1, 4] {
+            let settings = PlanSettings {
+                goals_floor: Cents::from_dollars(400),
+                ..splitting(&vec![1_000; count])
+            };
+            let plan = compute(&settings, &all_remainder(300)).unwrap();
+
+            assert_eq!(plan.goals, plan.remainder, "the floor takes it all");
+            assert_eq!(plan.splits, vec![Cents::ZERO; count]);
+            assert_eq!(plan.lines.splits, vec![Cents::ZERO; count]);
+            assert_eq!(plan.shortfall.splits, vec![Cents::ZERO; count]);
+        }
+    }
+
     #[test]
     fn four_splits_with_goals_at_zero_never_absorb_more_than_they_repay() {
         let d = Cents::from_dollars;
         let repaid = |l: &Lines| l.splits.iter().copied().sum::<Cents>();
+        let mut absorbed = Cents::ZERO;
         for checking in (0..=900).step_by(75) {
             for owed in [90, 350, 601, 1_000].map(d) {
                 let settings = PlanSettings {
@@ -1311,7 +1329,9 @@ mod tests {
                     "{} at checking {checking}, owed {owed}",
                     plan.back_to_checking
                 );
+                absorbed += plan.back_to_checking;
             }
         }
+        assert!(absorbed > Cents::ZERO, "the bound was never tested");
     }
 }

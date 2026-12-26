@@ -153,7 +153,7 @@ pub(super) fn plan_view() -> PlanView {
         settings,
         expense_constants: Vec::new(),
         split_profile: "Default".into(),
-        gate_names: Default::default(),
+        names: crate::test_support::starting_names(),
         housing: vec![Bill {
             id: crate::db::BillId(1),
             label: "Mortgage".into(),
@@ -180,7 +180,10 @@ pub(super) fn plan_view() -> PlanView {
                 to: None,
                 label: "Withdrawal".into(),
                 cents: dollars(500),
-                lines: vec![(crate::plan_line::Line::Retirement, dollars(500))],
+                lines: vec![(
+                    crate::test_support::starting_split("Retirement"),
+                    dollars(500),
+                )],
                 repaid: Cents::ZERO,
             },
         ]),

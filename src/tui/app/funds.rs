@@ -384,9 +384,8 @@ mod tests {
     use crate::db::fund_mix::{self, AssetClass, Slice};
     use crate::db::setting::{self, key};
     use crate::money::Cents;
-    use crate::plan_line::Line;
     use crate::rate::BasisPoints;
-    use crate::test_support::day;
+    use crate::test_support::{day, split_line};
     use crate::tui::app::test_support;
     use crate::tui::modal::Modal;
     use ratatui::crossterm::event::KeyCode;
@@ -1023,10 +1022,8 @@ mod tests {
         let mut app = app_recommending();
         let settings = crate::plan::settings_from_db(&app.db).unwrap();
         let plan = crate::plan::compute_from_db(&app.db, &settings, app.adhoc).unwrap();
-        assert!(
-            Line::Investment.amount(&plan.lines) > Cents::ZERO,
-            "the fixture's plan invests nothing"
-        );
+        let invested = split_line(&app.db, "Investment").amount(&plan.lines);
+        assert!(invested > Cents::ZERO, "the fixture's plan invests nothing");
 
         let (purchases, recommendation) = app.funds.recommendation().expect("a recommendation");
         let tickers: Vec<&str> = purchases
@@ -1036,14 +1033,11 @@ mod tests {
         // `USM` is the only other fund the chosen account holds, and U.S.
         // stock is already over, so nothing is worth splitting off to it.
         assert_eq!(tickers, ["USB"]);
-        assert_eq!(
-            recommendation.total(),
-            Line::Investment.amount(&plan.lines).trunc_to_dollar()
-        );
+        assert_eq!(recommendation.total(), invested.trunc_to_dollar());
 
         test_support::press(&mut app, KeyCode::Char('7'));
         let screen = test_support::drawn(&mut app);
-        let dollars = Line::Investment.amount(&plan.lines).to_whole_dollars();
+        let dollars = invested.to_whole_dollars();
         assert!(screen.contains(&format!("· USB: ${dollars}")), "{screen}");
         assert!(
             !screen.contains(&format!("${dollars} · USB")),

@@ -5,11 +5,9 @@
 //! report reads the same list -- and its `write` is this screen's alone: the
 //! page has no editor to reach it from.
 
-use crate::db::Db;
 use crate::db::setting::{self, key};
-use crate::db::split_profile::{self, Shares};
+use crate::db::{Db, SplitId, split, split_profile};
 use crate::money::Cents;
-use crate::plan_line::Line;
 use crate::rate::BasisPoints;
 use crate::tui::form::{parse_amount, parse_percent, parse_whole_amount};
 use anyhow::{Context, Result, bail, ensure};
@@ -44,43 +42,36 @@ fn parse_pinned_excess(raw: &str) -> Result<Cents> {
     Ok(cents)
 }
 
-/// Write one of the three discretionary splits, refusing a set that leaves
-/// Goals less than nothing.
+/// Write one split's share, refusing a set that leaves Goals less than
+/// nothing.
 ///
-/// Goals takes what the other three leave -- `100 - (fh + rt + inv)`,
-/// saturating at zero -- so a set totalling over 100 hands every discretionary
-/// dollar to the other three and Goals nothing. Bounded as a *set*, because
-/// that is the only thing the bound is about: each of the three is already
-/// inside `0..=100` on its own and still wrong between them.
+/// Goals takes what the others leave, saturating at zero, so a set totalling
+/// over 100 hands every discretionary dollar to them and Goals nothing.
+/// Bounded as a *set*, because that is the only thing the bound is about: each
+/// share is already inside `0..=100` on its own and still wrong between them.
 ///
 /// This is what makes the clamp in `calc::planning` a backstop rather than the
 /// rule. The share lands in the active split profile, which is the set the
-/// waterfall divides and the one the screen is showing; `share` picks which
-/// of its three this is.
+/// waterfall divides and the one the screen is showing.
 ///
 /// The message quotes the headroom rather than the sum: what the owner needs
 /// is the number they may type, and a set already at 100 means something else
 /// must come down first.
-fn write_split(
-    db: &Db,
-    line: Line,
-    raw: &str,
-    share: fn(&mut Shares) -> &mut BasisPoints,
-) -> Result<()> {
+fn write_split(db: &Db, id: SplitId, raw: &str) -> Result<()> {
     let value = parse_percent(raw)?;
-    let profile = split_profile::active(db)?;
-    let mut shares = profile.shares;
-    *share(&mut shares) = BasisPoints::ZERO;
-    let claimed = shares.total();
+    let profile = split_profile::active(db)?.id;
+    let claimed = split::shares(db, profile)?
+        .into_iter()
+        .filter(|(split, _)| split.id != id)
+        .fold(BasisPoints::ZERO, |total, (_, share)| total + share);
     ensure!(
         value + claimed <= BasisPoints::ONE,
-        "{} leaves {}% at most: the other two splits already claim {}%",
-        line.label(),
+        "{} leaves {}% at most: the other splits already claim {}%",
+        crate::demo::text(&split::get(db, id)?.name),
         BasisPoints::ONE.saturating_sub(claimed).exact_percent(),
         claimed.exact_percent()
     );
-    *share(&mut shares) = value;
-    split_profile::set_shares(db, profile.id, shares)
+    split::set_share(db, profile, id, value)
 }
 
 /// A count of pay periods.
@@ -138,11 +129,7 @@ impl Target {
             Target::GoalsFloor => {
                 setting::set(db, key::GOALS_FLOOR, parse_claim("the goals floor", raw)?)
             }
-            Target::FutureHousingPct => {
-                write_split(db, Line::FutureHousing, raw, |s| &mut s.future_housing)
-            }
-            Target::RetirementPct => write_split(db, Line::Retirement, raw, |s| &mut s.retirement),
-            Target::InvestmentPct => write_split(db, Line::Investment, raw, |s| &mut s.investment),
+            Target::Split(id) => write_split(db, id, raw),
             Target::PinnedExcess => crate::plan::pin(db, parse_pinned_excess(raw)?, today),
             // `e` on a bill opens the bill's own form, which writes the whole
             // row through `bill::update`; no one-field editor reaches here.
@@ -172,9 +159,7 @@ impl Target {
             | Target::Bill(_) => true,
             Target::PeriodsPerYear
             | Target::BillPaymentPct
-            | Target::FutureHousingPct
-            | Target::RetirementPct
-            | Target::InvestmentPct
+            | Target::Split(_)
             | Target::Gate(_)
             | Target::SplitProfile => false,
         }
@@ -183,13 +168,7 @@ impl Target {
     /// Whether this row belongs to the Split block, where `←`/`→`, `a` and
     /// `d` act on the split profile rather than on what they mean elsewhere.
     pub fn in_split_block(self) -> bool {
-        matches!(
-            self,
-            Target::SplitProfile
-                | Target::FutureHousingPct
-                | Target::RetirementPct
-                | Target::InvestmentPct
-        )
+        matches!(self, Target::SplitProfile | Target::Split(_))
     }
 }
 
@@ -206,24 +185,41 @@ mod tests {
     use crate::rate::BasisPoints;
     use crate::test_support::day;
 
-    use crate::db::split_profile::{self, Shares};
+    use crate::db::SplitProfileId;
+    use crate::test_support::split_named;
     use crate::tui::planning::test_support::*;
     use crate::tui::planning::{Editable, Planning};
 
-    fn shares(fh: i64, rt: i64, inv: i64) -> Shares {
-        Shares {
-            future_housing: BasisPoints(fh),
-            retirement: BasisPoints(rt),
-            investment: BasisPoints(inv),
+    fn shares(fh: i64, rt: i64, inv: i64) -> Vec<BasisPoints> {
+        [fh, rt, inv].map(BasisPoints).to_vec()
+    }
+
+    /// What a profile gives each split, in list order.
+    fn shares_of(db: &Db, profile: SplitProfileId) -> Vec<BasisPoints> {
+        let shares = split::shares(db, profile).unwrap();
+        shares.into_iter().map(|(_, share)| share).collect()
+    }
+
+    fn split(db: &Db) -> Vec<BasisPoints> {
+        shares_of(db, split_profile::active(db).unwrap().id)
+    }
+
+    fn retirement(db: &Db) -> BasisPoints {
+        split(db)[1]
+    }
+
+    fn set_split(db: &Db, set: Vec<BasisPoints>) {
+        set_shares(db, split_profile::active(db).unwrap().id, set);
+    }
+
+    fn set_shares(db: &Db, profile: SplitProfileId, set: Vec<BasisPoints>) {
+        for (split, share) in split::list(db).unwrap().into_iter().zip(set) {
+            split::set_share(db, profile, split.id, share).unwrap();
         }
     }
 
-    fn split(db: &Db) -> Shares {
-        split_profile::active(db).unwrap().shares
-    }
-
-    fn set_split(db: &Db, set: Shares) {
-        split_profile::set_shares(db, split_profile::active(db).unwrap().id, set).unwrap();
+    fn pct(db: &Db, name: &str) -> Target {
+        Target::Split(split_named(db, name))
     }
 
     /// A split edit lands in the profile the screen is showing, and the
@@ -232,18 +228,16 @@ mod tests {
     fn a_split_edit_writes_only_the_active_profile() {
         let db = db::open_in_memory().unwrap();
         let first = split_profile::active(&db).unwrap().id;
-        let maxed = split_profile::insert(&db, "Maxed", shares(1_000, 4_000, 2_000)).unwrap();
+        let maxed = split_profile::insert(&db, "Maxed").unwrap();
+        set_shares(&db, maxed, shares(1_000, 4_000, 2_000));
         split_profile::set_active(&db, maxed).unwrap();
 
-        Target::RetirementPct
+        pct(&db, "Retirement")
             .write(&db, day(2026, 8, 14), "45")
             .unwrap();
 
         assert_eq!(split(&db), shares(1_000, 4_500, 2_000));
-        assert_eq!(
-            split_profile::get(&db, first).unwrap().shares,
-            shares(3_000, 2_000, 1_000)
-        );
+        assert_eq!(shares_of(&db, first), shares(3_000, 2_000, 1_000));
     }
 
     #[test]
@@ -257,13 +251,8 @@ mod tests {
     }
 
     #[test]
-    fn only_the_profile_and_its_three_shares_are_in_the_split_block() {
-        for t in [
-            Target::SplitProfile,
-            Target::FutureHousingPct,
-            Target::RetirementPct,
-            Target::InvestmentPct,
-        ] {
+    fn only_the_profile_and_its_shares_are_in_the_split_block() {
+        for t in [Target::SplitProfile, Target::Split(SplitId(1))] {
             assert!(t.in_split_block(), "{t:?}");
         }
         for t in [
@@ -299,18 +288,18 @@ mod tests {
         Target::GoalsFloor
             .write(&db, day(2026, 8, 14), "500")
             .unwrap();
-        Target::FutureHousingPct
+        pct(&db, "Future Housing")
             .write(&db, day(2026, 8, 14), "30")
             .unwrap();
-        Target::RetirementPct
+        pct(&db, "Retirement")
             .write(&db, day(2026, 8, 14), "20")
             .unwrap();
-        Target::InvestmentPct
+        pct(&db, "Investment")
             .write(&db, day(2026, 8, 14), "10")
             .unwrap();
 
         let cents = |k| setting::get(&db, k).unwrap().unwrap();
-        let pct = |k| setting::get(&db, k).unwrap().unwrap();
+        let share = |k| setting::get(&db, k).unwrap().unwrap();
         assert_eq!(cents(key::PLANNING_TARGET), Cents::from_dollars(1_000));
         assert_eq!(cents(key::PLANNING_BUFFER), Cents(200_050));
         assert_eq!(
@@ -318,7 +307,7 @@ mod tests {
             Some(24)
         );
         assert_eq!(cents(key::BILL_PAYMENT_CAP), Cents::from_dollars(3_000));
-        assert_eq!(pct(key::BILL_PAYMENT_PCT), BasisPoints(6_000));
+        assert_eq!(share(key::BILL_PAYMENT_PCT), BasisPoints(6_000));
         assert_eq!(cents(key::MOM_AND_DAD_ANNUAL), Cents::from_dollars(4_000));
         assert_eq!(cents(key::GOALS_FLOOR), Cents::from_dollars(500));
         assert_eq!(split(&db), shares(3_000, 2_000, 1_000));
@@ -487,14 +476,14 @@ mod tests {
     #[test]
     fn a_percentage_takes_a_bare_number_or_a_trailing_sign_and_nothing_else() {
         let db = db::open_in_memory().unwrap();
-        Target::RetirementPct
+        pct(&db, "Retirement")
             .write(&db, day(2026, 8, 14), " 15% ")
             .unwrap();
-        assert_eq!(split(&db).retirement, BasisPoints(1_500));
+        assert_eq!(retirement(&db), BasisPoints(1_500));
 
         for junk in ["fifteen", "", "%", ".", "1.2.3", "1e2", "+5", "-"] {
             assert!(
-                Target::RetirementPct
+                pct(&db, "Retirement")
                     .write(&db, day(2026, 8, 14), junk)
                     .is_err(),
                 "{junk:?} was accepted"
@@ -508,9 +497,9 @@ mod tests {
     fn a_split_takes_a_fraction_of_a_percent() {
         let db = db::open_in_memory().unwrap();
         let write = |target: Target, raw| target.write(&db, day(2026, 8, 14), raw).unwrap();
-        write(Target::FutureHousingPct, "10.5");
-        write(Target::RetirementPct, "20.5%");
-        write(Target::InvestmentPct, "69");
+        write(pct(&db, "Future Housing"), "10.5");
+        write(pct(&db, "Retirement"), "20.5%");
+        write(pct(&db, "Investment"), "69");
 
         assert_eq!(split(&db), shares(1_050, 2_050, 6_900));
         assert_eq!(
@@ -549,11 +538,11 @@ mod tests {
     #[test]
     fn a_third_decimal_is_refused_rather_than_rounded() {
         let db = db::open_in_memory().unwrap();
-        let err = Target::RetirementPct
+        let err = pct(&db, "Retirement")
             .write(&db, day(2026, 8, 14), "10.125")
             .unwrap_err();
         assert!(err.to_string().contains("10.125"), "{err}");
-        assert_eq!(split(&db).retirement, BasisPoints(2_000), "unchanged");
+        assert_eq!(retirement(&db), BasisPoints(2_000), "unchanged");
     }
 
     /// The headroom is quoted to the hundredth too, or a refusal over a
@@ -563,12 +552,12 @@ mod tests {
         let db = db::open_in_memory().unwrap();
         set_split(&db, shares(1_050, 0, 6_900));
 
-        let err = Target::RetirementPct
+        let err = pct(&db, "Retirement")
             .write(&db, day(2026, 8, 14), "20.51")
             .unwrap_err();
 
         assert!(err.to_string().contains("20.5%"), "the headroom: {err}");
-        Target::RetirementPct
+        pct(&db, "Retirement")
             .write(&db, day(2026, 8, 14), "20.5")
             .unwrap();
     }
@@ -582,13 +571,13 @@ mod tests {
         let db = db::open_in_memory().unwrap();
         set_split(&db, shares(3_000, 0, 1_000));
 
-        let err = Target::RetirementPct
+        let err = pct(&db, "Retirement")
             .write(&db, day(2026, 8, 14), "70")
             .unwrap_err();
 
         assert!(err.to_string().contains("60"), "the headroom: {err}");
         assert_eq!(
-            split(&db).retirement,
+            retirement(&db),
             BasisPoints::ZERO,
             "the refused write must not have landed"
         );
@@ -601,11 +590,11 @@ mod tests {
         let db = db::open_in_memory().unwrap();
         set_split(&db, shares(3_000, 0, 1_000));
 
-        Target::RetirementPct
+        pct(&db, "Retirement")
             .write(&db, day(2026, 8, 14), "60")
             .unwrap();
 
-        assert_eq!(split(&db).retirement, BasisPoints(6_000));
+        assert_eq!(retirement(&db), BasisPoints(6_000));
     }
 
     /// The headroom is measured against the profile's own other two shares,
@@ -617,11 +606,11 @@ mod tests {
         // Future Housing 30 and Investment 10, so Retirement may have 60 and
         // no more.
         assert!(
-            Target::RetirementPct
+            pct(&db, "Retirement")
                 .write(&db, day(2026, 8, 14), "61")
                 .is_err()
         );
-        Target::RetirementPct
+        pct(&db, "Retirement")
             .write(&db, day(2026, 8, 14), "60")
             .unwrap();
     }
@@ -632,16 +621,16 @@ mod tests {
     #[test]
     fn a_percentage_outside_zero_to_one_hundred_is_refused() {
         let db = db::open_in_memory().unwrap();
-        let err = Target::RetirementPct
+        let err = pct(&db, "Retirement")
             .write(&db, day(2026, 8, 14), "-15")
             .unwrap_err();
         assert!(err.to_string().contains("-15"), "{err}");
         assert!(
-            Target::RetirementPct
+            pct(&db, "Retirement")
                 .write(&db, day(2026, 8, 14), "101")
                 .is_err()
         );
-        assert_eq!(split(&db).retirement, BasisPoints(2_000), "unchanged");
+        assert_eq!(retirement(&db), BasisPoints(2_000), "unchanged");
     }
 
     /// The `.max(1)` clamps downstream are the backstop; the form is where a
@@ -686,9 +675,7 @@ mod tests {
         for target in [
             Target::PeriodsPerYear,
             Target::BillPaymentPct,
-            Target::FutureHousingPct,
-            Target::RetirementPct,
-            Target::InvestmentPct,
+            Target::Split(SplitId(1)),
         ] {
             assert!(!target.is_money(), "{target:?} writes no amount");
         }

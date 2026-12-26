@@ -198,6 +198,11 @@ pub fn set_destination(db: &Db, id: SplitId, to: Destination) -> Result<()> {
     Ok(())
 }
 
+/// The split Funds reads its next investment off, if there is one.
+pub fn fund_source(db: &Db) -> Result<Option<SplitId>> {
+    Ok(list(db)?.into_iter().find(|s| s.fund_source).map(|s| s.id))
+}
+
 /// Make `id` the split Funds reads its next investment off, or none of them.
 ///
 /// A change drops [`key::PINNED_INVESTMENT`], which is what the *old* source
@@ -206,8 +211,7 @@ pub fn set_fund_source(db: &Db, id: Option<SplitId>) -> Result<()> {
     if let Some(id) = id {
         get(db, id)?;
     }
-    let current = list(db)?.into_iter().find(|s| s.fund_source).map(|s| s.id);
-    if current == id {
+    if fund_source(db)? == id {
         return Ok(());
     }
     db.transaction(|db| {
@@ -276,12 +280,7 @@ mod tests {
     }
 
     fn another_profile(db: &Db) -> SplitProfileId {
-        let none = split_profile::Shares {
-            future_housing: BasisPoints(0),
-            retirement: BasisPoints(0),
-            investment: BasisPoints(0),
-        };
-        split_profile::insert(db, "Maxed", none).unwrap()
+        split_profile::insert(db, "Maxed").unwrap()
     }
 
     fn shares_by_name(db: &Db, profile: SplitProfileId) -> Vec<(String, i64)> {

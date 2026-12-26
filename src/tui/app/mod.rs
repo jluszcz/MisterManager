@@ -2161,10 +2161,9 @@ mod tests {
             //
             // `Housing` and `Mom & Dad` are goals in the fixture too, and are
             // deliberately absent for the same reason `Mortgage`/`HOA` are:
-            // each is also a Planning line's own word --
-            // `Line::CurrentHousing.label()` is `"Housing"`
-            // (`src/plan_line.rs`) and `Line::MomAndDad.label()` is
-            // `"Mom & Dad"`, drawn literally by `plan_rows::rows` -- so an
+            // each is also in a Planning line's own word -- `Current Housing`
+            // and `Mom & Dad` (`plan_line::Names`), drawn literally by
+            // `plan_rows::rows` -- so an
             // absence check on either would fail on vocabulary rather than on
             // a leak. `Roth IRA` has no such collision: the gate's own word
             // is the shorter `Gate::Roth.label()`, `"Roth"`
@@ -2493,9 +2492,10 @@ mod tests {
         use crate::tui::planning::Target;
         let mut app = planning_app();
         press(&mut app, KeyCode::Char('5'));
+        let split = crate::test_support::split_named(&app.db, "Investment");
         for (target, keys) in [
             (Target::SplitProfile, " · d delete · ←/→ profile"),
-            (Target::InvestmentPct, " · d delete · ←/→ profile"),
+            (Target::Split(split), " · d delete · ←/→ profile"),
             (Target::Gate(crate::gate::Gate::Roth), " · ⇧↑↓ move"),
             (Target::GoalsFloor, " · f expense"),
             (Target::Buffer, ""),
@@ -2551,7 +2551,7 @@ mod tests {
         assert!(app.planning.transfer_detail().is_empty());
         assert!(!footer(&app).contains("Enter why"));
 
-        let key = destination_key(crate::plan_line::Line::FutureHousing);
+        let key = destination_key(crate::plan_line::Line::MomAndDad);
         setting::set(&app.db, key, crate::db::GoalId(999)).unwrap();
         app.reload().unwrap();
         assert!(!app.planning.transfer_detail().is_empty());

@@ -351,7 +351,7 @@ const PLANNING: [Entry; 10] = [
     Entry {
         key: "e",
         label: Label::Own("edit"),
-        detail: "Edit the selected row: a constant is typed into a field, a bill opens its full form, a destination is chosen from a list of goals, and the Split heading renames the split profile. A gate's goal and name are set in the Gates block. A figure typed into Excess (Used) pins it, in whole dollars and without what is owed back to checking, which is added on top. The three splits may not total over 100.",
+        detail: "Edit the selected row: a constant is typed into a field, a bill opens its full form, a destination is chosen from a list of goals, and the Split heading renames the split profile. A gate's goal and name are set in the Gates block. A figure typed into Excess (Used) pins it, in whole dollars and without what is owed back to checking, which is added on top. The splits may not total over 100.",
     },
     Entry {
         key: "a",

@@ -49,7 +49,8 @@ fn from_a1(range: SheetRange) -> SheetRange {
 use crate::archive;
 use crate::db::account;
 use crate::db::setting::key;
-use crate::db::{self, AccountId, Db, bill, setting, split_profile};
+use crate::db::split::{self, Split};
+use crate::db::{self, AccountId, Db, SplitId, bill, setting, split_profile};
 use crate::default_source::Source;
 use crate::gate;
 use crate::rate::BasisPoints;
@@ -236,8 +237,22 @@ fn set_default_sources(db: &Db, defaults: &[(Source, AccountId)]) -> Result<()> 
     Ok(())
 }
 
+/// The splits the sheet has cells for, in `F25:F27`'s order.
+const SHEET_SPLITS: [&str; 3] = ["Future Housing", "Retirement", "Investment"];
+
+/// The splits those cells belong to, or `None` where the owner's list no
+/// longer holds all three under the sheet's own names.
+fn sheet_splits(splits: &[Split]) -> Option<[SplitId; 3]> {
+    let found = SHEET_SPLITS.map(|name| splits.iter().find(|s| s.name == name).map(|s| s.id));
+    match found {
+        [Some(fh), Some(rt), Some(inv)] => Some([fh, rt, inv]),
+        _ => None,
+    }
+}
+
 /// `F25:F27` into the active split profile, and only that one: the sheet
 /// carries one unnamed set, and the owner's other profiles are theirs.
+/// Nothing is written where [`sheet_splits`] finds no splits to write to.
 ///
 /// Merged over what the profile already holds, so a sheet carrying only two
 /// of the three leaves the third standing. Each share is checked as its cell
@@ -246,24 +261,34 @@ fn set_default_sources(db: &Db, defaults: &[(Source, AccountId)]) -> Result<()> 
 /// it, because the figure to correct may be the profile's. The whole import is
 /// one transaction, so a refusal here takes the rest of it with it.
 fn splits(db: &Db, cells: [Option<BasisPoints>; 3]) -> Result<()> {
-    let profile = split_profile::active(db)?;
-    let mut shares = profile.shares;
-    let [fh, rt, inv] = cells;
+    let Some(ids) = sheet_splits(&split::list(db)?) else {
+        return Ok(());
+    };
+    let profile = split_profile::active(db)?.id;
     let mut kept = Vec::new();
-    for (share, pct, cell, label) in [
-        (&mut shares.future_housing, fh, "F25", "Future Housing"),
-        (&mut shares.retirement, rt, "F26", "Retirement"),
-        (&mut shares.investment, inv, "F27", "Investment"),
-    ] {
+    let mut read = Vec::new();
+    for (((id, pct), cell), label) in ids
+        .into_iter()
+        .zip(cells)
+        .zip(["F25", "F26", "F27"])
+        .zip(SHEET_SPLITS)
+    {
         match pct {
             Some(pct) => {
                 crate::plan::check_share(&format!("Planning!{cell} (the {label} split)"), pct)?;
-                *share = pct;
+                read.push((id, pct));
             }
             None => kept.push(cell),
         }
     }
-    crate::plan::check_shares(shares).with_context(|| {
+    let set: Vec<(String, BasisPoints)> = split::shares(db, profile)?
+        .into_iter()
+        .map(|(split, held)| {
+            let sheet = read.iter().find(|(id, _)| *id == split.id);
+            (split.name, sheet.map_or(held, |(_, pct)| *pct))
+        })
+        .collect();
+    crate::plan::check_shares(&set).with_context(|| {
         if kept.is_empty() {
             "Planning!F25:F27".to_string()
         } else {
@@ -274,7 +299,10 @@ fn splits(db: &Db, cells: [Option<BasisPoints>; 3]) -> Result<()> {
             )
         }
     })?;
-    split_profile::set_shares(db, profile.id, shares)
+    for (id, pct) in read {
+        split::set_share(db, profile, id, pct)?;
+    }
+    Ok(())
 }
 
 /// Sheet `Planning` -> settings and the `bill` table. Cell references are in
@@ -374,8 +402,9 @@ fn planning(db: &Db, range: &SheetRange) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db::split_profile::Shares;
+    use crate::db::SplitProfileId;
     use crate::money::Cents;
+    use crate::test_support::split_named;
     use calamine::{Cell, CellErrorType};
 
     /// A range as calamine builds one from a worksheet's filled cells, so it
@@ -440,19 +469,31 @@ mod tests {
         assert_eq!(cell::at(&range, 0, 0), CellData::Empty);
     }
 
-    fn shares(fh: i64, rt: i64, inv: i64) -> Shares {
-        Shares {
-            future_housing: BasisPoints(fh),
-            retirement: BasisPoints(rt),
-            investment: BasisPoints(inv),
-        }
+    /// What a profile gives each split, in list order.
+    fn shares(db: &Db, profile: SplitProfileId) -> Vec<i64> {
+        let shares = split::shares(db, profile).unwrap();
+        shares.into_iter().map(|(_, share)| share.0).collect()
+    }
+
+    #[test]
+    fn a_sheets_splits_are_skipped_where_the_list_no_longer_holds_all_three() {
+        let db = db::open_in_memory().unwrap();
+        let active = split_profile::active(&db).unwrap().id;
+        split::rename(&db, split_named(&db, "Retirement"), "Boat").unwrap();
+
+        splits(&db, [Some(BasisPoints(2_500)); 3]).unwrap();
+
+        assert_eq!(shares(&db, active), [3_000, 2_000, 1_000]);
     }
 
     #[test]
     fn the_sheets_splits_land_in_the_active_profile_and_leave_the_others_alone() {
         let db = db::open_in_memory().unwrap();
         let first = split_profile::active(&db).unwrap().id;
-        let maxed = split_profile::insert(&db, "Maxed", shares(1_000, 4_000, 2_000)).unwrap();
+        let maxed = split_profile::insert(&db, "Maxed").unwrap();
+        for (split, share) in split::list(&db).unwrap().iter().zip([1_000, 4_000, 2_000]) {
+            split::set_share(&db, maxed, split.id, BasisPoints(share)).unwrap();
+        }
         split_profile::set_active(&db, maxed).unwrap();
 
         splits(
@@ -462,14 +503,11 @@ mod tests {
         .unwrap();
 
         assert_eq!(
-            split_profile::get(&db, maxed).unwrap().shares,
-            shares(2_500, 1_500, 2_000),
+            shares(&db, maxed),
+            [2_500, 1_500, 2_000],
             "a cell the sheet leaves blank keeps the profile's own share"
         );
-        assert_eq!(
-            split_profile::get(&db, first).unwrap().shares,
-            shares(3_000, 2_000, 1_000)
-        );
+        assert_eq!(shares(&db, first), [3_000, 2_000, 1_000]);
     }
 
     #[test]
@@ -487,8 +525,8 @@ mod tests {
         let err = format!("{err:#}");
         assert!(err.contains("120"), "{err}");
         assert_eq!(
-            split_profile::active(&db).unwrap().shares,
-            shares(3_000, 2_000, 1_000)
+            shares(&db, split_profile::active(&db).unwrap().id),
+            [3_000, 2_000, 1_000]
         );
     }
 
@@ -727,7 +765,8 @@ mod tests {
     fn a_blank_planning_cell_is_accepted_and_leaves_what_it_would_have_set_alone() {
         for blank in blanks() {
             let db = db::open_in_memory().unwrap();
-            let kept = split_profile::active(&db).unwrap().shares;
+            let active = split_profile::active(&db).unwrap().id;
+            let kept = shares(&db, active);
             let cells = OPTIONAL_CELLS.map(|(row, col, _)| (row, col, blank.clone()));
 
             planning(&db, &planning_sheet(&cells)).unwrap();
@@ -747,7 +786,7 @@ mod tests {
                 );
             }
             assert_eq!(setting::get(&db, key::BILL_PAYMENT_PCT).unwrap(), None);
-            assert_eq!(split_profile::active(&db).unwrap().shares, kept);
+            assert_eq!(shares(&db, active), kept);
         }
     }
 

@@ -162,7 +162,7 @@ A gate is its place in the priority order and nothing more: `calc` takes `GateSt
 
 - **Each gate takes what its goal still needs and no more**, out of the splits in list order — so a
   split giving any of them nothing still fills it, and Goals is never drawn on. `calc` takes any
-  number of splits; `plan::settings_from_db` lists future housing, retirement, investment.
+  number of splits, and knows each by its place in the list alone.
 - **A gate on a closed goal draws nothing, and `transfer::plan` refuses the payday.** The waterfall
   is still drawn, because the Gates block is where the gate is pointed elsewhere.
 - **A gate's line is summed first and floored once**, so separate floors don't leak a dollar out of
@@ -171,10 +171,10 @@ A gate is its place in the priority order and nothing more: `calc` takes `GateSt
 Each priority has its own tests, because both branches read false in the ordinary case and a gate
 with no exercising test silently rots.
 
-### Future Housing is one destination, floored once
+### A split is one destination, floored once
 
-What the gates leave of the future housing share is one line. Whether it lands as a down payment or
-a mortgage payment is the layer above's question; splitting it here, the way the sheet's `D35`/`D41`
+What the gates leave of a split's share is one line. Whether the first lands as a down payment or
+a mortgage payment is the layer above's question; dividing it here, the way the sheet's `D35`/`D41`
 do, floors twice and can leak a dollar.
 
 ## The fund allocation targets

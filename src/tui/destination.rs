@@ -26,7 +26,7 @@ pub struct Offered {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Choice {
     /// Clear the key. The money leaves the tracked system -- a destination in
-    /// its own right, and how the account-backed lines are meant to stand, so it
+    /// its own right, and the one every new split starts with, so it
     /// is a row to choose rather than an absence to back out into.
     Unset,
     Goal {
@@ -84,7 +84,14 @@ impl Chooser {
     /// goals only. Lifting it by id alone would find nothing, drop the
     /// cursor onto the withdrawal, and let a stray `Enter` clear a
     /// destination that was never in question.
-    pub fn new(line: Line, offered: Vec<Offered>, current: Option<Offered>) -> Chooser {
+    ///
+    /// `label` is the line's name as a display draws it, for the title.
+    pub fn new(
+        line: Line,
+        label: String,
+        offered: Vec<Offered>,
+        current: Option<Offered>,
+    ) -> Chooser {
         let mut choices = Vec::with_capacity(offered.len() + 1);
         if let Some(o) = &current {
             choices.push(Choice::Goal {
@@ -112,7 +119,7 @@ impl Chooser {
 
         let mut chooser = Chooser {
             line,
-            label: line.label().to_string(),
+            label,
             prefilled: false,
             choices,
             visible: Vec::new(),
@@ -123,11 +130,10 @@ impl Chooser {
         chooser
     }
 
-    /// The same list for a gate: titled with the gate's name, and narrowed to
+    /// The same list for a gate: narrowed to
     /// the goals called what the one it names is. A gate is repointed when its
     /// goal is closed and begun again under the same name.
-    pub fn for_gate(mut self, label: String, goal: Option<&str>) -> Chooser {
-        self.label = label;
+    pub fn for_gate(mut self, goal: Option<&str>) -> Chooser {
         if let Some(goal) = goal {
             goal.chars().for_each(|c| self.search.push(c));
             self.prefilled = true;
@@ -338,7 +344,12 @@ mod tests {
     }
 
     fn chooser(current: Option<i64>) -> Chooser {
-        Chooser::new(Line::MomAndDad, offered(), one(current))
+        Chooser::new(
+            Line::MomAndDad,
+            "Mom & Dad".to_string(),
+            offered(),
+            one(current),
+        )
     }
 
     fn selected_name(chooser: &Chooser) -> String {
@@ -442,7 +453,12 @@ mod tests {
             container: "Rainy Day".to_string(),
             closed: false,
         };
-        let chooser = Chooser::new(Line::MomAndDad, offered(), Some(closed));
+        let chooser = Chooser::new(
+            Line::MomAndDad,
+            "Mom & Dad".to_string(),
+            offered(),
+            Some(closed),
+        );
         assert_eq!(selected_name(&chooser), "Peak Design");
         assert_eq!(chooser.selected_index(), 0);
     }
@@ -606,8 +622,9 @@ mod tests {
     #[test]
     fn a_gates_title_holds_its_longest_name_and_the_needle_beside_it() {
         let named = || {
-            Chooser::new(Line::Gate(crate::gate::Gate::Roth), offered(), None)
-                .for_gate("x".repeat(crate::gate::NAME_LIMIT), Some("Vacation 2026"))
+            let label = "x".repeat(crate::gate::NAME_LIMIT);
+            Chooser::new(Line::Gate(crate::gate::Gate::Roth), label, offered(), None)
+                .for_gate(Some("Vacation 2026"))
         };
         let mut searching = named();
         searching.begin_search();

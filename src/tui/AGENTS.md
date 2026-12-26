@@ -437,10 +437,9 @@ or a result would expire on the frame it appeared in.
   the same as the report); `Unmet Asks` and `Shortfall` foot the block outside the `match` a failure
   empties, and are absent rather than zero on an ordinary payday. `App::planning_view` reads
   `spread_ask_total` on its own, not through `transfer::plan`.
-- **Some destination rows are read-only.** The plug has no key; Retirement and Investment hold an
-  account and unset is how they stand; Roth and Emergency Fund share their gate's key, so a pick
-  there would decide the gate — it is changed from the Gates block, and a destination row must not
-  become a quieter second door to it.
+- **Some destination rows are read-only.** The plug has no destination of its own; Roth and
+  Emergency Fund share their gate's key, so a pick there would decide the gate — it is changed from
+  the Gates block, and a destination row must not become a quieter second door to it.
 - **The Split block answers `←`/`→`, `a` and `d` for the split profile** (`Target::in_split_block`);
   everywhere else on the screen `a`/`d` act on bills. A switch is live, not a preview.
 

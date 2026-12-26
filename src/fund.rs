@@ -8,7 +8,7 @@ use crate::calc::fund as calc_fund;
 use crate::calc::planning::GateState;
 use crate::db::account::{self, Kind};
 use crate::db::setting::{self, key};
-use crate::db::{AccountId, Db};
+use crate::db::{AccountId, Db, SplitId, split};
 use crate::money::Cents;
 use crate::plan;
 use crate::plan_line::Line;
@@ -34,7 +34,7 @@ pub fn targets_from_db(db: &Db, today: NaiveDate) -> Result<calc_fund::Targets> 
     Ok(calc_fund::targets(age, intl))
 }
 
-/// Where the Planning waterfall's `Investment` line is bought into, and what
+/// Where the Fund source's line of the waterfall is bought into, and what
 /// there is to buy with.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Investment {
@@ -45,21 +45,21 @@ pub struct Investment {
     pub withdrawn: bool,
 }
 
-/// The account the Planning waterfall's `Investment` line is bought into,
+/// The account the Fund source's line is bought into,
 /// beside what the waterfall puts on that line at `adhoc` -- or `None` when
 /// no account is chosen (or one chosen that is gone, or is no longer an
 /// investment account -- see [`key::INVESTMENT_ACCOUNT`]).
 ///
-/// The line is `None` in three further states, none of them an error: a plan
-/// that will not resolve, a gate on a closed goal, and a line at zero. The
-/// first two are the Planning screen's to explain, and a recommendation off
-/// any of the three would be advice about money the waterfall is not moving.
+/// The line is `None` in four further states, none of them an error: no split
+/// is the Fund source, a plan that will not resolve, a gate on a closed goal,
+/// and a line at zero. The middle two are the Planning screen's to explain,
+/// and a recommendation off any of the four would be advice about money the waterfall is not moving.
 /// The account is answered anyway, because the Funds screen's typed amount
 /// stands in for the line and needs somewhere to be bought into whatever the
 /// waterfall says.
 ///
 /// `adhoc` for the reason `plan::compute_from_db` takes it: a planned figure
-/// is the one on the Planning screen's `Investment` row, and that row follows
+/// is the one on that split's row of the Planning screen, and the row follows
 /// the scrub.
 ///
 /// What a pinned payday recorded comes ahead of the plan and follows neither.
@@ -76,17 +76,24 @@ pub fn investment(db: &Db, adhoc: NaiveDate) -> Result<Option<Investment>> {
     {
         return Ok(None);
     }
+    let Some(source) = split::fund_source(db)? else {
+        return Ok(Some(Investment {
+            account: id,
+            line: None,
+            withdrawn: false,
+        }));
+    };
     let written = setting::get(db, key::PINNED_INVESTMENT)?;
     Ok(Some(Investment {
         account: id,
-        line: written.or_else(|| planned_investment(db, adhoc)),
+        line: written.or_else(|| planned_investment(db, source, adhoc)),
         withdrawn: written.is_some(),
     }))
 }
 
-/// What the waterfall puts on the `Investment` line, when that is money it
+/// What the waterfall puts on `source`'s line, when that is money it
 /// is actually moving.
-fn planned_investment(db: &Db, adhoc: NaiveDate) -> Option<Cents> {
+fn planned_investment(db: &Db, source: SplitId, adhoc: NaiveDate) -> Option<Cents> {
     // Both reads are the plan's, and the Planning screen reports either
     // failing in place of the plan rather than failing the reload -- so
     // neither may fail it from here.
@@ -98,14 +105,17 @@ fn planned_investment(db: &Db, adhoc: NaiveDate) -> Option<Cents> {
     if plan.gates.contains(&GateState::Closed) {
         return None;
     }
-    (Line::Investment.amount(&plan.lines) > Cents::ZERO)
-        .then_some(Line::Investment.amount(&plan.lines))
+    let line = Line::all(&split::list(db).ok()?)
+        .into_iter()
+        .find(|line| line.split() == Some(source))?;
+    let cents = line.amount(&plan.lines);
+    (cents > Cents::ZERO).then_some(cents)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db;
+    use crate::db::{self, txn};
     use crate::test_support::day;
     use chrono::Datelike;
 
@@ -141,6 +151,41 @@ mod tests {
 
         assert_eq!(targets.intl_stock, BasisPoints(3_280));
         assert_eq!(targets.us_stock, BasisPoints(4_920));
+    }
+
+    #[test]
+    fn with_no_fund_source_there_is_no_planned_line_and_the_account_still_answers() {
+        let today = day(2026, 8, 18);
+        let db = db::open_in_memory().unwrap();
+        let checking = account::insert(&db, "CHK", "Everyday", Kind::Cash, 0, None).unwrap();
+        account::set_group(&db, checking, account::Group::Checking).unwrap();
+        txn::insert(
+            &db,
+            &txn::NewTxn {
+                date: today,
+                cents: Cents::from_dollars(25_000),
+                account_id: checking,
+                description: "opening balance".to_string(),
+                recurring_txn_id: None,
+            },
+        )
+        .unwrap();
+        let taxable = Some(account::TaxTreatment::Taxable);
+        let id = account::insert(&db, "BRK", "Holdings", Kind::Investment, 1, taxable).unwrap();
+        setting::set(&db, key::INVESTMENT_ACCOUNT, id).unwrap();
+        let sourced = investment(&db, today).unwrap().unwrap();
+        assert!(sourced.line.is_some(), "the fixture plans an investment");
+
+        split::set_fund_source(&db, None).unwrap();
+
+        assert_eq!(
+            investment(&db, today).unwrap(),
+            Some(Investment {
+                account: id,
+                line: None,
+                withdrawn: false,
+            })
+        );
     }
 
     /// Unset is a question for the screen to ask, not a zero to assume.

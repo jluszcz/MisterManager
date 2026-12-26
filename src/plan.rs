@@ -1,11 +1,11 @@
 use crate::calc::planning::{self, GATES, GateState, PlanInputs, PlanSettings};
 use crate::db::account;
 use crate::db::setting::key;
-use crate::db::split_profile::{self, Shares};
-use crate::db::{Db, bill, goal, setting, txn};
-use crate::gate::{self, Gate, Priority};
+use crate::db::{Db, bill, goal, setting, split, split_profile, txn};
+use crate::gate::{self, Gate, NAME_LIMIT, Priority};
 use crate::goal as goal_engine;
 use crate::money::Cents;
+use crate::plan_line::{Line, Names};
 use crate::plan_rows::Target;
 use crate::rate::BasisPoints;
 use crate::transfer;
@@ -47,9 +47,10 @@ pub fn settings_from_db(db: &Db) -> Result<PlanSettings> {
     // is read through the same `Key<T>` constants, so nothing about which key
     // holds which type is given up to buy them back.
     let s = setting::all(db)?;
-    // The three splits are the active profile's rather than settings, and
-    // have no default: a database always holds an active profile.
-    let split = split_profile::active(db)?.shares;
+    // The shares are the active profile's rather than settings, and have no
+    // default: a database always holds an active profile. In the list's own
+    // order, which is what ties `Line::Split`'s index to a share.
+    let shares = split::shares(db, split_profile::active(db)?.id)?;
     Ok(PlanSettings {
         target: s.get_or(key::PLANNING_TARGET, dollars(10_000))?,
         buffer: s.get_or(key::PLANNING_BUFFER, dollars(5_000))?,
@@ -58,7 +59,7 @@ pub fn settings_from_db(db: &Db) -> Result<PlanSettings> {
         bill_payment_pct: s.get_or(key::BILL_PAYMENT_PCT, BasisPoints(4_000))?,
         mom_and_dad_annual: s.get_or(key::MOM_AND_DAD_ANNUAL, dollars(12_000))?,
         goals_floor: s.get_or(key::GOALS_FLOOR, dollars(400))?,
-        splits: vec![split.future_housing, split.retirement, split.investment],
+        splits: shares.into_iter().map(|(_, share)| share).collect(),
     })
 }
 
@@ -141,9 +142,9 @@ pub fn check_share(what: &str, pct: BasisPoints) -> Result<()> {
 
 /// Refuse a set of splits that leaves Goals less than nothing.
 ///
-/// Goals takes what the other three leave -- `100 - (fh + rt + inv)`,
-/// saturating at zero -- so a set totalling over 100 hands every discretionary
-/// dollar to the other three and Goals nothing at all. `calc::planning` clamps
+/// Goals takes what the others leave, saturating at zero, so a set totalling
+/// over 100 hands every discretionary dollar to them and Goals nothing at
+/// all. `calc::planning` clamps
 /// each share against what the ones above it left, but that is a backstop: the
 /// figures it produces are not the ones the percentages claim, and nothing on
 /// any screen says so.
@@ -160,33 +161,55 @@ pub fn check_share(what: &str, pct: BasisPoints) -> Result<()> {
 /// as a real transfer instruction moving money the wrong way.
 ///
 /// The set is checked second because the per-field rule is what makes it mean
-/// anything: three shares that sum inside 100 by cancelling each other out is
+/// anything: shares that sum inside 100 by cancelling each other out are
 /// the arithmetic the set rule assumes cannot happen.
 ///
 /// On values rather than the database, because the import has to check the
 /// set it is about to write: the table's `CHECK` would refuse an out-of-range
 /// share with a constraint error, where this names the split and the sheet's
-/// figure.
-pub fn check_shares(shares: Shares) -> Result<()> {
-    let (fh, rt, inv) = (shares.future_housing, shares.retirement, shares.investment);
-    for (label, pct) in [
-        ("Future Housing", fh),
-        ("Retirement", rt),
-        ("Investment", inv),
-    ] {
-        check_share(&format!("the {label} split"), pct)?;
+/// figure. Each is named as the caller hands it over, so one whose error
+/// reaches a screen masks the names first.
+pub fn check_shares(shares: &[(String, BasisPoints)]) -> Result<()> {
+    for (name, pct) in shares {
+        check_share(&format!("the {name} split"), *pct)?;
     }
-    let total = shares.total();
+    let total = shares
+        .iter()
+        .fold(BasisPoints::ZERO, |total, (_, pct)| total + *pct);
+    let each: Vec<String> = shares
+        .iter()
+        .map(|(name, pct)| format!("{name} {}%", pct.exact_percent()))
+        .collect();
     anyhow::ensure!(
         total <= BasisPoints::ONE,
-        "the three splits total {}%, which leaves Goals nothing: \
-         Future Housing {}%, Retirement {}%, Investment {}%",
+        "the splits total {}%, which leaves Goals nothing: {}",
         total.exact_percent(),
-        fh.exact_percent(),
-        rt.exact_percent(),
-        inv.exact_percent()
+        each.join(", ")
     );
     Ok(())
+}
+
+/// A name for a gate or a split, trimmed, refused when blank, too long, or
+/// already another Planning line's in any case: the two would be one label
+/// over two rows. `except` is the line being named, which may keep its own.
+///
+/// Folded with `to_lowercase` rather than by SQLite's `NOCASE`, which reaches
+/// ASCII alone.
+pub fn check_line_name(db: &Db, name: &str, except: Option<Line>) -> Result<String> {
+    let name = name.trim();
+    anyhow::ensure!(!name.is_empty(), "a Planning line needs a name");
+    anyhow::ensure!(
+        name.chars().count() <= NAME_LIMIT,
+        "a Planning line's name is at most {NAME_LIMIT} characters"
+    );
+    let names = Names::load(db)?;
+    for line in Line::all(names.splits()) {
+        anyhow::ensure!(
+            Some(line) == except || names.stored(line).to_lowercase() != name.to_lowercase(),
+            "another Planning line is already called that"
+        );
+    }
+    Ok(name.to_string())
 }
 
 /// Refuse a pinned excess the waterfall cannot run off.
@@ -296,6 +319,12 @@ pub fn compute_restoring(
         back_to_checking: Cents::ZERO,
     };
 
+    // The debts below read a line's amount by its place in the list, so a
+    // plan over another list would credit one split's money to the next.
+    anyhow::ensure!(
+        settings.splits.len() == split::list(db)?.len(),
+        "the splits changed while they were being planned"
+    );
     let debts = transfer::debts(db, restored)?;
     planning::compute_absorbing(settings, &inputs, debts.total(), |lines| {
         debts.absorbed(lines)
@@ -344,8 +373,7 @@ mod tests {
     use crate::db::GoalId;
     use crate::db::account::{Group, Kind};
     use crate::db::goal::NewGoal;
-    use crate::plan_line::{Destination, Line};
-    use crate::test_support::day;
+    use crate::test_support::{day, split_line, split_named};
 
     /// A goal the database does not have configured must leave its gate off,
     /// so a hand-built database -- or a workbook with no Roth row -- can
@@ -592,7 +620,7 @@ mod tests {
         // The Roth fills out of Future Housing first, which keeps the rest of
         // its share, floored.
         assert_eq!(
-            Line::FutureHousing.amount(&plan.lines),
+            split_line(&db, "Future Housing").amount(&plan.lines),
             (settings.splits[0].of(plan.remainder) - Cents::from_dollars(1_000)).floor_to_dollar()
         );
     }
@@ -679,12 +707,14 @@ mod tests {
         );
     }
 
-    fn shares(fh: i64, rt: i64, inv: i64) -> split_profile::Shares {
-        split_profile::Shares {
-            future_housing: BasisPoints(fh),
-            retirement: BasisPoints(rt),
-            investment: BasisPoints(inv),
-        }
+    fn shares(fh: i64, rt: i64, inv: i64) -> Vec<(String, BasisPoints)> {
+        [
+            ("Future Housing", fh),
+            ("Retirement", rt),
+            ("Investment", inv),
+        ]
+        .map(|(name, share)| (name.to_string(), BasisPoints(share)))
+        .to_vec()
     }
 
     /// The defaults total 60, so a fresh database is already a set the
@@ -692,7 +722,50 @@ mod tests {
     #[test]
     fn the_default_splits_leave_goals_a_share() {
         let db = db::open_in_memory().unwrap();
-        check_shares(split_profile::active(&db).unwrap().shares).unwrap();
+        let active = split_profile::active(&db).unwrap().id;
+        let held: Vec<_> = split::shares(&db, active)
+            .unwrap()
+            .into_iter()
+            .map(|(split, share)| (split.name, share))
+            .collect();
+        assert_eq!(held, shares(3_000, 2_000, 1_000));
+        check_shares(&held).unwrap();
+    }
+
+    #[test]
+    fn a_name_is_refused_in_any_case_against_splits_gates_and_the_fixed_lines() {
+        let db = db::open_in_memory().unwrap();
+        crate::gate::rename(&db, Gate::Roth, "Été").unwrap();
+        for taken in [
+            "Bills",
+            "Current Housing",
+            "Goals",
+            "Mom & Dad",
+            "Emergency Fund",
+            "Été",
+            "Future Housing",
+            "Retirement",
+            "Investment",
+        ] {
+            for name in [
+                taken.to_string(),
+                format!("  {} ", taken.to_lowercase()),
+                taken.to_uppercase(),
+            ] {
+                let err = check_line_name(&db, &name, None).unwrap_err().to_string();
+                assert!(err.contains("already called that"), "{name:?}: {err}");
+            }
+        }
+        assert_eq!(check_line_name(&db, "  Boat ", None).unwrap(), "Boat");
+        for unnamed in ["", "   ", &"x".repeat(NAME_LIMIT + 1)] {
+            assert!(check_line_name(&db, unnamed, None).is_err(), "{unnamed:?}");
+        }
+
+        // A line keeps its own name in another case, and no other line's.
+        let retirement = Some(split_line(&db, "Retirement"));
+        let own = check_line_name(&db, "RETIREMENT", retirement);
+        assert_eq!(own.unwrap(), "RETIREMENT");
+        assert!(check_line_name(&db, "investment", retirement).is_err());
     }
 
     /// The waterfall divides by whichever profile the owner last switched
@@ -700,7 +773,10 @@ mod tests {
     #[test]
     fn settings_read_the_active_profiles_shares() {
         let db = db::open_in_memory().unwrap();
-        let maxed = split_profile::insert(&db, "Maxed", shares(1_000, 4_000, 2_000)).unwrap();
+        let maxed = split_profile::insert(&db, "Maxed").unwrap();
+        for (name, share) in shares(1_000, 4_000, 2_000) {
+            split::set_share(&db, maxed, split_named(&db, &name), share).unwrap();
+        }
         split_profile::set_active(&db, maxed).unwrap();
 
         let s = settings_from_db(&db).unwrap();
@@ -718,7 +794,7 @@ mod tests {
     fn a_split_below_zero_is_refused_even_when_the_three_total_under_a_hundred() {
         let set = shares(15_000, -6_000, 500);
 
-        let err = check_shares(set).unwrap_err().to_string();
+        let err = check_shares(&set).unwrap_err().to_string();
 
         // The first one outside the bound, named as the sheet's own row.
         assert!(
@@ -734,7 +810,7 @@ mod tests {
     fn a_split_past_a_hundred_is_refused_on_its_own() {
         let set = shares(10_100, 0, 0);
 
-        let err = check_shares(set).unwrap_err().to_string();
+        let err = check_shares(&set).unwrap_err().to_string();
 
         assert!(
             err.contains("101"),
@@ -749,7 +825,7 @@ mod tests {
     fn splits_totalling_over_one_hundred_are_refused_with_all_three_named() {
         let set = shares(6_000, 3_000, 3_000);
 
-        let err = check_shares(set).unwrap_err().to_string();
+        let err = check_shares(&set).unwrap_err().to_string();
 
         assert!(err.contains("120"), "the total is not named: {err}");
         for part in ["60", "30"] {
@@ -763,7 +839,7 @@ mod tests {
     fn splits_landing_exactly_on_one_hundred_are_accepted() {
         let set = shares(5_000, 3_000, 2_000);
 
-        check_shares(set).unwrap();
+        check_shares(&set).unwrap();
     }
 
     /// An unset key is a waterfall running off the live balance, which is
@@ -844,16 +920,14 @@ mod tests {
         setting::set(&db, key::MOM_AND_DAD_ANNUAL, Cents::ZERO).unwrap();
         setting::set(&db, key::GOALS_FLOOR, Cents::ZERO).unwrap();
         let split = split_profile::active(&db).unwrap().id;
-        split_profile::set_shares(
-            &db,
-            split,
-            Shares {
-                future_housing: BasisPoints::ZERO,
-                retirement: BasisPoints::ZERO,
-                investment: BasisPoints(investment * 100),
-            },
-        )
-        .unwrap();
+        for (name, percent) in [
+            ("Future Housing", 0),
+            ("Retirement", 0),
+            ("Investment", investment),
+        ] {
+            let share = BasisPoints(percent * 100);
+            split::set_share(&db, split, split_named(&db, name), share).unwrap();
+        }
         (db, today)
     }
 
@@ -996,10 +1070,12 @@ mod tests {
         let (db, today) = owing_a_thousand(30);
         with_an_investment_account(&db);
         let savings = account::by_code(&db, "SAV", Kind::Cash).unwrap().unwrap();
-        let Destination::Account(landing) = Line::Investment.destination() else {
-            panic!("the Investment line lands in an account");
-        };
-        setting::set(&db, landing, savings.id).unwrap();
+        split::set_destination(
+            &db,
+            split_named(&db, "Investment"),
+            split::Destination::Account(savings.id),
+        )
+        .unwrap();
         pin(&db, d(4_000), today).unwrap();
 
         write_payday(&db, today);
@@ -1034,7 +1110,7 @@ mod tests {
         assert_eq!(invested(&db, today), Some(d(600)));
 
         unpin(&db).unwrap();
-        let line = Line::Investment.amount(&computed(&db, today).lines);
+        let line = split_line(&db, "Investment").amount(&computed(&db, today).lines);
         assert_eq!(invested(&db, today).unwrap_or(Cents::ZERO), line);
     }
 

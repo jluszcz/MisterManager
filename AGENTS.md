@@ -113,9 +113,9 @@ rather than a plausible one.
 
 **Both tables are code, in `src/test_support::{cash, credit, investment, fund_name}`**, so a
 fixture takes a code and gets the name rather than restating the pairing — and a code outside
-either panics rather than being quietly named something new. Those builders, `day`, and
-`walk_until!` are the whole of what `mod tests` blocks share: what a module *chose* stays in the
-module, which is why each `today()` is still local.
+either panics rather than being quietly named something new. Those builders, `day`,
+`walk_until!`, and the helpers that find a split's id or line by name are the whole of what
+`mod tests` blocks share: what a module *chose* stays in the module, which is why each `today()` is still local.
 
 The one exception is `src/tui/app/`, a *family* rather than a second crate-wide seam: its screen
 modules test one `App` against one fixture database, whose rows are dated by hand around the
@@ -213,9 +213,10 @@ the code. The same rule governs each module `AGENTS.md` against the code beneath
   is a supported state — the money leaves the tracked system as a withdrawal. Dangling is corrupt,
   and `transfer::plan` refuses loudly rather than reinterpreting it as a withdrawal, which would
   move real money on the strength of a stale row. A key naming a closed goal is refused too, but only
-  when its line moves money; a gate's is refused whatever the amounts. `transfer::wiring` reads the same rules without
-  enforcing them, because the Planning screen has to *draw* a database `plan` would refuse; both go
-  through `transfer::resolve`, which is what makes them one set of rules.
+  when its line moves money; a gate's is refused whatever the amounts. **A split's destination is a
+  column rather than a key, and foreign keys hold it**, so it can be unset or closed and never
+  dangling. `transfer::wiring` reads the same rules without enforcing them, because the Planning screen has to *draw* a database `plan` would refuse; both go
+  through `transfer::resolve_line`, which is what makes them one set of rules.
 - **Some keys are prefills rather than resolutions, and there a dangling id reads as unset.**
   `default_source::Source` (which account `t`'s and `p`'s `From` open on) and
   `key::INVESTMENT_ACCOUNT` spend nothing on the answer, and the screen a refusal would block is the
@@ -321,10 +322,11 @@ the code. The same rule governs each module `AGENTS.md` against the code beneath
   `src/mix/AGENTS.md`. **No rule drops the issuer from the front of it**: the words that would do
   the dropping are the fund families the owner holds, which may not be named here, so the Funds
   screen is sized for the whole name instead.
-- **The `Investment` line is split across the chosen account's funds, judged against the whole
+- **The Fund source's line is split across the chosen account's funds, judged against the whole
   portfolio**, in `allocation::recommend` alone. It is drawn on Funds and deliberately not in the
-  report, which is read rather than acted on. The account is `key::INVESTMENT_ACCOUNT` — not
-  `Line::Investment`'s destination key, which names the *cash* account the money lands in.
+  report, which is read rather than acted on. The line is that of the one split marked
+  `split.fund_source`, and with none marked nothing is recommended. The account is
+  `key::INVESTMENT_ACCOUNT` — not the split's own destination, which names where the *cash* lands.
 - **A refresh is atomic across every ticker but tolerant of any one of them.** `mix::refresh`
   fetches with no transaction open (a write lock across blocking HTTP would cost something and buy
   nothing), then writes all of them in one. A failed fetch keeps that ticker's previous mix; a
@@ -378,9 +380,14 @@ the code. The same rule governs each module `AGENTS.md` against the code beneath
 - **The transfers never total more than the excess**, and **housing is paid first** —
   `src/calc/AGENTS.md` derives both. What a line lost to the cap is `Plan::shortfall`, drawn by both
   sinks.
-- **The three discretionary splits live in `split_profile`, and the one active row is the whole of
-  what the waterfall divides by.** A missing active row is corrupt, not unconfigured — the writers
-  never leave none. An import writes the sheet's one unnamed set into the active profile. **They are
+- **The splits are the owner's list (`split`), and the active profile's shares of it
+  (`split_share`) are the whole of what the waterfall divides by.** A split is named by id
+  everywhere past the import; `Line::Split`'s `index` is only its place in the list one plan was
+  computed from, so a `Line` is built from the same read as the `Lines` it is asked about.
+  `transfer::plan` and `plan::compute_restoring` refuse a list of another length, and nothing reads
+  a missing split as zero. A missing active profile is corrupt, not unconfigured — the writers
+  never leave none. An import writes the sheet's one unnamed set into the active profile, while the
+  list still holds the three names the sheet has cells for. **The shares are
   bounded one at a time and as a set, at both writers** (the form and the import), because
   `BasisPoints::of` hands a negative share to a line unclamped and nothing reads a line's sign; the
   clamp in `calc::planning` is a silent backstop for a database written before those rules. They
@@ -413,11 +420,12 @@ the code. The same rule governs each module `AGENTS.md` against the code beneath
 - **The duplicate-payday warning scans a window around the default date**, because that date is
   editable and the case it exists for is a re-run stepped onto the day the first one landed. It is
   a warning, not a block, and is computed once when the modal opens.
-- **`Line::FutureHousing`'s stored key still says `down_payment` on purpose**: existing databases
-  hold that goal's id under it. Set, the line funds a down-payment goal; unset, it leaves as a
-  mortgage payment.
-- **`Line::label` and a line's goal-name substring are different strings on purpose** — `Bills` is
-  the label for the line funding "Bill Payments". The substring is read at import and nowhere else.
+- **A line's name has two readers, and only `plan_line::Names` gives them out.** `stored` is what a
+  ledger row is written with and a new name is checked against; `drawn` is the same name through the
+  `--demo` mask, and every display takes that one. `transfer::Row::Withdrawal` carries the stored
+  name as `label`, so a screen drawing the row asks `drawn` for its `line` instead.
+- **A line's name and its goal-name substring are different strings on purpose** — `Bills` is
+  the name of the line funding "Bill Payments". The substring is read at import and nowhere else.
 - **Bills are a table, not a setting**, split into `Housing` and `Other` because only housing reaches
   `current_housing`. A half-filled bill row is an import error, because a dropped bill inflates the
   excess.

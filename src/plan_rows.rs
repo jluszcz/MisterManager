@@ -21,11 +21,11 @@
 
 use crate::account_label::Account;
 use crate::calc::planning::{GateState, Plan, PlanSettings, Progress, per_period};
-use crate::db::BillId;
 use crate::db::setting::{Key, key};
-use crate::gate::{Gate, Names};
+use crate::db::{BillId, SplitId};
+use crate::gate::Gate;
 use crate::money::Cents;
-use crate::plan_line::Line;
+use crate::plan_line::{Line, Names};
 use crate::rate::BasisPoints;
 use crate::transfer;
 use chrono::NaiveDate;
@@ -48,16 +48,15 @@ pub enum Target {
     BillPaymentPct,
     MomAndDadAnnual,
     GoalsFloor,
-    FutureHousingPct,
-    RetirementPct,
-    InvestmentPct,
+    /// What the active split profile gives this split.
+    Split(SplitId),
     PinnedExcess,
     Bill(BillId),
     /// A gate, which is edited by choosing the goal it names.
     Gate(Gate),
     /// The split profile the Split block is divided by: the block's heading,
-    /// which edits the profile's name. Its shares are the three `*Pct`
-    /// targets above.
+    /// which edits the profile's name. Its shares are the
+    /// [`Target::Split`]s.
     SplitProfile,
 }
 
@@ -165,7 +164,7 @@ pub fn transfers(rows: &[transfer::Row]) -> Vec<Transfer> {
                 lines: lines.clone(),
                 repaid: row.repaid(),
             },
-            transfer::Row::Withdrawal { line, cents } => Transfer {
+            transfer::Row::Withdrawal { line, cents, .. } => Transfer {
                 to: None,
                 label: "Withdrawal".to_string(),
                 cents: *cents,
@@ -413,8 +412,9 @@ pub struct Input<'a> {
     /// The active split profile's name, as this medium draws it -- the
     /// screen masks it under `--demo`, the report draws it as stored.
     pub split_profile: &'a str,
-    /// What each gate is called.
-    pub gate_names: &'a Names,
+    /// What every line is called, off the list of splits `plan` was computed
+    /// from.
+    pub names: &'a Names,
 }
 
 /// The transfers a payday would write, then `Planning!C1:G41` top to bottom
@@ -461,7 +461,7 @@ pub fn rows(input: &Input) -> Vec<Row> {
                             true => Extra::Gap(cut),
                             false => Extra::None,
                         },
-                        ..Row::figure(&line.drawn(input.gate_names), *cents, 2)
+                        ..Row::figure(&input.names.drawn(*line), *cents, 2)
                     });
                 }
                 // Whole dollars, as both sinks draw it: cents alone would read `0`.
@@ -590,7 +590,7 @@ pub fn rows(input: &Input) -> Vec<Row> {
         };
         rows.push(Row {
             target: Some(Target::Gate(gate)),
-            ..Row::new(Kind::Figure, &input.gate_names.drawn(gate), value, 1)
+            ..Row::new(Kind::Figure, &input.names.drawn(Line::Gate(gate)), value, 1)
         });
     }
 
@@ -634,19 +634,22 @@ pub fn rows(input: &Input) -> Vec<Row> {
         target: Some(Target::SplitProfile),
         ..Row::heading(&format!("Split · {}", input.split_profile))
     });
-    // In the order `plan::settings_from_db` lists the splits.
-    let splits = [
-        (Line::FutureHousing, Target::FutureHousingPct),
-        (Line::Retirement, Target::RetirementPct),
-        (Line::Investment, Target::InvestmentPct),
-    ];
-    for ((line, target), (cents, pct)) in splits.into_iter().zip(p.splits.iter().zip(&s.splits)) {
-        rows.push(Row::split(line.label(), *cents, *pct, Some(target), 1));
+    for line in Line::all(input.names.splits()) {
+        let Line::Split { id, index } = line else {
+            continue;
+        };
+        rows.push(Row::split(
+            &input.names.drawn(line),
+            p.splits[index],
+            s.splits[index],
+            Some(Target::Split(id)),
+            1,
+        ));
     }
     // The plug takes what the others leave, so there is no share of its own to
     // type.
     rows.push(Row::split(
-        Line::Goals.label(),
+        &input.names.drawn(Line::Goals),
         p.goals,
         s.goals_pct(),
         None,
@@ -700,7 +703,8 @@ fn counted_biweekly(input: &Input, periods: i64) -> Option<Cents> {
 mod tests {
     use super::*;
     use crate::calc::planning::{PlanInputs, compute};
-    use crate::db::AccountId;
+    use crate::db::{self, AccountId, split};
+    use crate::test_support::{split_named, starting_names, starting_split};
 
     fn settings() -> PlanSettings {
         let d = Cents::from_dollars;
@@ -752,7 +756,7 @@ mod tests {
             scrubbed_adhoc: None,
             expense_constants: constants,
             split_profile: "Default",
-            gate_names: &Names::default(),
+            names: &starting_names(),
         })
     }
 
@@ -796,7 +800,7 @@ mod tests {
             scrubbed_adhoc: None,
             expense_constants: &[],
             split_profile: "Default",
-            gate_names: &Names::default(),
+            names: &starting_names(),
         });
         assert_eq!(at(&rows, "Roth").value, Value::Progress(progress));
         assert_eq!(at(&rows, "Emergency Fund").value, Value::Stated("met"));
@@ -812,6 +816,15 @@ mod tests {
 
     /// The waterfall over the fixture above, with one of its inputs moved.
     fn built(transfers: &[Transfer], edit: impl FnOnce(&mut Input)) -> Vec<Row> {
+        built_under(&starting_names(), transfers, edit)
+    }
+
+    /// [`built`], with the lines called something else.
+    fn built_under(
+        names: &Names,
+        transfers: &[Transfer],
+        edit: impl FnOnce(&mut Input),
+    ) -> Vec<Row> {
         let plan = plan();
         let settings = settings();
         let housing = vec![bill(1, "Mortgage", 1_200), bill(2, "HOA", 300)];
@@ -827,7 +840,7 @@ mod tests {
             scrubbed_adhoc: None,
             expense_constants: &[],
             split_profile: "Default",
-            gate_names: &Names::default(),
+            names,
         };
         edit(&mut input);
         rows(&input)
@@ -945,13 +958,37 @@ mod tests {
         );
     }
 
-    /// The plug takes what the other three shares leave, so there is nothing
+    #[test]
+    fn the_split_block_lists_the_splits_in_order_with_goals_last() {
+        let db = db::open_in_memory().unwrap();
+        split::rename(&db, split_named(&db, "Retirement"), "Boat").unwrap();
+        split::reorder(&db, split_named(&db, "Investment"), 0).unwrap();
+        let names = Names::load(&db).unwrap();
+        let rows = built_under(&names, &[], |_| {});
+
+        let start = labels(&rows).iter().position(|l| l == "Split · Default");
+        let block = &rows[start.unwrap() + 1..];
+        assert_eq!(
+            labels(block),
+            ["Investment", "Future Housing", "Boat", "Goals"]
+        );
+        // Each figure and share follows the split's place, not its name.
+        let (plan, settings) = (plan(), settings());
+        for (row, (index, split)) in block.iter().zip(names.splits().iter().enumerate()) {
+            assert_eq!(row.value, Value::Money(plan.splits[index]));
+            assert_eq!(row.extra, Extra::Percent(settings.splits[index]));
+            assert_eq!(row.target, Some(Target::Split(split.id)));
+        }
+        assert_eq!(block[3].target, None);
+    }
+
+    /// The plug takes what the other shares leave, so there is nothing
     /// to type on its row -- and it still carries the share it came to, which
     /// is what makes the block foot to 100.
     #[test]
     fn the_goals_plug_shows_its_share_and_offers_nothing_to_edit() {
         let rows = built(&[], |_| {});
-        let goals = at(&rows, Line::Goals.label());
+        let goals = at(&rows, "Goals");
 
         assert_eq!(goals.target, None);
         assert_eq!(goals.extra, Extra::Percent(BasisPoints(3_500)));
@@ -973,7 +1010,7 @@ mod tests {
                 to: None,
                 label: "Withdrawal".to_string(),
                 cents: Cents::from_dollars(100),
-                lines: vec![(Line::Retirement, Cents::from_dollars(100))],
+                lines: vec![(starting_split("Retirement"), Cents::from_dollars(100))],
                 repaid: Cents::ZERO,
             },
         ];
@@ -986,9 +1023,9 @@ mod tests {
             [
                 "Transfers",
                 "Rainy Day",
-                Line::Goals.label(),
+                "Goals",
                 "Withdrawal",
-                Line::Retirement.label()
+                "Retirement"
             ]
         );
     }
@@ -1010,12 +1047,7 @@ mod tests {
         let rows = built(&into_rainy_day(4_850, 150), |_| {});
         assert_eq!(
             labels(&rows)[..4],
-            [
-                "Transfers",
-                "Rainy Day",
-                Line::Goals.label(),
-                "Back to Checking"
-            ]
+            ["Transfers", "Rainy Day", "Goals", "Back to Checking"]
         );
         assert_eq!(rows[3].value, Value::Money(Cents::from_dollars(-150)));
         assert_eq!(rows[3].depth, 2);
@@ -1053,7 +1085,7 @@ mod tests {
             scrubbed_adhoc: None,
             expense_constants: &[],
             split_profile: "Default",
-            gate_names: &Names::default(),
+            names: &starting_names(),
         });
         let start = labels(&rows)
             .iter()
@@ -1114,7 +1146,7 @@ mod tests {
                 to: None,
                 label: "Withdrawal".to_string(),
                 cents: Cents::from_dollars(100),
-                lines: vec![(Line::Retirement, Cents::from_dollars(100))],
+                lines: vec![(starting_split("Retirement"), Cents::from_dollars(100))],
                 repaid: Cents::ZERO,
             },
         ];
@@ -1129,7 +1161,7 @@ mod tests {
             scrubbed_adhoc: None,
             expense_constants: &[],
             split_profile: "Default",
-            gate_names: &Names::default(),
+            names: &starting_names(),
         });
 
         assert_eq!(rows[2].extra, Extra::Gap(Cents::from_dollars(237)));
@@ -1159,7 +1191,7 @@ mod tests {
             scrubbed_adhoc: None,
             expense_constants: &[],
             split_profile: "Default",
-            gate_names: &Names::default(),
+            names: &starting_names(),
         });
 
         assert_eq!(rows[1].kind, Kind::Note);
@@ -1364,9 +1396,7 @@ mod tests {
             Target::BillPaymentPct,
             Target::MomAndDadAnnual,
             Target::GoalsFloor,
-            Target::FutureHousingPct,
-            Target::RetirementPct,
-            Target::InvestmentPct,
+            Target::Split(SplitId(1)),
             Target::PinnedExcess,
             Target::Bill(BillId(1)),
         ] {
@@ -1393,9 +1423,7 @@ mod tests {
             Target::BillPaymentPct,
             Target::MomAndDadAnnual,
             Target::GoalsFloor,
-            Target::FutureHousingPct,
-            Target::RetirementPct,
-            Target::InvestmentPct,
+            Target::Split(SplitId(1)),
             Target::PinnedExcess,
             Target::Bill(BillId(1)),
         ] {
@@ -1438,7 +1466,7 @@ mod tests {
             scrubbed_adhoc: None,
             expense_constants: &[],
             split_profile: "Default",
-            gate_names: &Names::default(),
+            names: &starting_names(),
         });
 
         assert_eq!(at(&rows, "Expenses").extra, Extra::Annual(Cents(i64::MAX)));
@@ -1467,7 +1495,7 @@ mod tests {
                 scrubbed_adhoc: None,
                 expense_constants: &[Target::BillPaymentCap, Target::GoalsFloor],
                 split_profile: "Default",
-                gate_names: &Names::default(),
+                names: &starting_names(),
             },
             26,
         );

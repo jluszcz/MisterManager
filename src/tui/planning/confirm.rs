@@ -2,6 +2,7 @@
 //! and the date they would carry.
 
 use crate::money::Cents;
+use crate::plan_line::Names;
 use crate::transfer;
 use crate::tui::Label;
 use crate::tui::form::{Caret, DateField, Step};
@@ -20,13 +21,22 @@ use ratatui::text::Line as TextLine;
 /// opens next.
 pub struct TransferConfirm {
     rows: Vec<transfer::Row>,
+    /// What the lines behind `rows` are called, for a withdrawal to be drawn
+    /// under.
+    names: Names,
     date: DateField,
 }
 
 impl TransferConfirm {
-    pub fn new(rows: Vec<transfer::Row>, today: NaiveDate, date: NaiveDate) -> TransferConfirm {
+    pub fn new(
+        rows: Vec<transfer::Row>,
+        names: Names,
+        today: NaiveDate,
+        date: NaiveDate,
+    ) -> TransferConfirm {
         TransferConfirm {
             rows,
+            names,
             date: DateField::on(today, date),
         }
     }
@@ -104,8 +114,11 @@ pub fn render_transfers(frame: &mut Frame, confirm: &TransferConfirm) {
                 transfer::Row::Transfer { name, cents, .. } => {
                     (crate::demo::text(name).into_owned(), *cents)
                 }
-                // The app's own vocabulary, never masked.
-                transfer::Row::Withdrawal { line, cents } => (line.label().to_string(), *cents),
+                // The line's drawn name rather than the row's `label`, which is
+                // what the ledger is written with and is never masked.
+                transfer::Row::Withdrawal { line, cents, .. } => {
+                    (confirm.names.drawn(*line), *cents)
+                }
             };
             let repaid = row.repaid();
             if repaid == Cents::ZERO {
@@ -135,7 +148,7 @@ mod tests {
 
     use crate::plan_line::Line;
 
-    use crate::test_support::day;
+    use crate::test_support::{day, starting_names, starting_split};
     use crate::transfer::{self};
     use crate::tui::MIN_WIDTH;
 
@@ -146,7 +159,12 @@ mod tests {
     /// says what it is about to write beside what was typed.
     #[test]
     fn a_shorthand_on_the_transfer_confirmation_shows_the_date_it_will_write() {
-        let mut confirm = TransferConfirm::new(Vec::new(), day(2026, 8, 21), day(2026, 8, 24));
+        let mut confirm = TransferConfirm::new(
+            Vec::new(),
+            starting_names(),
+            day(2026, 8, 21),
+            day(2026, 8, 24),
+        );
         for _ in 0.."2026-08-24".len() {
             confirm.backspace();
         }
@@ -164,7 +182,12 @@ mod tests {
     /// beside it is noise on every date the owner types in full.
     #[test]
     fn a_confirmation_date_typed_in_full_is_shown_once() {
-        let confirm = TransferConfirm::new(Vec::new(), day(2026, 8, 21), day(2026, 8, 24));
+        let confirm = TransferConfirm::new(
+            Vec::new(),
+            starting_names(),
+            day(2026, 8, 21),
+            day(2026, 8, 24),
+        );
         let text = drawn_confirm(&confirm);
         assert_eq!(text.matches("2026-08-24").count(), 1, "{text}");
     }
@@ -173,7 +196,12 @@ mod tests {
     /// that guessed at one would be a date the dialog never writes.
     #[test]
     fn a_half_typed_confirmation_date_is_offered_no_resolution() {
-        let mut confirm = TransferConfirm::new(Vec::new(), day(2026, 8, 21), day(2026, 8, 24));
+        let mut confirm = TransferConfirm::new(
+            Vec::new(),
+            starting_names(),
+            day(2026, 8, 21),
+            day(2026, 8, 24),
+        );
         for _ in 0.."24".len() {
             confirm.backspace();
         }
@@ -200,6 +228,7 @@ mod tests {
         }];
         let text = drawn_confirm(&TransferConfirm::new(
             rows,
+            starting_names(),
             day(2026, 8, 24),
             day(2026, 8, 24),
         ));
@@ -218,6 +247,27 @@ mod tests {
             "no scrambled destination found: {text}"
         );
         assert!(text.contains("2026-08-24"), "the date must stay: {text}");
+    }
+
+    /// A withdrawal is headed by the owner's own name for a split, beside the
+    /// fixed words this modal draws as they are.
+    #[cfg(feature = "demo")]
+    #[test]
+    fn a_demo_masks_the_split_a_withdrawal_is_for() {
+        crate::demo::install_with_salt(7);
+        let rows = vec![transfer::Row::Withdrawal {
+            line: starting_split("Retirement"),
+            label: "Retirement".to_string(),
+            cents: Cents(197_900),
+        }];
+        let text = drawn_confirm(&TransferConfirm::new(
+            rows,
+            starting_names(),
+            day(2026, 8, 24),
+            day(2026, 8, 24),
+        ));
+        assert!(!text.contains("Retirement"), "{text}");
+        assert!(text.contains(&*crate::demo::text("Retirement")), "{text}");
     }
 
     fn drawn_confirm(confirm: &TransferConfirm) -> String {
@@ -252,12 +302,14 @@ mod tests {
                 repaid: Vec::new(),
             },
             transfer::Row::Withdrawal {
-                line: Line::Retirement,
+                line: starting_split("Retirement"),
+                label: "Retirement".to_string(),
                 cents: Cents(197_900),
             },
         ];
         let text = drawn_confirm(&TransferConfirm::new(
             rows,
+            starting_names(),
             day(2026, 8, 24),
             day(2026, 8, 24),
         ));
@@ -277,7 +329,7 @@ mod tests {
             lines: vec![(Line::Goals, Cents(cents + repaid))],
             repaid: vec![(crate::db::GoalId(1), Cents(repaid))],
         }];
-        TransferConfirm::new(rows, day(2026, 8, 24), day(2026, 8, 24))
+        TransferConfirm::new(rows, starting_names(), day(2026, 8, 24), day(2026, 8, 24))
     }
 
     /// A repayment is the one thing that puts cents on a transfer, and the
@@ -314,7 +366,7 @@ mod tests {
     #[test]
     fn the_confirm_modal_opens_two_business_days_out_and_refuses_a_bad_date() {
         let date = crate::calc::business_day::add(day(2026, 8, 20), 2).unwrap();
-        let mut confirm = TransferConfirm::new(Vec::new(), date, date);
+        let mut confirm = TransferConfirm::new(Vec::new(), starting_names(), date, date);
         assert_eq!(confirm.date_value(), "2026-08-24");
         assert_eq!(confirm.commit().unwrap(), day(2026, 8, 24));
 
@@ -331,7 +383,12 @@ mod tests {
     /// the same meaning they carry on every other date field in the app.
     #[test]
     fn the_arrows_step_the_confirm_date_by_a_day() {
-        let mut confirm = TransferConfirm::new(Vec::new(), day(2026, 8, 24), day(2026, 8, 24));
+        let mut confirm = TransferConfirm::new(
+            Vec::new(),
+            starting_names(),
+            day(2026, 8, 24),
+            day(2026, 8, 24),
+        );
         confirm.step_date(Step::NEXT);
         assert_eq!(confirm.date_value(), "2026-08-25");
         confirm.step_date(Step::PREVIOUS);
@@ -343,7 +400,12 @@ mod tests {
     /// date field in the app.
     #[test]
     fn the_brackets_step_the_confirm_date_by_a_month() {
-        let mut confirm = TransferConfirm::new(Vec::new(), day(2026, 8, 24), day(2026, 8, 24));
+        let mut confirm = TransferConfirm::new(
+            Vec::new(),
+            starting_names(),
+            day(2026, 8, 24),
+            day(2026, 8, 24),
+        );
         confirm.step_date(Step::NEXT_MONTH);
         assert_eq!(confirm.date_value(), "2026-09-24");
         confirm.step_date(Step::PREVIOUS_MONTH);
@@ -355,7 +417,12 @@ mod tests {
     /// is already there rather than conjuring one.
     #[test]
     fn the_arrows_leave_a_half_typed_confirm_date_alone() {
-        let mut confirm = TransferConfirm::new(Vec::new(), day(2026, 8, 24), day(2026, 8, 24));
+        let mut confirm = TransferConfirm::new(
+            Vec::new(),
+            starting_names(),
+            day(2026, 8, 24),
+            day(2026, 8, 24),
+        );
         for _ in 0..10 {
             confirm.backspace();
         }

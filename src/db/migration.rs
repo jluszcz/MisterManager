@@ -568,7 +568,8 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         // The splits as a list the owner edits, shared by every profile, with
         // what each profile gives each one beside it. The two indexes are what
         // hold a name to one split in any case, and the Fund source to at most
-        // one of them.
+        // one of them. The profile's three share columns and the splits'
+        // destination settings go in the data half, which reads them first.
         sql: "CREATE TABLE split (
                 id INTEGER PRIMARY KEY,
                 name TEXT NOT NULL CHECK (length(trim(name)) > 0),
@@ -593,7 +594,7 @@ pub(super) const MIGRATIONS: &[Migration] = &[
 
 /// Arm 27's data half: the three fixed splits become the list's first three
 /// rows, with every profile's share of each and the destination its setting
-/// names.
+/// names. The columns and settings they are read out of are then dropped.
 ///
 /// A fresh database has the seeded `Default` profile and no destination set,
 /// so it gets three withdrawals.
@@ -641,6 +642,13 @@ fn seed_splits(conn: &Connection) -> Result<()> {
             ),
             [conn.last_insert_rowid()],
         )?;
+    }
+    for (_, share, _, _, key, _) in SPLITS {
+        conn.execute(
+            &format!("ALTER TABLE split_profile DROP COLUMN {share}"),
+            [],
+        )?;
+        conn.execute("DELETE FROM setting WHERE key = ?1", [key])?;
     }
     Ok(())
 }
@@ -932,7 +940,8 @@ mod tests {
     }
 
     /// A database brought to just below the split-profile arm, given `rows`
-    /// of `setting`, then taken the rest of the way.
+    /// of `setting`, then taken through that arm and no further: a later one
+    /// moves the shares into a table of their own.
     fn at_split_profile_arm(rows: &str) -> Connection {
         const SPLIT_PROFILE_AT: i64 = 23;
         let at = MIGRATIONS
@@ -943,7 +952,7 @@ mod tests {
         apply(&conn, SCHEMA, &MIGRATIONS[..at]).unwrap();
         conn.execute_batch(&format!("INSERT INTO setting (key, value) VALUES {rows}"))
             .unwrap();
-        apply(&conn, SCHEMA, MIGRATIONS).unwrap();
+        apply(&conn, SCHEMA, &MIGRATIONS[..=at]).unwrap();
         conn
     }
 
@@ -991,14 +1000,16 @@ mod tests {
     fn the_split_arm_carries_every_profiles_shares_and_each_destination() {
         let (conn, applied) = at_split_arm(
             "INSERT INTO account (id, code, name, kind, grp)
-               VALUES (7, 'SAV', 'Rainy Day', 'cash', 'savings');
+               VALUES (7, 'SAV', 'Rainy Day', 'cash', 'savings'),
+                      (9, 'BKR', 'Brokerage', 'cash', 'savings');
              INSERT INTO goal (id, name, container_account_id, base_cents)
                VALUES (5, 'Vacation', 7, 100000);
              INSERT INTO split_profile (name, future_housing_bp, retirement_bp, investment_bp)
                VALUES ('Maxed', 1000, 4000, 2000);
              INSERT INTO setting (key, value) VALUES
                ('planning.goal.down_payment_id', '5'),
-               ('planning.account.retirement_id', '7')",
+               ('planning.account.retirement_id', '7'),
+               ('planning.account.investment_id', '9')",
         );
         applied.unwrap();
         assert_eq!(
@@ -1006,11 +1017,41 @@ mod tests {
             [
                 ("Future Housing".to_string(), Some(5), None, false),
                 ("Retirement".to_string(), None, Some(7), false),
-                ("Investment".to_string(), None, None, true),
+                ("Investment".to_string(), None, Some(9), true),
             ]
         );
         assert_eq!(shares_of(&conn, "Default"), [3_000, 2_000, 1_000]);
         assert_eq!(shares_of(&conn, "Maxed"), [1_000, 4_000, 2_000]);
+    }
+
+    #[test]
+    fn the_split_arm_drops_the_share_columns_and_the_three_destination_settings() {
+        let (conn, applied) = at_split_arm(
+            "INSERT INTO account (id, code, name, kind, grp)
+               VALUES (7, 'SAV', 'Rainy Day', 'cash', 'savings');
+             INSERT INTO goal (id, name, container_account_id, base_cents)
+               VALUES (5, 'Vacation', 7, 100000);
+             INSERT INTO setting (key, value) VALUES
+               ('planning.goal.down_payment_id', '5'),
+               ('planning.account.retirement_id', '7'),
+               ('planning.account.investment_id', '7'),
+               ('planning.goal.housing_id', '5')",
+        );
+        applied.unwrap();
+        let read = |sql: &str| -> Vec<String> {
+            let mut stmt = conn.prepare(sql).unwrap();
+            let rows = stmt.query_map([], |r| r.get(0)).unwrap();
+            rows.collect::<rusqlite::Result<_>>().unwrap()
+        };
+        assert_eq!(
+            read("SELECT name FROM pragma_table_info('split_profile') ORDER BY cid"),
+            ["id", "name", "active"]
+        );
+        assert_eq!(
+            read("SELECT key FROM setting WHERE key LIKE 'planning.%_id'"),
+            ["planning.goal.housing_id"],
+            "a key the arm never named stays"
+        );
     }
 
     #[test]

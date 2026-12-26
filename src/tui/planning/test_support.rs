@@ -15,6 +15,7 @@ use crate::gate::Gate;
 use crate::money::Cents;
 use crate::plan_line::Line;
 use crate::rate::BasisPoints;
+use crate::test_support::{starting_names, starting_split};
 use crate::transfer::{self, Container, Landing, Wiring};
 use chrono::NaiveDate;
 
@@ -84,11 +85,14 @@ pub(super) fn transfers(plan: &Plan) -> Vec<transfer::Row> {
             to: crate::db::AccountId(2),
             name: "Brokerage".to_string(),
             color: None,
-            cents: Line::FutureHousing.amount(l)
+            cents: starting_split("Future Housing").amount(l)
                 + l.mom_and_dad
                 + l.gates[Gate::EmergencyFund.index()],
             lines: vec![
-                (Line::FutureHousing, Line::FutureHousing.amount(l)),
+                (
+                    starting_split("Future Housing"),
+                    starting_split("Future Housing").amount(l),
+                ),
                 (Line::MomAndDad, l.mom_and_dad),
                 (
                     Line::Gate(Gate::EmergencyFund),
@@ -101,10 +105,16 @@ pub(super) fn transfers(plan: &Plan) -> Vec<transfer::Row> {
             to: crate::db::AccountId(3),
             name: "Nest Egg".to_string(),
             color: None,
-            cents: Line::Retirement.amount(l) + Line::Investment.amount(l),
+            cents: starting_split("Retirement").amount(l) + starting_split("Investment").amount(l),
             lines: vec![
-                (Line::Retirement, Line::Retirement.amount(l)),
-                (Line::Investment, Line::Investment.amount(l)),
+                (
+                    starting_split("Retirement"),
+                    starting_split("Retirement").amount(l),
+                ),
+                (
+                    starting_split("Investment"),
+                    starting_split("Investment").amount(l),
+                ),
             ],
             repaid: Vec::new(),
         },
@@ -146,14 +156,14 @@ pub(super) fn wiring() -> Vec<Wiring> {
             },
         ),
         wired(Line::Gate(Gate::Roth), in_goal("Roth IRA", "Rainy Day")),
-        wired(Line::FutureHousing, Landing::Withdrawal),
+        wired(starting_split("Future Housing"), Landing::Withdrawal),
         wired(Line::MomAndDad, in_goal("Mom & Dad", "Brokerage")),
         wired(
             Line::Gate(Gate::EmergencyFund),
             in_goal("Emergency Savings", "Brokerage"),
         ),
-        wired(Line::Retirement, Landing::Withdrawal),
-        wired(Line::Investment, Landing::Withdrawal),
+        wired(starting_split("Retirement"), Landing::Withdrawal),
+        wired(starting_split("Investment"), Landing::Withdrawal),
     ]
 }
 
@@ -191,7 +201,7 @@ pub(super) fn view(pinned: Option<Cents>, pinned_at: Option<NaiveDate>) -> View 
         transfer_detail: Vec::new(),
         expense_constants: Vec::new(),
         split_profile: "Default".to_string(),
-        gate_names: Default::default(),
+        names: starting_names(),
         split_profiles: 1,
     }
 }
@@ -240,7 +250,7 @@ pub(super) fn destination(planning: &Planning, line: Line) -> &Row {
     planning.rows()[start..]
         .iter()
         .take_while(|r| !r.label.is_empty())
-        .find(|r| r.label.trim() == line.label())
+        .find(|r| r.label.trim() == starting_names().stored(line))
         .unwrap_or_else(|| panic!("no destination row for {line:?}"))
 }
 
@@ -257,6 +267,6 @@ pub(super) fn transfer_line(planning: &Planning, line: Line) -> &Row {
     planning.rows()[start..]
         .iter()
         .take_while(|r| !(r.label.is_empty() && r.value.is_empty()))
-        .find(|r| r.label.trim() == line.label())
+        .find(|r| r.label.trim() == starting_names().stored(line))
         .unwrap_or_else(|| panic!("no transfer line for {line:?}"))
 }

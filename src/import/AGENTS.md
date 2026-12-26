@@ -103,9 +103,9 @@ derived from the allocation ledger, never stored — which is why `U` never undo
 
 A bucket is interest-ineligible when its name contains `"Down Payment"`, reproducing `Planning!J7`'s
 forced-zero weight. That is the *opening* value; the goal form edits it, and a `--replace` reruns
-the rule. The substring is deliberately a separate constant from `Line::FutureHousing`'s even though
-the text matches: one answers "does interest allocate here", the other "which bucket does the line
-watch", and collapsing them couples the day either needs to change.
+the rule. The substring is deliberately a separate constant from `FUTURE_HOUSING_SUBSTRING` even though
+the text matches: one answers "does interest allocate here", the other "which bucket does the split
+land in", and collapsing them couples the day either needs to change.
 
 **Nothing here writes `account.interest_policy`** — it is a judgment about the account, not a sheet
 fact.
@@ -128,7 +128,7 @@ The recurring goals' cadence comes from header rows in column O, whose own `P` a
 | `E19` / `F19` | `key::BILL_PAYMENT_CAP` / `key::BILL_PAYMENT_PCT`, the second checked by `plan::check_share` |
 | `E20` | `key::MOM_AND_DAD_ANNUAL` |
 | `E24` | `key::GOALS_FLOOR` |
-| `F25:F27` | the split percentages, into the active split profile, each checked by `plan::check_share` and the set by `plan::check_shares` |
+| `F25:F27` | the split percentages, into the active split profile, each checked by `plan::check_share` and the set by `plan::check_shares`; skipped unless the list holds all three of `SHEET_SPLITS` |
 | `C7:D12` | the `bill` table — `C7:C8` Housing, `C9:C12` Other |
 | `J3:J4` | `key::INTL_EQUITY_SHARE` — `J3 / (J3 + J4)`; both cells required |
 
@@ -153,11 +153,12 @@ target moves with a birthday, so cached shares would go stale; one ratio has not
 ## Goal matching happens here, once
 
 Goal names repeat, so nothing downstream may key a goal by name. `GoalMatch` offers each freshly
-inserted goal to a `(Key<GoalId>, substring)` pair — a gate's or a `Line`'s — and the winner's **id**
-goes into `setting`.
+inserted goal to a destination and a substring — a gate's key, a `Line`'s, or the Future Housing
+split — and the winner's **id** goes into `setting`, or onto the split. The split is matched only
+while `sheet_splits` finds all three the sheet has cells for.
 
 **Each key is offered goals from one block only** — the Roth gate, `Line::Bills` and
-`Line::CurrentHousing` from the goal block; the Emergency Fund gate, `Line::FutureHousing` and
+`Line::CurrentHousing` from the goal block; the Emergency Fund gate, the Future Housing split and
 `Line::MomAndDad` from the bucket block — so a goal-block goal named "Emergency Dental" cannot hijack
 the bucket side.
 

@@ -430,7 +430,7 @@ mod tests {
     use crate::money::Cents;
     use crate::plan_line::Line;
 
-    use crate::test_support::{day, walk_until};
+    use crate::test_support::{day, starting_names, starting_split, walk_until};
 
     use crate::tui::MIN_WIDTH;
 
@@ -503,7 +503,7 @@ mod tests {
                         .collect::<String>(),
                 )
             })
-            .find(|(_, line)| line.contains(Line::MomAndDad.label()) && line.contains("Brokerage"))
+            .find(|(_, line)| line.contains("Mom & Dad") && line.contains("Brokerage"))
             .expect("no Mom & Dad destination row");
         let fg = |needle: &str| buffer[(super::super::column_of(&line, needle), y)].fg;
 
@@ -666,16 +666,15 @@ mod tests {
     }
 
     /// The destination block sits below the split, so the end of the screen
-    /// is the last line whose destination `e` can point somewhere -- the
-    /// Emergency Fund row below it shares its key with a gate, and the two
-    /// account lines below that are display only.
+    /// is the last line whose destination `e` can point somewhere, which is
+    /// the last of the splits.
     #[test]
     fn the_last_editable_row_is_the_last_editable_destination() {
         let mut planning = screen();
         planning.select_last();
         assert_eq!(
             planning.selected_editable(),
-            Some(Editable::Destination(Line::MomAndDad))
+            Some(Editable::Destination(starting_split("Investment")))
         );
     }
 
@@ -704,14 +703,14 @@ mod tests {
         }
         assert_eq!(
             planning.selected_editable(),
-            Some(Editable::Destination(Line::MomAndDad))
+            Some(Editable::Destination(starting_split("Investment")))
         );
     }
 
     /// `page_height` is a count of *lines*, so a page has to move that far
     /// down the list and settle on the nearest editable row. Twenty lines from
     /// the top of this screen is the bill-payment block; twenty *editable*
-    /// rows would be off the end of a list that has twenty-two of them,
+    /// rows would be all but the end of a list that has twenty-five of them,
     /// making `PageDown` an `End` in disguise.
     #[test]
     fn paging_down_moves_a_screenful_of_lines_not_the_whole_list() {
@@ -724,12 +723,12 @@ mod tests {
         planning.page_down();
         assert_eq!(
             planning.selected_editable(),
-            Some(Editable::Destination(Line::MomAndDad))
+            Some(Editable::Destination(starting_split("Retirement")))
         );
     }
 
     /// The same, upwards: one page back from the last destination is the
-    /// Gates block, not the top of the screen.
+    /// bill-payment block, not the top of the screen.
     #[test]
     fn paging_up_moves_a_screenful_of_lines_back() {
         let mut planning = screen();
@@ -738,10 +737,7 @@ mod tests {
 
         planning.page_up();
 
-        assert_eq!(
-            planning.selected_target(),
-            Some(Target::Gate(crate::gate::Gate::Roth))
-        );
+        assert_eq!(planning.selected_target(), Some(Target::BillPaymentCap));
     }
 
     /// Paging past either end stops there rather than panicking or wrapping,
@@ -761,7 +757,7 @@ mod tests {
         }
         assert_eq!(
             planning.selected_editable(),
-            Some(Editable::Destination(Line::MomAndDad))
+            Some(Editable::Destination(starting_split("Investment")))
         );
     }
 
@@ -822,11 +818,13 @@ mod tests {
         let block_end = model_rows.len();
         assert!(block_start < block_end, "nothing rendered below the split");
 
+        let names = starting_names();
         let targets = [
-            Line::CurrentHousing.label(),
-            Line::Gate(crate::gate::Gate::EmergencyFund).label(),
-            Line::FutureHousing.label(),
-        ];
+            Line::CurrentHousing,
+            Line::Gate(crate::gate::Gate::EmergencyFund),
+            starting_split("Future Housing"),
+        ]
+        .map(|line| names.stored(line));
         let mut found = [false; 3];
         for (i, row) in model_rows.iter().enumerate() {
             let below_the_split = (block_start..block_end).contains(&i);
@@ -1100,11 +1098,9 @@ mod tests {
     }
 
     /// The mirror of the two above, and the end of the list rather than its
-    /// start: the Destinations block ends in rows the cursor cannot rest on,
-    /// so `End` leaves the selection above them and only the view can bring
-    /// them down. On a terminal short enough to squeeze the scroll margin,
-    /// following the cursor alone leaves the last of them off the bottom for
-    /// good.
+    /// start: the Destinations block ends in the splits, and the last of them
+    /// has to come down with the cursor on a terminal short enough to squeeze
+    /// the scroll margin.
     #[test]
     fn walking_down_brings_the_last_destinations_into_view() {
         use jluszcz_finance_utils::tui::testing::draw_buffer;
@@ -1113,7 +1109,7 @@ mod tests {
         planning.set_view(view(None, None)).unwrap();
 
         let last = planning.rows().last().expect("no rows").label.clone();
-        assert_eq!(last.trim(), Line::Investment.label());
+        assert_eq!(last.trim(), "Investment");
 
         let draw = |planning: &mut Planning| {
             let mut viewport = Viewport::default();
@@ -1142,7 +1138,7 @@ mod tests {
 
         assert_eq!(
             planning.rows()[planning.selected_index()].label.trim(),
-            Line::MomAndDad.label()
+            "Investment"
         );
         assert!(drawn.contains(last.trim()), "{drawn}");
     }
