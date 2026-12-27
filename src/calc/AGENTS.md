@@ -72,10 +72,15 @@ excess_used     = pinned excess + back to checking when the pin is above zero,
   mom_and_dad   = min(max(remaining_excess − bill_payments, 0), annual / periods)
 = remainder
 
+  with no overhead         to_split = remainder
+  with one, goals first    to_split = remainder − min(remainder, asks + overhead)
+
+  no overhead, and
   remainder ≤ goals_floor  → all of it to Goals
-  otherwise                → each split's %, in list order, each capped by
-                             what the ones above it left, and Goals takes
-                             whatever percentage is left
+  otherwise                → each split's % of to_split, in list order, each
+                             capped by what the ones above it left, and Goals
+                             takes whatever percentage is left, over what it
+                             was given first
 
 then, against the excess itself:
 
@@ -91,6 +96,10 @@ then, against the excess itself:
 proportional — splitting first would let a good month fund investments while the mortgage went
 short. `bill_payments` is capped so a large excess does not pour into it without limit.
 `mom_and_dad` is floored by what is left after bills, so it cannot go negative in a thin month.
+
+**An overhead puts Goals first, and is the profile's to set.** The sheet has no such thing. The Goals
+Floor does not apply under one: it exists to give Goals a small remainder whole, and Goals has
+already been served from it. `compute` is handed the asks because pricing a goal takes the database.
 
 **`checking@adhoc` is the Overview's Paycheck-Eve column**, the first paycheck eve strictly *after*
 today. On the eve itself it has already rolled to the next paycheck's eve, so the excess counts a

@@ -59,6 +59,7 @@ pub fn settings_from_db(db: &Db) -> Result<PlanSettings> {
         bill_payment_pct: s.get_or(key::BILL_PAYMENT_PCT, BasisPoints(4_000))?,
         mom_and_dad_annual: s.get_or(key::MOM_AND_DAD_ANNUAL, dollars(12_000))?,
         goals_floor: s.get_or(key::GOALS_FLOOR, dollars(400))?,
+        goals_overhead: None,
         splits: shares.into_iter().map(|(_, share)| share).collect(),
     })
 }
@@ -322,6 +323,7 @@ pub fn compute_restoring(
         gates,
         gate_order: setting::get_or(db, gate::PRIORITY, Priority::default())?.indices(),
         back_to_checking: Cents::ZERO,
+        goals_asks: Cents::ZERO,
     };
 
     // The debts below read a line's amount by its place in the list, so a

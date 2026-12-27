@@ -29,6 +29,7 @@ pub(super) fn settings() -> PlanSettings {
         bill_payment_pct: BasisPoints(5_000),
         mom_and_dad_annual: d(12_000),
         goals_floor: d(500),
+        goals_overhead: None,
         splits: vec![BasisPoints(3_500), BasisPoints(1_500), BasisPoints(1_500)],
     }
 }
@@ -182,6 +183,7 @@ pub(super) fn view(pinned: Option<Cents>, pinned_at: Option<NaiveDate>) -> View 
         }); crate::calc::planning::GATES],
         gate_order: [0, 1],
         back_to_checking: Cents::ZERO,
+        goals_asks: Cents::ZERO,
     };
     let plan = compute(&settings, &inputs).unwrap();
     let transfers = transfers(&plan);
