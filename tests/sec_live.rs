@@ -49,17 +49,23 @@
 use mistermanager::db::fund_mix::AssetClass;
 use mistermanager::rate::BasisPoints;
 use mistermanager::{config, mix};
+use std::io::Write;
 
 /// Report a fixture the run does not have: a hard failure under
 /// `MM_REQUIRE_SEC=1`, and otherwise a line on stderr so a skipped run is
 /// never a silent one. `tests/common/mod.rs`'s shape, spelled again rather
 /// than shared: that module reaches the importer, so a binary outside
-/// `--features import` cannot compile it.
+/// `--features import` cannot compile it. The write is direct because libtest
+/// captures `eprintln!` and drops it for a passing test.
 fn missing(what: &str) {
     if std::env::var("MM_REQUIRE_SEC").as_deref() == Ok("1") {
         panic!("MM_REQUIRE_SEC=1 but {what}");
     }
-    eprintln!("skipping: {what} (set MM_REQUIRE_SEC=1 to fail instead of skip)");
+    writeln!(
+        std::io::stderr(),
+        "skipping: {what} (set MM_REQUIRE_SEC=1 to fail instead of skip)"
+    )
+    .expect("stderr is writable");
 }
 
 /// The fund to ask SEC about, from `MM_SEC_TICKER`.

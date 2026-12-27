@@ -1,0 +1,7 @@
+[env]
+# SQLite's memory statistics sit behind one global mutex taken on every
+# allocation, so the unit tests' many in-memory databases contend on it and
+# slow down with each thread added. Nothing here reads the statistics or sets
+# a heap limit, which is all they serve. libsqlite3-sys's build script passes
+# this to the C compiler.
+LIBSQLITE3_FLAGS = "-DSQLITE_DEFAULT_MEMSTATUS=0"
