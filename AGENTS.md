@@ -403,7 +403,8 @@ the code. The same rule governs each module `AGENTS.md` against the code beneath
   fails when a goal cannot be priced, and the failure replaces the screen it would be undone from.
 - **A pin freezes the asks too** (`key::PINNED_ASKS`), in every profile, because allocating the
   payday it covers lowers them. Only the plan reads the frozen total; the worksheet divides by the
-  live asks. `plan::pin` and `plan::unpin` alone write it, so a pin set any other way reads live.
+  live asks. `plan::pin` alone sets it; `plan::unpin` and an imported pin clear it, so
+  that pin reads live.
 - **The Biweekly Expenses figure reads the waterfall and nothing reads it back.** It moves no money
   and gates nothing. A bill carries its mark as a column and a constant as a key owned by
   `Target::counts_as_expense_key`, one key for the Goals Floor and the overhead. A key set to

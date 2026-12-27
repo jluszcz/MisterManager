@@ -509,6 +509,9 @@ fn planning(db: &Db, range: &SheetRange, sheet_splits: Option<[SplitId; 3]>) -> 
     // waterfall divides.
     if let Some(pinned) = cents(2, 3)? {
         setting::set(db, key::PINNED_EXCESS, pinned)?;
+        // A first import clears no settings, so asks frozen by a pin made
+        // before it, over none of the sheet's goals, would stand under this one.
+        setting::clear(db, key::PINNED_ASKS)?;
         crate::plan::check_pinned_excess(db).context("Planning!D3")?;
     }
 
@@ -892,6 +895,24 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_pin_from_the_sheet_drops_the_asks_an_earlier_pin_froze() {
+        let db = db::open_in_memory().unwrap();
+        crate::plan::pin(&db, Cents::ZERO, crate::test_support::day(2026, 8, 12)).unwrap();
+        assert_eq!(
+            setting::get(&db, key::PINNED_ASKS).unwrap(),
+            Some(Cents::ZERO)
+        );
+
+        planning(&db, &planning_sheet(&[(2, 3, CellData::Float(1_200.0))])).unwrap();
+
+        assert_eq!(
+            setting::get(&db, key::PINNED_EXCESS).unwrap(),
+            Some(Cents::from_dollars(1_200))
+        );
+        assert_eq!(setting::get(&db, key::PINNED_ASKS).unwrap(), None);
     }
 
     #[test]

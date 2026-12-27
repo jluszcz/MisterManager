@@ -324,7 +324,7 @@ pub mod key {
     /// What the goals asked when [`PINNED_EXCESS`] was pinned, which a
     /// goals-first plan runs off until it is unpinned.
     ///
-    /// `plan::pin` and `plan::unpin` alone write it. Absent for a pin that
+    /// `plan::pin` alone sets it; `plan::unpin` and the import clear it. Absent for a pin that
     /// came from the import, or one made while the asks could not be read.
     pub const PINNED_ASKS: Key<Cents> = Key::new("plan.pinned_asks_cents");
     /// `Planning!E19`.
