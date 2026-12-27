@@ -399,8 +399,10 @@ the code. The same rule governs each module `AGENTS.md` against the code beneath
   are `BasisPoints`, so a split can carry a fraction of a point.
 - **A profile's `goals_overhead` is a switch as well as an amount.** Null has the splits divide the
   whole remainder; anything else, zero included, serves Goals its asks and the overhead first. Every
-  path that changes the active profile or its overhead owes `plan::ensure_plannable`: such a plan
-  fails when a goal cannot be priced, and the failure replaces the screen it would be undone from.
+  path that changes the active profile, its overhead or the pin's frozen asks owes
+  `plan::ensure_plannable`: such a plan fails when a goal cannot be priced, and the failure replaces
+  the screen it would be undone from. `split_profile::insert_active` is exempt, since a copy of the
+  active profile plans exactly as it did.
 - **A pin freezes the asks too** (`key::PINNED_ASKS`), in every profile, because allocating the
   payday it covers lowers them. Only the plan reads the frozen total; the worksheet divides by the
   live asks. `plan::pin` alone sets it; `plan::unpin` and an imported pin clear it, so

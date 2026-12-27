@@ -260,10 +260,12 @@ pub fn check_pinned_excess(db: &Db) -> Result<()> {
 /// What the goals ask is frozen too, since allocating the payday the pin
 /// covers lowers it, and a goals-first plan would move with it. In every
 /// profile, so that switching to one under the pin finds it. Asks that cannot
-/// be read leave the pin without them, and [`goals_asks`] to say why.
+/// be read leave a percentage plan's pin without them, and refuse a goals-first
+/// one: the asks an earlier pin froze may be all that still draws its plan.
 ///
 /// **Must be called at top level, not inside another [`Db::transaction`].**
 pub fn pin(db: &Db, excess: Cents, today: NaiveDate) -> Result<()> {
+    ensure_plannable(db, split_profile::active(db)?.goals_overhead, today)?;
     let asks = live_asks(db, today).ok();
     db.transaction(|db| {
         setting::clear(db, key::PINNED_INVESTMENT)?;
@@ -279,8 +281,11 @@ pub fn pin(db: &Db, excess: Cents, today: NaiveDate) -> Result<()> {
 /// Put the waterfall back on the live balance, clearing what [`pin`] and the
 /// paydays written under it left.
 ///
+/// Refused where a goals-first plan could not be drawn off the live asks.
+///
 /// **Must be called at top level, not inside another [`Db::transaction`].**
-pub fn unpin(db: &Db) -> Result<()> {
+pub fn unpin(db: &Db, today: NaiveDate) -> Result<()> {
+    ensure_plannable(db, split_profile::active(db)?.goals_overhead, today)?;
     db.transaction(|db| {
         setting::clear(db, key::PINNED_INVESTMENT)?;
         setting::clear(db, key::PINNED_ASKS)?;
@@ -1176,7 +1181,7 @@ mod tests {
         pin(&db, d(2_000), today).unwrap();
         assert_eq!(invested(&db, today), Some(d(600)));
 
-        unpin(&db).unwrap();
+        unpin(&db, today).unwrap();
         let line = split_line(&db, "Investment").amount(&computed(&db, today).lines);
         assert_eq!(invested(&db, today).unwrap_or(Cents::ZERO), line);
     }
@@ -1208,7 +1213,7 @@ mod tests {
             },
         )
         .unwrap();
-        unpin(&db).unwrap();
+        unpin(&db, today).unwrap();
 
         let line = split_line(&db, "Investment").amount(&computed(&db, today).lines);
         assert_eq!(line, d(600));
@@ -1328,7 +1333,7 @@ mod tests {
         allocate(&db, goal, today);
         assert_eq!((computed(&db, today), invested(&db, today)), before);
 
-        unpin(&db).unwrap();
+        unpin(&db, today).unwrap();
         assert_eq!(setting::get(&db, key::PINNED_ASKS).unwrap(), None);
         assert_eq!(computed(&db, today).goals_asks, Cents::ZERO);
     }
@@ -1355,11 +1360,13 @@ mod tests {
     }
 
     #[test]
-    fn pinning_with_unreadable_asks_pins_the_excess_and_drops_the_last_pins_asks() {
+    fn a_percentage_plan_pins_over_unreadable_asks_and_drops_the_last_pins() {
         let d = Cents::from_dollars;
         let (db, today, _) = goals_first_db();
         pin(&db, d(3_000), today).unwrap();
         assert_eq!(setting::get(&db, key::PINNED_ASKS).unwrap(), Some(d(900)));
+        let profile = split_profile::active(&db).unwrap().id;
+        split_profile::set_goals_overhead(&db, profile, None).unwrap();
 
         add_an_unpriceable_goal(&db);
         pin(&db, d(2_000), today).unwrap();
@@ -1368,6 +1375,24 @@ mod tests {
             Some(d(2_000))
         );
         assert_eq!(setting::get(&db, key::PINNED_ASKS).unwrap(), None);
+    }
+
+    #[test]
+    fn a_goals_first_pin_is_neither_replaced_nor_cleared_over_unreadable_asks() {
+        let d = Cents::from_dollars;
+        let (db, today, _) = goals_first_db();
+        pin(&db, d(3_000), today).unwrap();
+        let before = computed(&db, today);
+        add_an_unpriceable_goal(&db);
+
+        for refused in [pin(&db, d(2_000), today), unpin(&db, today)] {
+            let err = refused.unwrap_err();
+            assert!(
+                format!("{err:#}").contains(goal_engine::NO_TAX_RATE),
+                "{err:#}"
+            );
+            assert_eq!(computed(&db, today), before);
+        }
     }
 
     #[test]

@@ -832,7 +832,10 @@ impl App {
         }
         let was_pinned = self.planning.is_pinned();
         let pinned = self.planning.excess_actual().floor_to_dollar();
-        plan::pin(&self.db, pinned, self.today)?;
+        if let Err(e) = plan::pin(&self.db, pinned, self.today) {
+            self.status = format!("{e:#}");
+            return Ok(());
+        }
         // Named apart so a press that replaced a pin does not read as one
         // that made the first: the figure below the plan has just changed
         // under the owner, and "pinned" alone would not say so.
@@ -850,15 +853,17 @@ impl App {
     /// Without it a pin is permanent, and `excess_used` would run off a
     /// frozen figure that never tracks reality again.
     ///
-    /// Needs no live view, unlike [`App::pin`] -- it only clears keys, and
-    /// refusing here would strand a pin behind a footer still offering to
-    /// remove it.
+    /// Refused only where the plan it would leave cannot be drawn, with what
+    /// to put right in the status.
     fn unpin(&mut self) -> Result<()> {
         if !self.planning.is_pinned() {
             self.status = "nothing pinned".to_string();
             return Ok(());
         }
-        plan::unpin(&self.db)?;
+        if let Err(e) = plan::unpin(&self.db, self.today) {
+            self.status = format!("{e:#}");
+            return Ok(());
+        }
         self.status = "unpinned".to_string();
         self.reload()
     }
@@ -1705,6 +1710,33 @@ mod tests {
             app.status
         );
         assert!(app.planning.message().is_none());
+    }
+
+    /// Its frozen asks still draw the plan, and are all that does.
+    #[test]
+    fn a_pin_holding_up_a_goals_first_plan_is_neither_replaced_nor_cleared() {
+        let mut app = goals_first_beside_default();
+        select_split(&mut app, Target::SplitProfile);
+        press(&mut app, KeyCode::Right);
+        assert_eq!(active_name(&app), "Maxed");
+        press(&mut app, KeyCode::Char('p'));
+        add_an_unpriceable_goal(&mut app);
+        let held = setting::get(&app.db, key::PINNED_ASKS).unwrap();
+        assert!(held.is_some());
+
+        for pressed in ['p', 'P'] {
+            app.status.clear();
+            press(&mut app, KeyCode::Char(pressed));
+
+            assert!(
+                app.status.contains(crate::goal::NO_TAX_RATE),
+                "{pressed}: {}",
+                app.status
+            );
+            assert!(app.planning.message().is_none(), "{pressed}");
+            assert!(app.planning.is_pinned(), "{pressed}");
+            assert_eq!(setting::get(&app.db, key::PINNED_ASKS).unwrap(), held);
+        }
     }
 
     #[test]

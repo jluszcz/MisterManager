@@ -81,7 +81,7 @@ impl Target {
     ];
 
     /// The key this constant's biweekly-expense mark is stored under, for the
-    /// three constants that may carry one.
+    /// constants that may carry one.
     ///
     /// A bill carries its mark as a column, since it has a row of its own to
     /// carry it; a constant does not, so it is a key -- and the pairing lives
@@ -1489,7 +1489,8 @@ mod tests {
 
     /// `COUNTABLE_AS_EXPENSE` is written out by hand and is what the reader
     /// walks, so a constant missing from it is one the owner can never mark
-    /// however many keys it owns.
+    /// however many keys it owns. By key, since the overhead is
+    /// listed as the floor whose mark it shares.
     #[test]
     fn every_countable_constant_is_in_the_countable_list() {
         for target in [
@@ -1500,16 +1501,24 @@ mod tests {
             Target::BillPaymentPct,
             Target::MomAndDadAnnual,
             Target::GoalsFloor,
+            Target::GoalsOverhead,
             Target::Split(SplitId(1)),
             Target::GoalsSplit,
             Target::PinnedExcess,
             Target::Bill(BillId(1)),
         ] {
-            assert_eq!(
-                Target::COUNTABLE_AS_EXPENSE.contains(&target),
-                target.counts_as_expense_key().is_some(),
-                "{target:?}"
-            );
+            let Some(key) = target.counts_as_expense_key() else {
+                assert!(
+                    !Target::COUNTABLE_AS_EXPENSE.contains(&target),
+                    "{target:?}"
+                );
+                continue;
+            };
+            let listed = Target::COUNTABLE_AS_EXPENSE
+                .iter()
+                .filter(|t| t.counts_as_expense_key().unwrap().name() == key.name())
+                .count();
+            assert_eq!(listed, 1, "{target:?}");
         }
     }
 
@@ -1517,6 +1526,9 @@ mod tests {
     /// figure -- a constant marked under a key that adds up a different
     /// constant, which is the mispairing `counts_as_expense_key` living on
     /// the enum exists to prevent. The set is the pairing.
+    ///
+    /// `GoalsOverhead` is left out: it shares the floor's key, and
+    /// [`counted_biweekly`] counts it, since its figure needs the goals' rate.
     #[test]
     fn a_constant_is_countable_under_a_key_exactly_when_it_has_a_figure() {
         let settings = settings();

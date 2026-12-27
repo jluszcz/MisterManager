@@ -368,7 +368,7 @@ const PLANNING: [Entry; 10] = [
     Entry {
         key: "p",
         label: Label::Own("pin"),
-        detail: "Freeze Excess (Actual) at its whole-dollar floor, so the waterfall holds still while a payday's legs are entered. Always pins, and replaces a pin already there rather than clearing it; the drift line under the plan is what says a pin has gone stale. 'e' on Excess (Used) pins whatever is typed there. What is owed back to checking is added on top of either.",
+        detail: "Freeze Excess (Actual) at its whole-dollar floor, so the waterfall holds still while a payday's legs are entered. Always pins, and replaces a pin already there rather than clearing it; the drift line under the plan is what says a pin has gone stale. 'e' on Excess (Used) pins the whole-dollar figure typed there. What is owed back to checking is added on top of either.",
     },
     Entry {
         key: "P",
@@ -398,7 +398,7 @@ const PLANNING: [Entry; 10] = [
     Entry {
         key: "⇧↑↓",
         label: Label::Own("move"),
-        detail: "Move the selected gate or split one place in its list. The gates draw in the order shown, each taking what its goal still needs, and empty the first split before the second. A split's place is the same in every profile.",
+        detail: "Move the selected gate or split one place in its list. The gates draw in the order shown, each taking what its goal still needs, and empty the first split before the second; 'e' on a gate sets its goal and name. A split's place is the same in every profile.",
     },
 ];
 
