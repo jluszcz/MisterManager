@@ -2,6 +2,7 @@
 //! each gives each split is [`super::split`]'s to read and write.
 
 use super::{Db, SplitProfileId, split};
+use crate::money::Cents;
 use anyhow::{Context, Result, ensure};
 use rusqlite::{OptionalExtension, Row, params};
 
@@ -13,6 +14,10 @@ pub struct SplitProfile {
     /// the schema's partial index holds it to at most one, and every writer
     /// here leaves one.
     pub active: bool,
+    /// What Goals gets over its goals' asks, ahead of the splits. `None` is a
+    /// profile whose splits divide the whole remainder and leave Goals the
+    /// rest; zero still puts Goals first.
+    pub goals_overhead: Option<Cents>,
 }
 
 // Column order is fixed by `select_split_profile!` below -- keep the two in
@@ -22,6 +27,7 @@ fn from_row(row: &Row<'_>) -> rusqlite::Result<SplitProfile> {
         id: row.get(0)?,
         name: row.get(1)?,
         active: row.get(2)?,
+        goals_overhead: row.get::<_, Option<i64>>(3)?.map(Cents),
     })
 }
 
@@ -29,7 +35,10 @@ fn from_row(row: &Row<'_>) -> rusqlite::Result<SplitProfile> {
 /// with `$tail` appended. See [`crate::db`] for the idiom.
 macro_rules! select_split_profile {
     ($tail:literal) => {
-        concat!("SELECT id, name, active FROM split_profile ", $tail)
+        concat!(
+            "SELECT id, name, active, goals_overhead_cents FROM split_profile ",
+            $tail
+        )
     };
 }
 
@@ -96,15 +105,16 @@ pub fn insert(db: &Db, name: &str) -> Result<SplitProfileId> {
     Ok(SplitProfileId(db.conn.last_insert_rowid()))
 }
 
-/// A new profile that copies the active one's shares and takes its place, in
-/// one transaction: an insert committed without the flag would leave a
+/// A new profile that copies the active one's shares and overhead and takes
+/// its place, in one transaction: an insert committed without the flag would leave a
 /// profile the owner never sees selected, under a name a retry is then
 /// refused for.
 pub fn insert_active(db: &Db, name: &str) -> Result<SplitProfileId> {
     db.transaction(|db| {
-        let from = active(db)?.id;
+        let from = active(db)?;
         let id = insert(db, name)?;
-        split::copy_shares(db, from, id)?;
+        split::copy_shares(db, from.id, id)?;
+        set_goals_overhead(db, id, from.goals_overhead)?;
         activate(db, id)?;
         Ok(id)
     })
@@ -116,6 +126,27 @@ pub fn rename(db: &Db, id: SplitProfileId, name: &str) -> Result<()> {
     db.conn.execute(
         "UPDATE split_profile SET name = ?2 WHERE id = ?1",
         params![id, name],
+    )?;
+    Ok(())
+}
+
+/// Put Goals first in a profile, by what it gets over its asks, or `None` to
+/// put the splits first again.
+///
+/// Whole dollars, because the waterfall moves nothing smaller.
+pub fn set_goals_overhead(db: &Db, id: SplitProfileId, overhead: Option<Cents>) -> Result<()> {
+    get(db, id)?;
+    if let Some(overhead) = overhead {
+        crate::plan::check_amount("the overhead", overhead)?;
+        ensure!(
+            overhead.0 % 100 == 0,
+            "the overhead must be whole dollars: {}",
+            crate::demo::figure(overhead)
+        );
+    }
+    db.conn.execute(
+        "UPDATE split_profile SET goals_overhead_cents = ?2 WHERE id = ?1",
+        params![id, overhead.map(|cents| cents.0)],
     )?;
     Ok(())
 }
@@ -143,14 +174,14 @@ fn activate(db: &Db, id: SplitProfileId) -> Result<()> {
     Ok(())
 }
 
-/// Delete a profile and its shares, returning the one active afterwards.
+/// The profile that is active once `id` is deleted.
 ///
 /// The last profile is refused, since the waterfall has nothing to read
 /// without one. Deleting the active profile hands the flag to the next by id,
 /// or to the one before it when it was the last -- the neighbour beside it,
 /// rather than wrapping round to the first the way `→` does.
-pub fn delete(db: &Db, id: SplitProfileId) -> Result<SplitProfileId> {
-    let profiles = list(db)?;
+pub fn successor(db: &Db, id: SplitProfileId) -> Result<SplitProfile> {
+    let mut profiles = list(db)?;
     let at = profiles
         .iter()
         .position(|p| p.id == id)
@@ -159,12 +190,21 @@ pub fn delete(db: &Db, id: SplitProfileId) -> Result<SplitProfileId> {
         profiles.len() > 1,
         "the last split profile cannot be deleted"
     );
-    let was_active = profiles[at].active;
-    let now_active = if was_active {
-        profiles.get(at + 1).unwrap_or_else(|| &profiles[at - 1]).id
+    if !profiles[at].active {
+        return active(db);
+    }
+    let next = if at + 1 < profiles.len() {
+        at + 1
     } else {
-        active(db)?.id
+        at - 1
     };
+    Ok(profiles.swap_remove(next))
+}
+
+/// Delete a profile and its shares, returning the one active afterwards, which
+/// is [`successor`]'s to choose or refuse.
+pub fn delete(db: &Db, id: SplitProfileId) -> Result<SplitProfileId> {
+    let now_active = successor(db, id)?;
     db.transaction(|db| {
         db.conn.execute(
             "DELETE FROM split_share WHERE split_profile_id = ?1",
@@ -172,12 +212,12 @@ pub fn delete(db: &Db, id: SplitProfileId) -> Result<SplitProfileId> {
         )?;
         db.conn
             .execute("DELETE FROM split_profile WHERE id = ?1", params![id])?;
-        if was_active {
-            activate(db, now_active)?;
+        if !now_active.active {
+            activate(db, now_active.id)?;
         }
         Ok(())
     })?;
-    Ok(now_active)
+    Ok(now_active.id)
 }
 
 #[cfg(test)]
@@ -360,5 +400,50 @@ mod tests {
         let db = db::open_in_memory().unwrap();
         assert!(get(&db, SplitProfileId(999)).is_err());
         assert!(rename(&db, SplitProfileId(999), "Maxed").is_err());
+    }
+
+    #[test]
+    fn a_profile_starts_without_an_overhead_and_keeps_a_zero_apart_from_none() {
+        let db = db::open_in_memory().unwrap();
+        let id = active(&db).unwrap().id;
+        assert_eq!(get(&db, id).unwrap().goals_overhead, None);
+        set_goals_overhead(&db, id, Some(Cents::ZERO)).unwrap();
+        assert_eq!(get(&db, id).unwrap().goals_overhead, Some(Cents::ZERO));
+        set_goals_overhead(&db, id, None).unwrap();
+        assert_eq!(get(&db, id).unwrap().goals_overhead, None);
+    }
+
+    #[test]
+    fn a_rename_keeps_the_overhead_and_a_new_profile_copies_it() {
+        let db = db::open_in_memory().unwrap();
+        let id = active(&db).unwrap().id;
+        let overhead = Some(Cents::from_dollars(200));
+        set_goals_overhead(&db, id, overhead).unwrap();
+        rename(&db, id, "Goals First").unwrap();
+        let copy = insert_active(&db, "Copy").unwrap();
+        for id in [id, copy] {
+            assert_eq!(get(&db, id).unwrap().goals_overhead, overhead);
+        }
+    }
+
+    #[test]
+    fn an_overhead_that_is_negative_or_carries_cents_is_refused() {
+        let db = db::open_in_memory().unwrap();
+        let id = active(&db).unwrap().id;
+        for cents in [-100, 20_050] {
+            assert!(set_goals_overhead(&db, id, Some(Cents(cents))).is_err());
+            assert_eq!(get(&db, id).unwrap().goals_overhead, None);
+        }
+        assert!(set_goals_overhead(&db, SplitProfileId(999), None).is_err());
+    }
+
+    #[test]
+    fn the_successor_is_the_profile_a_delete_leaves_active() {
+        let db = db::open_in_memory().unwrap();
+        let first = active(&db).unwrap().id;
+        let last = insert_active(&db, "Last").unwrap();
+        let named = successor(&db, last).unwrap().id;
+        assert_eq!(named, first);
+        assert_eq!(delete(&db, last).unwrap(), named);
     }
 }

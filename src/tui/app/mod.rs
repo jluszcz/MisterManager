@@ -831,10 +831,16 @@ impl App {
                 let target = self.planning.selected_target();
                 let in_split = target.is_some_and(planning_screen::Target::in_split_block);
                 let bill = matches!(target, Some(planning_screen::Target::Bill(_)));
-                let goals = target == Some(planning_screen::Target::GoalsSplit);
+                let goals = matches!(
+                    target,
+                    Some(
+                        planning_screen::Target::GoalsSplit
+                            | planning_screen::Target::GoalsOverhead
+                    )
+                );
                 let drawn = self.planning.message().is_none();
                 vec![
-                    ("e", self.planning.selected_editable().is_some() && !goals),
+                    ("e", self.planning.selected_editable().is_some()),
                     ("t", drawn),
                     ("p", drawn),
                     ("P", self.planning.is_pinned()),
@@ -2150,6 +2156,18 @@ mod tests {
     }
 
     #[cfg(feature = "demo")]
+    fn onto_an_overhead(app: &mut App) {
+        let profile = crate::db::split_profile::active(&app.db).unwrap().id;
+        let overhead = Some(Cents::from_dollars(1_200));
+        crate::db::split_profile::set_goals_overhead(&app.db, profile, overhead).unwrap();
+        app.reload().unwrap();
+        walk_until!(
+            app.planning.selected_target() == Some(Target::GoalsOverhead),
+            press(app, KeyCode::Down)
+        );
+    }
+
+    #[cfg(feature = "demo")]
     fn onto_a_destination(app: &mut App) {
         walk_until!(
             matches!(
@@ -2375,6 +2393,7 @@ mod tests {
             over_the_waterfall(m((Planning, '5', onto_a_second_split_profile, Char('e')), "split profile name", &["Lean Year"], &[])),
             over_the_waterfall(m((Planning, '5', onto_a_second_split_profile, Char('d')), "Delete this split profile?", &["Lean Year", "Future Housing"], &[])),
             over_the_waterfall(m((Planning, '5', onto_the_goals_floor, Char('e')), "planning constant", &[], &["1,200"])),
+            over_the_waterfall(m((Planning, '5', onto_an_overhead, Char('e')), "planning constant", &[], &["1,200"])),
             over_the_waterfall(m((Planning, '5', onto_a_destination, Char('e')), "destination", &["Bill Payments", "Mom & Dad", "Rainy Day"], &[])),
             m((Planning, '5', into_a_gates_goals, Char('e')), "gate name", &["Emergency Fund"], &[]),
             m((Unresolved, '5', stay, Enter), "Transfers unresolved", &["Sabbatical", "Rainy Day"], &["12,635.00"]),
@@ -2799,23 +2818,25 @@ mod tests {
             (Target::SplitProfile, " · d delete · ←/→ profile"),
             (Target::Split(split), " · d delete · ←/→ profile · ⇧↑↓ move"),
             (Target::GoalsSplit, " · ←/→ profile"),
+            (Target::GoalsOverhead, " · f expense · ←/→ profile"),
             (Target::Gate(crate::gate::Gate::Roth), " · ⇧↑↓ move"),
             (Target::GoalsFloor, " · f expense"),
             (Target::Buffer, ""),
         ] {
+            // Each of the two is drawn only by the profile it belongs to.
+            let overhead = (target == Target::GoalsOverhead).then_some(Cents::ZERO);
+            let profile = crate::db::split_profile::active(&app.db).unwrap().id;
+            crate::db::split_profile::set_goals_overhead(&app.db, profile, overhead).unwrap();
+            app.reload().unwrap();
             press(&mut app, KeyCode::Home);
             walk_until!(
                 app.planning.selected_target() == Some(target),
                 press(&mut app, KeyCode::Down)
             );
             let footer = footer(&app);
-            let edit = match target {
-                Target::GoalsSplit => "",
-                _ => "e edit · ",
-            };
             assert_eq!(
                 footer,
-                format!("{edit}a add · t transfers · p pin{keys}"),
+                format!("e edit · a add · t transfers · p pin{keys}"),
                 "{target:?}"
             );
         }

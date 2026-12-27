@@ -1,6 +1,7 @@
 //! The `split` and `split_share` tables: the list the Planning remainder is
 //! divided over, and what each profile gives each entry of it. Goals is not
-//! in the list: it takes what the list leaves.
+//! in the list: it takes what the list leaves, and in a goals-first profile is
+//! served before the list divides anything.
 
 use super::setting::{self, key};
 use super::{AccountId, Db, GoalId, SplitId, SplitProfileId, account, split_profile};

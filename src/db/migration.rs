@@ -590,6 +590,15 @@ pub(super) const MIGRATIONS: &[Migration] = &[
               )",
         data: Some(seed_splits),
     },
+    Migration {
+        version: 28,
+        // What a profile gives Goals over its goals' asks, ahead of the
+        // splits. NULL is a profile whose splits divide the whole remainder,
+        // which zero does not say.
+        sql: "ALTER TABLE split_profile ADD COLUMN goals_overhead_cents INTEGER
+                CHECK (goals_overhead_cents >= 0)",
+        data: None,
+    },
 ];
 
 /// Arm 27's data half: the three fixed splits become the list's first three

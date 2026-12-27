@@ -69,14 +69,21 @@ impl Planning {
     /// cursor that reset to the top on every keystroke would make editing
     /// three constants in a row unusable. A target that no longer exists --
     /// a deleted bill -- falls back to the first editable row, and a deleted
-    /// split to the row that took its place, which is Goals after the last.
+    /// split to the one that took its place, or to Goals after the last.
     pub fn set_view(&mut self, view: View) -> Result<()> {
         let held = self.selected_editable();
         let was_at = self.cursor.index();
         let below = match held {
             Some(Editable::Constant(Target::Split(_))) => self
                 .editable_at_or_after(was_at + 1)
-                .and_then(|index| self.rows[index].editable),
+                .and_then(|index| self.rows[index].editable)
+                .filter(|e| matches!(e, Editable::Constant(t) if t.in_split_block()))
+                .or(Some(Editable::Constant(Target::GoalsSplit))),
+            // Only a goals-first profile draws the overhead, and `←`/`→` held
+            // down on it has to go on answering.
+            Some(Editable::Constant(Target::GoalsOverhead)) => {
+                Some(Editable::Constant(Target::GoalsSplit))
+            }
             _ => None,
         };
         self.rows = build(&view)?;

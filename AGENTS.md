@@ -397,15 +397,26 @@ the code. The same rule governs each module `AGENTS.md` against the code beneath
   `BasisPoints::of` hands a negative share to a line unclamped and nothing reads a line's sign; the
   clamp in `calc::planning` is a silent backstop for a database written before those rules. They
   are `BasisPoints`, so a split can carry a fraction of a point.
+- **A profile's `goals_overhead` is a switch as well as an amount.** Null has the splits divide the
+  whole remainder; anything else, zero included, serves Goals its asks and the overhead first. Every
+  path that changes the active profile, its overhead or the pin's frozen asks owes
+  `plan::ensure_plannable`: such a plan fails when a goal cannot be priced, and the failure replaces
+  the screen it would be undone from. `split_profile::insert_active` is exempt, since a copy of the
+  active profile plans exactly as it did.
+- **A pin freezes the asks too** (`key::PINNED_ASKS`), in every profile, because allocating the
+  payday it covers lowers them. Only the plan reads the frozen total; the worksheet divides by the
+  live asks. `plan::pin` alone sets it; `plan::unpin` and an imported pin clear it, so
+  that pin reads live.
 - **The Biweekly Expenses figure reads the waterfall and nothing reads it back.** It moves no money
   and gates nothing. A bill carries its mark as a column and a constant as a key owned by
-  `Target::counts_as_expense_key`. A key set to `false` reads exactly as an unset one. Both are in
-  imported tables, so `--replace` takes the whole reckoning at once. It rounds *up* to a whole
-  hundred (a plan, and a pay period budgeted short is the failure to avoid), and the year is the
-  rounded figure annualized so the two on one line agree. A marked Goals Floor counts as the greater
-  of itself and `transfer::Asks::level` — a level rate rather than this paycheck's asks, because
-  the figure is annualized and a goal due now asks for its whole remainder at once. Goals a line
-  claims stay out of it: that line's own constant (`Cap`, for Bill Payments) already counts them.
+  `Target::counts_as_expense_key`, one key for the Goals Floor and the overhead. A key set to
+  `false` reads exactly as an unset one. Both are in imported tables, so `--replace` takes the whole
+  reckoning at once. It rounds *up* to a whole hundred (a plan, and a pay period budgeted short is
+  the failure to avoid), and the year is the rounded figure annualized so the two on one line agree.
+  A marked Goals Floor counts as the greater of itself and `transfer::Asks::level` — a level rate
+  rather than this paycheck's asks, because the figure is annualized and a goal due now asks for its
+  whole remainder at once. Goals a line claims stay out of it: that line's own constant (`Cap`, for
+  Bill Payments) already counts them.
 - **The plug's set and the plug's division are separate questions.** `transfer::spread_goals` is the
   set: goals no line claims that are *still short* — a met goal alone in a second container would
   otherwise make the plug ambiguous over money it could never receive. When nothing is short the set

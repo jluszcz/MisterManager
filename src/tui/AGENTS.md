@@ -450,8 +450,9 @@ or a result would expire on the frame it appeared in.
 - **In the Split block `a`, `e` and `d` act on the row's own thing** (`Target::in_split_block`): the
   profile on the heading, a split on the rows under it; everywhere else on the screen `a`/`d` act on
   bills. `←`/`→` switch profile from every row of the block, and a switch is live, not a preview.
-  **The Goals row is selectable though nothing on it can be edited**, because with no splits left it
-  is the only row to add one from. Planning neither shows nor sets the Fund source; only the
+  **The Goals row is always selectable**, because with no splits left it is the only row to add one
+  from. Its figure is computed, so `e` there edits the profile's overhead, as it does on the Overhead
+  row a goals-first profile draws; Goals leads the block in such a profile and ends it in any other. Planning neither shows nor sets the Fund source; only the
   confirmation for deleting it says so.
 
 ### Ledgers

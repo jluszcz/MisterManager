@@ -27,11 +27,10 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent};
 
 /// Which rows `f` counts, for the press that landed on one it does not.
 ///
-/// The list rather than a rule: it is four items long, and an owner who has
+/// The list rather than a rule: it is short, and an owner who has
 /// just pressed the key on the wrong row wants to know where to press it
 /// instead.
-const COUNTABLE_ROWS: &str =
-    "only a bill, the Cap, Mom & Dad's Annual and the Goals Floor count towards Biweekly Expenses";
+const COUNTABLE_ROWS: &str = "only a bill, the Cap, Mom & Dad's Annual and the Goals Floor or Overhead count towards Biweekly Expenses";
 
 impl App {
     pub(super) fn planning_key(&mut self, key: KeyEvent) -> Result<()> {
@@ -57,7 +56,9 @@ impl App {
             KeyCode::Char('d') => match target {
                 Some(Target::SplitProfile) => self.open_split_profile_delete()?,
                 Some(Target::Split(id)) => self.open_split_delete(id)?,
-                Some(Target::GoalsSplit) => self.status = "Goals cannot be deleted".to_string(),
+                Some(Target::GoalsSplit | Target::GoalsOverhead) => {
+                    self.status = "Goals cannot be deleted".to_string()
+                }
                 _ => self.open_bill_delete()?,
             },
             KeyCode::Char('p') => self.pin()?,
@@ -79,7 +80,7 @@ impl App {
     /// Help detail, where a reader who wants it will be.
     fn open_plan_transfers(&mut self) -> Result<()> {
         let settings = plan::settings_from_db(&self.db)?;
-        let plan = plan::compute_from_db(&self.db, &settings, self.adhoc)?;
+        let plan = plan::compute_from_db(&self.db, &settings, self.today, self.adhoc)?;
         let rows = match transfer::plan(&self.db, &plan.lines, None) {
             Ok(rows) => rows,
             Err(e) => {
@@ -93,7 +94,8 @@ impl App {
         // dated first one steps off this default and onto the day that one
         // landed.
         let scanned = calc::business_day::window(date, DUPLICATE_SCAN_DAYS, DUPLICATE_SCAN_DAYS)?;
-        let clashing = plan::already_written(&self.db, &settings, self.adhoc, &scanned, &rows)?;
+        let clashing =
+            plan::already_written(&self.db, &settings, self.today, self.adhoc, &scanned, &rows)?;
         if !clashing.is_empty() {
             // A warning, not a block: these are ordinary ledger rows and a
             // second run with a corrected date is a real case. The dates are
@@ -262,8 +264,21 @@ impl App {
                 let (found, share) = self.split_and_share(id)?;
                 self.modal = Some(Modal::Split(SplitForm::edit(&found, share)));
             }
-            Some((Some(planning_screen::Editable::Constant(Target::GoalsSplit)), _, _)) => {
-                self.status = "Goals takes what the splits leave".to_string();
+            // Goals' own figure is computed, so the overhead is what either row
+            // edits. Blank is a profile that has none.
+            Some((
+                Some(planning_screen::Editable::Constant(
+                    Target::GoalsSplit | Target::GoalsOverhead,
+                )),
+                _,
+                _,
+            )) => {
+                let held = split_profile::active(&self.db)?.goals_overhead;
+                let prefill = held.map(|cents| cents.to_string()).unwrap_or_default();
+                self.modal = Some(Modal::Value(
+                    ValueTarget::Planning(Target::GoalsOverhead),
+                    ValueForm::money("Overhead".to_string(), &prefill),
+                ));
             }
             Some((Some(planning_screen::Editable::Constant(Target::Gate(gate))), _, _)) => {
                 self.open_destination(Line::Gate(gate))?
@@ -671,6 +686,10 @@ impl App {
         } else {
             (at + count - 1) % count
         }];
+        if let Err(e) = plan::ensure_plannable(&self.db, next.goals_overhead, self.today) {
+            self.status = format!("{e:#}");
+            return Ok(());
+        }
         split_profile::set_active(&self.db, next.id)?;
         self.status = format!("split profile: {}", crate::demo::text(&next.name));
         self.reload()
@@ -711,6 +730,11 @@ impl App {
             .into_iter()
             .find(|p| p.active)
             .context("no active split profile")?;
+        let next = split_profile::successor(&self.db, active.id)?;
+        if let Err(e) = plan::ensure_plannable(&self.db, next.goals_overhead, self.today) {
+            self.status = format!("{e:#}");
+            return Ok(());
+        }
         let mut label = crate::demo::text(&active.name).to_string();
         for (split, share) in split::shares(&self.db, active.id)? {
             label.push_str(&format!(
@@ -808,7 +832,10 @@ impl App {
         }
         let was_pinned = self.planning.is_pinned();
         let pinned = self.planning.excess_actual().floor_to_dollar();
-        plan::pin(&self.db, pinned, self.today)?;
+        if let Err(e) = plan::pin(&self.db, pinned, self.today) {
+            self.status = format!("{e:#}");
+            return Ok(());
+        }
         // Named apart so a press that replaced a pin does not read as one
         // that made the first: the figure below the plan has just changed
         // under the owner, and "pinned" alone would not say so.
@@ -826,22 +853,24 @@ impl App {
     /// Without it a pin is permanent, and `excess_used` would run off a
     /// frozen figure that never tracks reality again.
     ///
-    /// Needs no live view, unlike [`App::pin`] -- it only clears keys, and
-    /// refusing here would strand a pin behind a footer still offering to
-    /// remove it.
+    /// Refused only where the plan it would leave cannot be drawn, with what
+    /// to put right in the status.
     fn unpin(&mut self) -> Result<()> {
         if !self.planning.is_pinned() {
             self.status = "nothing pinned".to_string();
             return Ok(());
         }
-        plan::unpin(&self.db)?;
+        if let Err(e) = plan::unpin(&self.db, self.today) {
+            self.status = format!("{e:#}");
+            return Ok(());
+        }
         self.status = "unpinned".to_string();
         self.reload()
     }
 
     fn planning_view(&self) -> Result<planning_screen::View> {
         let settings = plan::settings_from_db(&self.db)?;
-        let plan = plan::compute_from_db(&self.db, &settings, self.adhoc)?;
+        let plan = plan::compute_from_db(&self.db, &settings, self.today, self.adhoc)?;
         // The asks are read on their own, never chained to `transfer::plan`.
         // The payday `Unmet Asks` exists for is the one where every line is
         // zero, and that is exactly the payday `transfer::plan` refuses with
@@ -929,7 +958,13 @@ mod tests {
     /// The waterfall the screen is showing, run the way the screen runs it:
     /// the settings read once and handed to it, quoted at `app.adhoc`.
     fn computed_plan(app: &App, adhoc: NaiveDate) -> crate::calc::planning::Plan {
-        plan::compute_from_db(&app.db, &plan::settings_from_db(&app.db).unwrap(), adhoc).unwrap()
+        plan::compute_from_db(
+            &app.db,
+            &plan::settings_from_db(&app.db).unwrap(),
+            app.today,
+            adhoc,
+        )
+        .unwrap()
     }
 
     fn has_row(app: &App, label: &str) -> bool {
@@ -1547,6 +1582,200 @@ mod tests {
         );
     }
 
+    /// Two profiles, `Default` active and `Maxed` putting Goals first.
+    fn goals_first_beside_default() -> App {
+        let mut app = two_profile_app();
+        let (_, maxed) = both_profiles(&app);
+        split_profile::set_goals_overhead(&app.db, maxed, Some(Cents::from_dollars(200))).unwrap();
+        app.reload().unwrap();
+        app
+    }
+
+    /// A taxed goal with no rate on record, which no goals-first plan can be
+    /// drawn over.
+    fn add_an_unpriceable_goal(app: &mut App) {
+        let brokerage = account::by_code(&app.db, "BKR", Kind::Cash)
+            .unwrap()
+            .unwrap();
+        goal::insert(
+            &app.db,
+            &goal::NewGoal {
+                name: "Lamp".to_string(),
+                container_account_id: brokerage.id,
+                base_cents: Cents::from_dollars(100),
+                goal_date: None,
+                recurring_goal_id: None,
+                interest_eligible: true,
+                sort: 9,
+                taxed: true,
+                floating: false,
+                note: None,
+            },
+        )
+        .unwrap();
+        app.reload().unwrap();
+    }
+
+    fn split_block_labels(app: &App) -> Vec<String> {
+        let rows = app.planning.rows();
+        let heading = rows
+            .iter()
+            .position(|r| {
+                r.editable == Some(planning_screen::Editable::Constant(Target::SplitProfile))
+            })
+            .unwrap();
+        rows[heading + 1..]
+            .iter()
+            .map(|r| r.label.trim().to_string())
+            .take_while(|label| !label.is_empty())
+            .collect()
+    }
+
+    #[test]
+    fn e_on_goals_sets_an_overhead_and_a_blank_returns_to_percentages() {
+        let mut app = planning_app();
+        press(&mut app, KeyCode::Char('5'));
+        let percentages = split_block_labels(&app);
+        assert_eq!(percentages.last().unwrap(), "Goals");
+        select_split(&mut app, Target::GoalsSplit);
+
+        press(&mut app, KeyCode::Char('e'));
+        type_str(&mut app, "200");
+        press(&mut app, KeyCode::Enter);
+        assert!(app.modal.is_none(), "{}", app.status);
+        assert_eq!(split_block_labels(&app)[..3], ["Goals", "Asks", "Overhead"]);
+
+        select_split(&mut app, Target::GoalsOverhead);
+        press(&mut app, KeyCode::Char('e'));
+        let Some(Modal::Value(_, form)) = &app.modal else {
+            panic!("no form: {}", app.status);
+        };
+        assert_eq!(form.value(), "200.00");
+        retype(&mut app, "");
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(split_block_labels(&app), percentages);
+        assert_eq!(app.planning.selected_target(), Some(Target::GoalsSplit));
+    }
+
+    /// Goals leads the block there, so nothing of it follows the last split.
+    #[test]
+    fn deleting_the_last_split_of_a_goals_first_block_leaves_the_cursor_on_goals() {
+        let mut app = planning_app();
+        let profile = split_profile::active(&app.db).unwrap().id;
+        split_profile::set_goals_overhead(&app.db, profile, Some(Cents::ZERO)).unwrap();
+        app.reload().unwrap();
+        press(&mut app, KeyCode::Char('5'));
+        let last = split::list(&app.db).unwrap().last().unwrap().id;
+        select_split(&mut app, Target::Split(last));
+
+        press(&mut app, KeyCode::Char('d'));
+        press(&mut app, KeyCode::Char('y'));
+
+        assert_eq!(split::list(&app.db).unwrap().len(), 2);
+        assert_eq!(app.planning.selected_target(), Some(Target::GoalsSplit));
+    }
+
+    #[test]
+    fn switching_to_a_goals_first_profile_and_back_restores_the_plan() {
+        let mut app = goals_first_beside_default();
+        let before = computed_plan(&app, app.adhoc);
+        select_split(&mut app, Target::GoalsSplit);
+
+        press(&mut app, KeyCode::Right);
+        assert_eq!(active_name(&app), "Maxed");
+        assert_ne!(computed_plan(&app, app.adhoc), before);
+
+        // From the one row the other profile does not draw.
+        select_split(&mut app, Target::GoalsOverhead);
+        press(&mut app, KeyCode::Left);
+        assert_eq!(active_name(&app), "Default");
+        assert_eq!(computed_plan(&app, app.adhoc), before);
+        assert_eq!(app.planning.selected_target(), Some(Target::GoalsSplit));
+    }
+
+    /// Under a pin too, whose frozen asks would draw until it was cleared.
+    #[test]
+    fn a_goals_first_profile_that_cannot_be_priced_is_not_switched_to() {
+        let mut app = goals_first_beside_default();
+        press(&mut app, KeyCode::Char('p'));
+        add_an_unpriceable_goal(&mut app);
+        select_split(&mut app, Target::SplitProfile);
+
+        press(&mut app, KeyCode::Right);
+
+        assert_eq!(active_name(&app), "Default");
+        assert!(
+            app.status.contains(crate::goal::NO_TAX_RATE),
+            "{}",
+            app.status
+        );
+        assert!(app.planning.message().is_none());
+    }
+
+    /// Its frozen asks still draw the plan, and are all that does.
+    #[test]
+    fn a_pin_holding_up_a_goals_first_plan_is_neither_replaced_nor_cleared() {
+        let mut app = goals_first_beside_default();
+        select_split(&mut app, Target::SplitProfile);
+        press(&mut app, KeyCode::Right);
+        assert_eq!(active_name(&app), "Maxed");
+        press(&mut app, KeyCode::Char('p'));
+        add_an_unpriceable_goal(&mut app);
+        let held = setting::get(&app.db, key::PINNED_ASKS).unwrap();
+        assert!(held.is_some());
+
+        for pressed in ['p', 'P'] {
+            app.status.clear();
+            press(&mut app, KeyCode::Char(pressed));
+
+            assert!(
+                app.status.contains(crate::goal::NO_TAX_RATE),
+                "{pressed}: {}",
+                app.status
+            );
+            assert!(app.planning.message().is_none(), "{pressed}");
+            assert!(app.planning.is_pinned(), "{pressed}");
+            assert_eq!(setting::get(&app.db, key::PINNED_ASKS).unwrap(), held);
+        }
+    }
+
+    #[test]
+    fn deleting_a_profile_does_not_land_on_one_that_cannot_be_priced() {
+        let mut app = goals_first_beside_default();
+        add_an_unpriceable_goal(&mut app);
+        select_split(&mut app, Target::SplitProfile);
+
+        press(&mut app, KeyCode::Char('d'));
+
+        assert!(app.modal.is_none());
+        assert!(
+            app.status.contains(crate::goal::NO_TAX_RATE),
+            "{}",
+            app.status
+        );
+    }
+
+    #[test]
+    fn an_overhead_is_refused_while_the_goals_cannot_be_priced() {
+        let mut app = planning_app();
+        add_an_unpriceable_goal(&mut app);
+        press(&mut app, KeyCode::Char('5'));
+        select_split(&mut app, Target::GoalsSplit);
+
+        press(&mut app, KeyCode::Char('e'));
+        type_str(&mut app, "200");
+        press(&mut app, KeyCode::Enter);
+
+        assert!(app.modal.is_some());
+        assert!(
+            app.status.contains(crate::goal::NO_TAX_RATE),
+            "{}",
+            app.status
+        );
+        let profile = split_profile::active(&app.db).unwrap();
+        assert_eq!(profile.goals_overhead, None);
+    }
+
     #[test]
     fn a_on_the_split_heading_still_adds_a_profile_copied_from_the_active_one() {
         let mut app = two_profile_app();
@@ -1953,17 +2182,18 @@ mod tests {
     }
 
     #[test]
-    fn d_and_e_on_goals_are_refused_with_a_message() {
+    fn d_on_goals_or_its_overhead_is_refused_with_a_message() {
         let mut app = planning_app();
         press(&mut app, KeyCode::Char('5'));
-        select_split(&mut app, Target::GoalsSplit);
-        for (key, message) in [
-            ('e', "Goals takes what the splits leave"),
-            ('d', "Goals cannot be deleted"),
-        ] {
-            press(&mut app, KeyCode::Char(key));
+        let profile = split_profile::active(&app.db).unwrap().id;
+        split_profile::set_goals_overhead(&app.db, profile, Some(Cents::ZERO)).unwrap();
+        app.reload().unwrap();
+        for row in [Target::GoalsSplit, Target::GoalsOverhead] {
+            select_split(&mut app, row);
+            app.status.clear();
+            press(&mut app, KeyCode::Char('d'));
             assert!(app.modal.is_none());
-            assert_eq!(app.status, message);
+            assert_eq!(app.status, "Goals cannot be deleted");
         }
     }
 
@@ -3695,6 +3925,57 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+
+        press(&mut app, KeyCode::Char('t'));
+        assert!(app.status.contains("matching rows"), "{}", app.status);
+    }
+
+    /// With no bills or commitments, every line scales with what the goals ask,
+    /// which allocating the first payday takes away.
+    #[test]
+    fn a_second_pinned_goals_first_payday_is_warned_about_after_the_first_is_allocated() {
+        let mut app = planning_app();
+        for category in [bill::Category::Housing, bill::Category::Other] {
+            for b in bill::list(&app.db, category).unwrap() {
+                bill::delete(&app.db, b.id).unwrap();
+            }
+        }
+        setting::set(&app.db, key::BILL_PAYMENT_PCT, BasisPoints::ZERO).unwrap();
+        setting::set(&app.db, key::MOM_AND_DAD_ANNUAL, Cents::ZERO).unwrap();
+        let brokerage = account::by_code(&app.db, "BKR", Kind::Cash)
+            .unwrap()
+            .unwrap()
+            .id;
+        goal::insert(
+            &app.db,
+            &goal::NewGoal {
+                name: "Trip".to_string(),
+                container_account_id: brokerage,
+                base_cents: Cents::from_dollars(900),
+                goal_date: Some(app.today),
+                recurring_goal_id: None,
+                interest_eligible: true,
+                sort: 9,
+                taxed: false,
+                floating: false,
+                note: None,
+            },
+        )
+        .unwrap();
+        let profile = split_profile::active(&app.db).unwrap().id;
+        split_profile::set_goals_overhead(&app.db, profile, Some(Cents::from_dollars(200)))
+            .unwrap();
+        app.reload().unwrap();
+
+        press(&mut app, KeyCode::Char('5'));
+        press(&mut app, KeyCode::Char('p'));
+        let before = computed_plan(&app, app.adhoc);
+        assert_eq!(before.goals_asks, Cents::from_dollars(900));
+        press(&mut app, KeyCode::Char('t'));
+        press(&mut app, KeyCode::Enter);
+        walk_until!(app.modal.is_none(), press(&mut app, KeyCode::Enter));
+        assert_eq!(app.spread_asks().unwrap().total(), Cents::ZERO);
+        assert_eq!(computed_plan(&app, app.adhoc), before);
 
         press(&mut app, KeyCode::Char('t'));
         assert!(app.status.contains("matching rows"), "{}", app.status);

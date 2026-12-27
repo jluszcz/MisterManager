@@ -50,9 +50,12 @@ pub enum Target {
     GoalsFloor,
     /// One of the owner's splits, edited through its own form.
     Split(SplitId),
-    /// What the splits leave, so there is nothing to type. Selectable because
-    /// it is the one row of the block that is always there to add a split from.
+    /// Goals, whose figure is computed. Selectable because it is the one row of
+    /// the block that is always there to add a split from.
     GoalsSplit,
+    /// What the active profile gives Goals over its asks, which is what puts
+    /// Goals first.
+    GoalsOverhead,
     PinnedExcess,
     Bill(BillId),
     /// A gate, which is edited by choosing the goal it names.
@@ -78,7 +81,7 @@ impl Target {
     ];
 
     /// The key this constant's biweekly-expense mark is stored under, for the
-    /// three constants that may carry one.
+    /// constants that may carry one.
     ///
     /// A bill carries its mark as a column, since it has a row of its own to
     /// carry it; a constant does not, so it is a key -- and the pairing lives
@@ -90,7 +93,10 @@ impl Target {
         match self {
             Target::BillPaymentCap => Some(key::BILL_PAYMENT_CAP_COUNTS_AS_EXPENSE),
             Target::MomAndDadAnnual => Some(key::MOM_AND_DAD_ANNUAL_COUNTS_AS_EXPENSE),
-            Target::GoalsFloor => Some(key::GOALS_FLOOR_COUNTS_AS_EXPENSE),
+            // One mark for what Goals is given, on whichever of the two rows
+            // the profile draws. [`Target::COUNTABLE_AS_EXPENSE`] lists it
+            // once, as the floor.
+            Target::GoalsFloor | Target::GoalsOverhead => Some(key::GOALS_FLOOR_COUNTS_AS_EXPENSE),
             _ => None,
         }
     }
@@ -233,7 +239,7 @@ pub enum Extra {
     Percent(BasisPoints),
     /// A per-paycheck figure behind the one beside it: what the waterfall
     /// spends on a monthly bill, or what the Expenses line counts in place of
-    /// a Goals Floor the goals have outgrown.
+    /// a Goals Floor the goals have outgrown or on top of an overhead.
     Biweekly(Cents),
     /// Why the figure beside it may be short of what was counted on it, in the
     /// red both sinks keep for a fault.
@@ -620,27 +626,45 @@ pub fn rows(input: &Input) -> Vec<Row> {
             .counted(marked(Target::MomAndDadAnnual)),
     );
     rows.push(Row::total("Remainder", p.remainder, 1));
-    // The counted figure beside the stored one, as a bill's is, when the
-    // goals cost more than the floor -- otherwise the dotted rows would not
-    // add up to the Expenses line.
-    // A level nobody could read is said here for the same reason: the total
-    // has counted the bare floor and may be short.
-    let extra = match (marked(Target::GoalsFloor), input.goals_level) {
-        (true, None) => Extra::Fault("goals unread"),
-        (true, Some(level)) if level > s.goals_floor => Extra::Biweekly(level),
-        _ => Extra::None,
-    };
-    rows.push(Row {
-        extra,
-        ..Row::money("Goals Floor", s.goals_floor, Target::GoalsFloor, 2)
-            .counted(marked(Target::GoalsFloor))
-    });
+    if s.goals_overhead.is_none() {
+        rows.push(goals_floor(input, marked(Target::GoalsFloor)));
+    }
 
     rows.push(Row::blank());
     rows.push(Row {
         target: Some(Target::SplitProfile),
         ..Row::heading(&format!("Split · {}", input.split_profile))
     });
+    let goals = Row::split(
+        &input.names.drawn(Line::Goals),
+        p.goals,
+        s.goals_pct(),
+        Target::GoalsSplit,
+        1,
+    );
+    // Goals stands where it is served: ahead of the splits under an overhead,
+    // after them otherwise.
+    let after = match s.goals_overhead {
+        Some(overhead) => {
+            // The percentage is of what is left to split, so it goes beside
+            // that share of the figure rather than beside the whole.
+            rows.push(Row {
+                extra: Extra::None,
+                ..goals
+            });
+            rows.push(Row::figure("Asks", p.goals_asks, 2));
+            rows.push(goals_overhead(input, overhead, marked(Target::GoalsFloor)));
+            let unassigned = s.goals_pct();
+            if unassigned != BasisPoints::ZERO {
+                rows.push(Row {
+                    extra: Extra::Percent(unassigned),
+                    ..Row::figure("Unassigned", unassigned.of(p.to_split), 2)
+                });
+            }
+            None
+        }
+        None => Some(goals),
+    };
     for line in Line::all(input.names.splits()) {
         let Line::Split { id, index } = line else {
             continue;
@@ -653,15 +677,44 @@ pub fn rows(input: &Input) -> Vec<Row> {
             1,
         ));
     }
-    rows.push(Row::split(
-        &input.names.drawn(Line::Goals),
-        p.goals,
-        s.goals_pct(),
-        Target::GoalsSplit,
-        1,
-    ));
+    rows.extend(after);
 
     rows
+}
+
+/// The Goals Floor, which only a profile that puts the splits first runs off.
+fn goals_floor(input: &Input, marked: bool) -> Row {
+    let floor = input.settings.goals_floor;
+    // The counted figure beside the stored one, as a bill's is, when the
+    // goals cost more than the floor -- otherwise the dotted rows would not
+    // add up to the Expenses line.
+    // A level nobody could read is said here for the same reason: the total
+    // has counted the bare floor and may be short.
+    let extra = match (marked, input.goals_level) {
+        (true, None) => Extra::Fault("goals unread"),
+        (true, Some(level)) if level > floor => Extra::Biweekly(level),
+        _ => Extra::None,
+    };
+    Row {
+        extra,
+        ..Row::money("Goals Floor", floor, Target::GoalsFloor, 2).counted(marked)
+    }
+}
+
+/// The overhead, with the counted figure beside it for [`goals_floor`]'s
+/// reasons.
+fn goals_overhead(input: &Input, overhead: Cents, marked: bool) -> Row {
+    let extra = match (marked, input.goals_level) {
+        (true, None) => Extra::Fault("goals unread"),
+        (true, Some(level)) if level > Cents::ZERO => {
+            Extra::Biweekly(Cents(level.0.saturating_add(overhead.0)))
+        }
+        _ => Extra::None,
+    };
+    Row {
+        extra,
+        ..Row::money("Overhead", overhead, Target::GoalsOverhead, 2).counted(marked)
+    }
 }
 
 /// What a pay period has to carry, by the owner's own reckoning, before the
@@ -674,8 +727,9 @@ pub fn rows(input: &Input) -> Vec<Row> {
 /// A marked Goals Floor counts as the greater of itself and what the goals
 /// cost a paycheck at a level rate: the floor is the least the goals
 /// are given, and a pay period budgeted at it while they need more is budgeted
-/// short. Asks that could not be read leave the floor standing, and the Goals
-/// Floor row says so.
+/// short. Under an overhead it is that level rate and the overhead, which is
+/// what the profile gives the goals. Asks that could not be read leave the
+/// floor or the overhead standing, and its row says so.
 fn counted_biweekly(input: &Input, periods: i64) -> Option<Cents> {
     let counted: Vec<Cents> = input
         .housing
@@ -686,7 +740,13 @@ fn counted_biweekly(input: &Input, periods: i64) -> Option<Cents> {
         .chain(input.expense_constants.iter().filter_map(|t| {
             let own = t.expense_biweekly(input.settings, periods)?;
             Some(match t {
-                Target::GoalsFloor => own.max(input.goals_level.unwrap_or(own)),
+                Target::GoalsFloor => match input.settings.goals_overhead {
+                    Some(overhead) => {
+                        let level = input.goals_level.unwrap_or(Cents::ZERO);
+                        Cents(level.0.saturating_add(overhead.0))
+                    }
+                    None => own.max(input.goals_level.unwrap_or(own)),
+                },
                 _ => own,
             })
         }))
@@ -721,6 +781,7 @@ mod tests {
             bill_payment_pct: BasisPoints(5_000),
             mom_and_dad_annual: d(12_000),
             goals_floor: d(500),
+            goals_overhead: None,
             splits: vec![BasisPoints(3_500), BasisPoints(1_500), BasisPoints(1_500)],
         }
     }
@@ -779,6 +840,7 @@ mod tests {
                 }); crate::calc::planning::GATES],
                 gate_order: [0, 1],
                 back_to_checking: Cents::ZERO,
+                goals_asks: Cents::ZERO,
             },
         )
         .unwrap()
@@ -1427,7 +1489,8 @@ mod tests {
 
     /// `COUNTABLE_AS_EXPENSE` is written out by hand and is what the reader
     /// walks, so a constant missing from it is one the owner can never mark
-    /// however many keys it owns.
+    /// however many keys it owns. By key, since the overhead is
+    /// listed as the floor whose mark it shares.
     #[test]
     fn every_countable_constant_is_in_the_countable_list() {
         for target in [
@@ -1438,16 +1501,24 @@ mod tests {
             Target::BillPaymentPct,
             Target::MomAndDadAnnual,
             Target::GoalsFloor,
+            Target::GoalsOverhead,
             Target::Split(SplitId(1)),
             Target::GoalsSplit,
             Target::PinnedExcess,
             Target::Bill(BillId(1)),
         ] {
-            assert_eq!(
-                Target::COUNTABLE_AS_EXPENSE.contains(&target),
-                target.counts_as_expense_key().is_some(),
-                "{target:?}"
-            );
+            let Some(key) = target.counts_as_expense_key() else {
+                assert!(
+                    !Target::COUNTABLE_AS_EXPENSE.contains(&target),
+                    "{target:?}"
+                );
+                continue;
+            };
+            let listed = Target::COUNTABLE_AS_EXPENSE
+                .iter()
+                .filter(|t| t.counts_as_expense_key().unwrap().name() == key.name())
+                .count();
+            assert_eq!(listed, 1, "{target:?}");
         }
     }
 
@@ -1455,6 +1526,9 @@ mod tests {
     /// figure -- a constant marked under a key that adds up a different
     /// constant, which is the mispairing `counts_as_expense_key` living on
     /// the enum exists to prevent. The set is the pairing.
+    ///
+    /// `GoalsOverhead` is left out: it shares the floor's key, and
+    /// [`counted_biweekly`] counts it, since its figure needs the goals' rate.
     #[test]
     fn a_constant_is_countable_under_a_key_exactly_when_it_has_a_figure() {
         let settings = settings();
@@ -1553,5 +1627,155 @@ mod tests {
     fn the_pay_period_count_is_never_money() {
         let rows = built(&[], |_| {});
         assert_eq!(at(&rows, "Pay Periods / Year").value, Value::Count(26));
+    }
+
+    /// The rows of a $3,000 remainder under a goals-first profile, for asks of
+    /// $900, an overhead of $200 and `shares` of the first two splits.
+    fn goals_first<T>(
+        shares: [i64; 2],
+        constants: &[Target],
+        level: Option<i64>,
+        read: impl FnOnce(&Input) -> T,
+    ) -> T {
+        let d = Cents::from_dollars;
+        let settings = PlanSettings {
+            bill_payment_cap: Cents::ZERO,
+            mom_and_dad_annual: Cents::ZERO,
+            goals_overhead: Some(d(200)),
+            splits: vec![
+                BasisPoints(shares[0]),
+                BasisPoints(shares[1]),
+                BasisPoints::ZERO,
+            ],
+            ..settings()
+        };
+        let plan = compute(
+            &settings,
+            &PlanInputs {
+                checking_at_adhoc: Cents::ZERO,
+                pinned_excess: Some(d(3_000)),
+                housing_monthly: vec![],
+                other_bills_monthly: vec![],
+                gates: Default::default(),
+                gate_order: [0, 1],
+                back_to_checking: Cents::ZERO,
+                goals_asks: d(900),
+            },
+        )
+        .unwrap();
+        read(&Input {
+            plan: &plan,
+            settings: &settings,
+            housing: &[],
+            other_bills: &[],
+            transfers: Ok(&[]),
+            spread_ask_total: Cents::ZERO,
+            goals_level: level.map(d),
+            scrubbed_adhoc: None,
+            expense_constants: constants,
+            split_profile: "Goals First",
+            names: &starting_names(),
+        })
+    }
+
+    fn split_block(rows: &[Row]) -> &[Row] {
+        let heading = rows
+            .iter()
+            .position(|r| r.target == Some(Target::SplitProfile))
+            .unwrap();
+        &rows[heading + 1..]
+    }
+
+    #[test]
+    fn a_goals_first_block_leads_with_goals_its_asks_and_its_overhead() {
+        let d = Cents::from_dollars;
+        let rows = goals_first([6_000, 4_000], &[], Some(0), rows);
+        let block = split_block(&rows);
+        let drawn: Vec<_> = labels(block)
+            .into_iter()
+            .zip(block)
+            .map(|(label, r)| (label, r.depth, r.value, r.extra))
+            .collect();
+        let row = |label: &str, depth, cents, extra| {
+            (label.to_string(), depth, Value::Money(d(cents)), extra)
+        };
+        let percent = |bp| Extra::Percent(BasisPoints(bp));
+        assert_eq!(
+            drawn,
+            [
+                row("Goals", 1, 1_100, Extra::None),
+                row("Asks", 2, 900, Extra::None),
+                row("Overhead", 2, 200, Extra::None),
+                row("Future Housing", 1, 1_140, percent(6_000)),
+                row("Retirement", 1, 760, percent(4_000)),
+                row("Investment", 1, 0, percent(0)),
+            ]
+        );
+        assert_eq!(block[0].target, Some(Target::GoalsSplit));
+        assert_eq!(block[1].target, None);
+        assert_eq!(block[2].target, Some(Target::GoalsOverhead));
+        assert!(!labels(&rows).contains(&"Goals Floor".to_string()));
+    }
+
+    #[test]
+    fn what_the_splits_leave_goals_is_a_row_of_its_own_under_an_overhead() {
+        let d = Cents::from_dollars;
+        let rows = goals_first([5_000, 4_000], &[], Some(0), rows);
+        let block = split_block(&rows);
+        assert_eq!(
+            labels(block)[..4],
+            ["Goals", "Asks", "Overhead", "Unassigned"]
+        );
+        assert_eq!(block[0].value, Value::Money(d(1_290)));
+        assert_eq!(block[0].extra, Extra::None);
+        assert_eq!(block[3].value, Value::Money(d(190)));
+        assert_eq!(block[3].extra, Extra::Percent(BasisPoints(1_000)));
+        assert_eq!((block[3].depth, block[3].target), (2, None));
+    }
+
+    #[test]
+    fn a_percentage_block_keeps_goals_last_and_draws_no_overhead() {
+        let rows = with_marks(&[], &[], rows);
+        assert_eq!(
+            labels(split_block(&rows)),
+            ["Future Housing", "Retirement", "Investment", "Goals"]
+        );
+        assert!(labels(&rows).contains(&"Goals Floor".to_string()));
+    }
+
+    #[test]
+    fn a_marked_overhead_counts_the_level_rate_plus_itself() {
+        let d = Cents::from_dollars;
+        let marked = goals_first([6_000, 4_000], &[Target::GoalsFloor], Some(850), rows);
+        let overhead = at(&marked, "Overhead");
+        assert!(overhead.counts_as_expense);
+        assert_eq!(overhead.extra, Extra::Biweekly(d(1_050)));
+        assert_eq!(at(&marked, "Expenses").value, Value::Money(d(1_100)));
+
+        let unmarked = goals_first([6_000, 4_000], &[], Some(850), rows);
+        assert!(!at(&unmarked, "Overhead").counts_as_expense);
+        assert_eq!(at(&unmarked, "Overhead").extra, Extra::None);
+    }
+
+    #[test]
+    fn a_marked_overhead_says_when_the_goals_were_not_read() {
+        let marked = &[Target::GoalsFloor];
+        let drawn = goals_first([6_000, 4_000], marked, None, rows);
+        assert_eq!(at(&drawn, "Overhead").extra, Extra::Fault("goals unread"));
+        let counted = goals_first([6_000, 4_000], marked, None, |i| counted_biweekly(i, 26));
+        assert_eq!(counted, Some(Cents::from_dollars(200)));
+    }
+
+    /// One mark, on whichever of the two rows the profile draws, so switching
+    /// profile keeps the goals counted.
+    #[test]
+    fn the_overhead_shares_the_goals_floors_mark() {
+        assert_eq!(
+            Target::GoalsOverhead
+                .counts_as_expense_key()
+                .unwrap()
+                .name(),
+            Target::GoalsFloor.counts_as_expense_key().unwrap().name()
+        );
     }
 }

@@ -134,6 +134,7 @@ pub(super) fn plan_view() -> PlanView {
         bill_payment_pct: BasisPoints(4_000),
         mom_and_dad_annual: dollars(12_000),
         goals_floor: dollars(400),
+        goals_overhead: None,
         splits: vec![BasisPoints(3_000), BasisPoints(2_000), BasisPoints(1_000)],
     };
     let inputs = PlanInputs {
@@ -147,6 +148,7 @@ pub(super) fn plan_view() -> PlanView {
         }); crate::calc::planning::GATES],
         gate_order: [0, 1],
         back_to_checking: Cents::ZERO,
+        goals_asks: Cents::ZERO,
     };
     let plan = crate::calc::planning::compute(&settings, &inputs).unwrap();
     PlanView {

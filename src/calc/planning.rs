@@ -18,9 +18,13 @@ pub struct PlanSettings {
     pub bill_payment_pct: BasisPoints,
     /// Annual Mom & Dad commitment, divided by pay periods. `Planning!E20`.
     pub mom_and_dad_annual: Cents,
-    /// Below this remainder, everything goes to Goals. `Planning!E24`.
+    /// Below this remainder, everything goes to Goals. `Planning!E24`. Unread
+    /// when Goals goes first.
     pub goals_floor: Cents,
-    /// The discretionary shares of the remainder, in the order they are
+    /// What Goals gets over its asks, ahead of the splits. `None` has the
+    /// splits divide the whole remainder.
+    pub goals_overhead: Option<Cents>,
+    /// The discretionary shares of [`Plan::to_split`], in the order they are
     /// claimed and the gates draw them. Goals takes whatever is left over.
     pub splits: Vec<BasisPoints>,
 }
@@ -120,6 +124,9 @@ pub struct PlanInputs {
     /// Whole dollars to plan on top of the excess, for money goals closed
     /// back to checking owe it. [`compute_absorbing`] is what sizes it.
     pub back_to_checking: Cents,
+    /// What the goals ask of this paycheck, which nothing reads unless there
+    /// is a [`PlanSettings::goals_overhead`] to put them first.
+    pub goals_asks: Cents,
 }
 
 /// One `Cents` per Planning line: the amounts a payday moves.
@@ -180,8 +187,13 @@ pub struct Plan {
     pub mom_and_dad: Cents,
     pub remainder: Cents,
 
+    /// [`PlanInputs::goals_asks`], as it was read.
+    pub goals_asks: Cents,
+    /// What the splits' percentages are of: the remainder, less what a
+    /// goals-first profile gives Goals ahead of them.
+    pub to_split: Cents,
     pub goals: Cents,
-    /// Each split's share of the remainder, before the gates draw on it.
+    /// Each split's share of `to_split`, before the gates draw on it.
     pub splits: Vec<Cents>,
 
     /// The gates as they were read, by gate index, and the priority order
@@ -298,7 +310,8 @@ pub fn compute_absorbing(
     }
     let none = adding(0)?;
 
-    let splits = |plan: &Plan| plan.remainder > settings.goals_floor;
+    let splits =
+        |plan: &Plan| settings.goals_overhead.is_some() || plan.remainder > settings.goals_floor;
     let mut past_floor = None;
     if splits(&all) && !splits(&none) {
         let (mut below, mut first) = (0, whole);
@@ -316,7 +329,7 @@ pub fn compute_absorbing(
     // The largest that fits, probing amounts a multiple of `step` below
     // `even` while there are any left to probe.
     let even_step = even_split(settings);
-    let even = whole - (all.remainder.0 / 100) % even_step;
+    let even = whole - (all.to_split.0 / 100) % even_step;
     let search = |step: i64| -> Result<Plan> {
         let mut best = none.clone();
         let (mut fitting, mut over) = (0, whole);
@@ -402,7 +415,18 @@ pub fn compute(settings: &PlanSettings, inputs: &PlanInputs) -> Result<Plan> {
 
     let remainder = remaining_excess - bill_payments - mom_and_dad;
 
-    let (goals, splits) = if remainder <= settings.goals_floor {
+    // Saturating, because the overhead is the owner's to type with no upper
+    // bound.
+    let held = match settings.goals_overhead {
+        Some(overhead) => {
+            Cents(inputs.goals_asks.0.saturating_add(overhead.0)).min(max_zero(remainder))
+        }
+        None => Cents::ZERO,
+    };
+    let to_split = remainder - held;
+
+    let floored = settings.goals_overhead.is_none() && remainder <= settings.goals_floor;
+    let (goals, splits) = if floored {
         (
             max_zero(remainder),
             vec![Cents::ZERO; settings.splits.len()],
@@ -418,12 +442,12 @@ pub fn compute(settings: &PlanSettings, inputs: &PlanInputs) -> Result<Plan> {
             .splits
             .iter()
             .map(|pct| {
-                let share = pct.of(remainder).min(max_zero(remainder - taken));
+                let share = pct.of(to_split).min(max_zero(to_split - taken));
                 taken += share;
                 share
             })
             .collect();
-        (settings.goals_pct().of(remainder), shares)
+        (held + settings.goals_pct().of(to_split), shares)
     };
 
     // The excess cannot be spent twice. These two are the only lines that
@@ -500,6 +524,8 @@ pub fn compute(settings: &PlanSettings, inputs: &PlanInputs) -> Result<Plan> {
         bill_payments,
         mom_and_dad,
         remainder,
+        goals_asks: inputs.goals_asks,
+        to_split,
         goals,
         splits,
         gates: inputs.gates,
@@ -590,6 +616,7 @@ mod tests {
             bill_payment_pct: BasisPoints(4_000),
             mom_and_dad_annual: d(12_000),
             goals_floor: d(400),
+            goals_overhead: None,
             splits: vec![BasisPoints(3_000), BasisPoints(2_000), BasisPoints(1_000)],
         }
     }
@@ -607,6 +634,7 @@ mod tests {
             gates: Default::default(),
             gate_order: [FIRST, SECOND],
             back_to_checking: Cents::ZERO,
+            goals_asks: Cents::ZERO,
         }
     }
 
@@ -981,6 +1009,7 @@ mod tests {
             bill_payment_pct: BasisPoints::ZERO,
             mom_and_dad_annual: Cents::ZERO,
             goals_floor: Cents::ZERO,
+            goals_overhead: None,
             splits: vec![
                 BasisPoints::ZERO,
                 BasisPoints::ZERO,
@@ -998,6 +1027,7 @@ mod tests {
             gates: Default::default(),
             gate_order: [FIRST, SECOND],
             back_to_checking: Cents::ZERO,
+            goals_asks: Cents::ZERO,
         }
     }
 
@@ -1334,5 +1364,129 @@ mod tests {
             }
         }
         assert!(absorbed > Cents::ZERO, "the bound was never tested");
+    }
+
+    /// A payday whose remainder is `remainder`, under a goals-first profile
+    /// splitting 60 / 40.
+    fn goals_first(remainder: Cents, asks: i64, overhead: i64) -> (PlanSettings, PlanInputs) {
+        let d = Cents::from_dollars;
+        let settings = PlanSettings {
+            bill_payment_cap: Cents::ZERO,
+            mom_and_dad_annual: Cents::ZERO,
+            goals_overhead: Some(d(overhead)),
+            splits: vec![BasisPoints(6_000), BasisPoints(4_000)],
+            ..plan_settings()
+        };
+        let inputs = PlanInputs {
+            pinned_excess: Some(remainder),
+            housing_monthly: vec![],
+            other_bills_monthly: vec![],
+            goals_asks: d(asks),
+            ..plan_inputs()
+        };
+        (settings, inputs)
+    }
+
+    #[test]
+    fn goals_takes_its_asks_and_overhead_before_the_splits_divide_the_rest() {
+        let d = Cents::from_dollars;
+        for (remainder, goals, splits) in [
+            (3_000, 1_100, [1_140, 760]),
+            (1_100, 1_100, [0, 0]),
+            (1_000, 1_000, [0, 0]),
+            (500, 500, [0, 0]),
+            (0, 0, [0, 0]),
+        ] {
+            let (settings, inputs) = goals_first(d(remainder), 900, 200);
+            let plan = compute(&settings, &inputs).unwrap();
+            assert_eq!(plan.lines.goals, d(goals), "of {remainder}");
+            assert_eq!(plan.lines.splits, splits.map(d), "of {remainder}");
+            assert_eq!(plan.to_split, d(remainder - goals));
+            assert_eq!(plan.lines.total(), plan.excess_used);
+        }
+    }
+
+    #[test]
+    fn an_overhead_of_zero_with_nothing_asked_leaves_the_splits_everything_under_the_floor() {
+        let d = Cents::from_dollars;
+        let (settings, inputs) = goals_first(d(100), 0, 0);
+        let plan = compute(&settings, &inputs).unwrap();
+        assert!(plan.remainder < settings.goals_floor);
+        assert_eq!(plan.lines.splits, [60, 40].map(d));
+        assert_eq!(plan.lines.goals, Cents::ZERO);
+    }
+
+    #[test]
+    fn goals_keeps_the_percentage_the_splits_leave() {
+        let d = Cents::from_dollars;
+        let (mut settings, inputs) = goals_first(d(3_000), 900, 200);
+        settings.splits[0] = BasisPoints(5_000);
+        let plan = compute(&settings, &inputs).unwrap();
+        assert_eq!(plan.lines.splits, [950, 760].map(d));
+        assert_eq!(plan.goals, d(1_290));
+        assert_eq!(plan.lines.goals, d(1_290));
+    }
+
+    #[test]
+    fn goals_first_with_no_splits_gives_goals_everything() {
+        let d = Cents::from_dollars;
+        let (mut settings, inputs) = goals_first(d(3_000), 900, 200);
+        settings.splits.clear();
+        let plan = compute(&settings, &inputs).unwrap();
+        assert_eq!(plan.goals, d(3_000));
+        assert_eq!(plan.lines.goals, d(3_000));
+    }
+
+    #[test]
+    fn a_gate_waits_behind_goals_in_a_goals_first_plan() {
+        let d = Cents::from_dollars;
+        let (settings, mut inputs) = goals_first(d(3_000), 900, 200);
+        inputs.gates[FIRST] = unfunded(d(1_000));
+        let plan = compute(&settings, &inputs).unwrap();
+        assert_eq!(plan.lines.gates[FIRST], d(1_000));
+        assert_eq!(plan.lines.splits, [140, 760].map(d));
+        assert_eq!(plan.lines.goals, d(1_100));
+    }
+
+    #[test]
+    fn a_goals_first_remainder_with_cents_still_moves_whole_dollars() {
+        // 40% of the excess with no cap reached, so the remainder has cents.
+        let d = Cents::from_dollars;
+        let (mut settings, inputs) = goals_first(d(3_001), 900, 200);
+        settings.bill_payment_cap = d(1_800);
+        for overhead in [200, 5_000] {
+            settings.goals_overhead = Some(d(overhead));
+            let plan = compute(&settings, &inputs).unwrap();
+            assert_ne!(plan.remainder.0 % 100, 0);
+            let lines = &plan.lines;
+            for cents in [lines.goals, lines.bills, lines.splits[0], lines.splits[1]] {
+                assert_eq!(cents.0 % 100, 0);
+            }
+            assert_eq!(lines.total(), plan.excess_used);
+        }
+    }
+
+    #[test]
+    fn an_overhead_past_any_payday_takes_the_remainder_without_overflowing() {
+        let d = Cents::from_dollars;
+        let (mut settings, inputs) = goals_first(d(3_000), 900, 200);
+        settings.goals_overhead = Some(Cents(i64::MAX));
+        let plan = compute(&settings, &inputs).unwrap();
+        assert_eq!(plan.lines.goals, d(3_000));
+        assert_eq!(plan.lines.splits, [Cents::ZERO; 2]);
+    }
+
+    #[test]
+    fn an_owed_debt_is_absorbed_up_to_what_a_goals_first_payday_repays() {
+        let d = Cents::from_dollars;
+        let (settings, inputs) = goals_first(d(1_500), 900, 200);
+        let owed = d(2_000);
+        // 60% of 400 and the 600 added.
+        let plan = compute_absorbing(&settings, &inputs, owed, |l| l.splits[0].min(owed)).unwrap();
+        assert_eq!(plan.back_to_checking, d(600));
+        // Goals holds at its 1,100, give or take the dollar flooring leaves it.
+        let plan = compute_absorbing(&settings, &inputs, owed, |l| l.goals.min(owed)).unwrap();
+        assert!(plan.back_to_checking >= d(1_100));
+        assert!(plan.back_to_checking <= plan.lines.goals);
     }
 }

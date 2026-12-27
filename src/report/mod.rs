@@ -378,7 +378,7 @@ fn allocation_view(db: &Db, today: NaiveDate, accounts: &[account::Account]) -> 
 /// Overview's Paycheck-Eve column is.
 fn plan_view(db: &Db, today: NaiveDate, adhoc: NaiveDate) -> Result<PlanView> {
     let settings = plan::settings_from_db(db)?;
-    let plan = plan::compute_from_db(db, &settings, adhoc)?;
+    let plan = plan::compute_from_db(db, &settings, today, adhoc)?;
     let periods = settings.periods_per_year;
     let bills = |category| -> Result<Vec<plan_rows::Bill>> {
         bill::list(db, category)?

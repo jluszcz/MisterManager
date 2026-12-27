@@ -353,7 +353,7 @@ const PLANNING: [Entry; 10] = [
     Entry {
         key: "e",
         label: Label::Own("edit"),
-        detail: "Edit the selected row: a constant is typed in, a bill or a split opens its form, a destination is chosen from a list, and the Split heading renames the profile. A split's name is shared by every profile, and its percentages may not total over 100. A gate's goal and name are set in the Gates block. A figure typed into Excess (Used) pins it, in whole dollars; what is owed back to checking is added on top.",
+        detail: "Edit the selected row: a constant is typed, a bill or a split opens its form, a destination is chosen from a list, and the Split heading renames the profile. Splits' names are shared by every profile; their percentages may not total over 100. On Goals, an overhead serves Goals its goals' asks and that amount before the splits; blank undoes it. A figure typed into Excess (Used) pins it.",
     },
     Entry {
         key: "a",
@@ -368,7 +368,7 @@ const PLANNING: [Entry; 10] = [
     Entry {
         key: "p",
         label: Label::Own("pin"),
-        detail: "Freeze Excess (Actual) at its whole-dollar floor, so the waterfall holds still while a payday's legs are entered. Always pins, and replaces a pin already there rather than clearing it; the drift line under the plan is what says a pin has gone stale. 'e' on Excess (Used) pins whatever is typed there. What is owed back to checking is added on top of either.",
+        detail: "Freeze Excess (Actual) at its whole-dollar floor, so the waterfall holds still while a payday's legs are entered. Always pins, and replaces a pin already there rather than clearing it; the drift line under the plan is what says a pin has gone stale. 'e' on Excess (Used) pins the whole-dollar figure typed there. What is owed back to checking is added on top of either.",
     },
     Entry {
         key: "P",
@@ -388,7 +388,7 @@ const PLANNING: [Entry; 10] = [
     Entry {
         key: "f",
         label: Label::Own("expense"),
-        detail: "Count the selected row towards Biweekly Expenses, or stop counting it -- a bill at its biweekly figure, the Cap at its own, the Goals Floor or what the goals cost a paycheck if more, Mom & Dad at its share of a paycheck. No other row counts. The Expenses line is their total rounded up to a hundred, with the year beside it; counted rows are dotted. An import that replaces the bills clears the marks.",
+        detail: "Count the selected row towards Biweekly Expenses, or stop counting it -- a bill at its biweekly figure, the Cap at its own, the Goals Floor or what the goals cost if more, the Overhead plus that cost, Mom & Dad at its share of a paycheck. No other row counts. The Expenses line is their total rounded up to a hundred, with the year; counted rows are dotted. An import that replaces the bills clears the marks.",
     },
     Entry {
         key: "←/→",
@@ -398,7 +398,7 @@ const PLANNING: [Entry; 10] = [
     Entry {
         key: "⇧↑↓",
         label: Label::Own("move"),
-        detail: "Move the selected gate or split one place in its list. The gates draw in the order shown, each taking what its goal still needs, and empty the first split before the second. A split's place is the same in every profile.",
+        detail: "Move the selected gate or split one place in its list. The gates draw in the order shown, each taking what its goal still needs, and empty the first split before the second; 'e' on a gate sets its goal and name. A split's place is the same in every profile.",
     },
 ];
 

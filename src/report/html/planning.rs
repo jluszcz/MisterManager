@@ -340,4 +340,25 @@ mod tests {
         );
         assert!(drawn.iter().any(|r| r["c"].as_array().unwrap().len() == 3));
     }
+
+    #[test]
+    fn the_page_draws_a_goals_first_block_in_the_screens_order() {
+        let drawn = rows(&resolved(|v| {
+            v.settings.goals_overhead = Some(crate::money::Cents::from_dollars(200));
+        }));
+        let labels: Vec<&str> = drawn.iter().filter_map(|r| r["c"][0].as_str()).collect();
+        assert!(
+            labels.ends_with(&[
+                "Goals",
+                "Asks",
+                "Overhead",
+                "Unassigned",
+                "Future Housing",
+                "Retirement",
+                "Investment"
+            ]),
+            "{labels:?}"
+        );
+        assert!(!labels.contains(&"Goals Floor"), "{labels:?}");
+    }
 }

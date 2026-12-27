@@ -50,7 +50,8 @@ pub fn settings_from_db(db: &Db) -> Result<PlanSettings> {
     // The shares are the active profile's rather than settings, and have no
     // default: a database always holds an active profile. In the list's own
     // order, which is what ties `Line::Split`'s index to a share.
-    let shares = split::shares(db, split_profile::active(db)?.id)?;
+    let profile = split_profile::active(db)?;
+    let shares = split::shares(db, profile.id)?;
     Ok(PlanSettings {
         target: s.get_or(key::PLANNING_TARGET, dollars(10_000))?,
         buffer: s.get_or(key::PLANNING_BUFFER, dollars(5_000))?,
@@ -59,6 +60,7 @@ pub fn settings_from_db(db: &Db) -> Result<PlanSettings> {
         bill_payment_pct: s.get_or(key::BILL_PAYMENT_PCT, BasisPoints(4_000))?,
         mom_and_dad_annual: s.get_or(key::MOM_AND_DAD_ANNUAL, dollars(12_000))?,
         goals_floor: s.get_or(key::GOALS_FLOOR, dollars(400))?,
+        goals_overhead: profile.goals_overhead,
         splits: shares.into_iter().map(|(_, share)| share).collect(),
     })
 }
@@ -255,10 +257,22 @@ pub fn check_pinned_excess(db: &Db) -> Result<()> {
 /// plan that is not pinned, and what a payday invested under the pin this one
 /// replaces says nothing about the new one.
 ///
+/// What the goals ask is frozen too, since allocating the payday the pin
+/// covers lowers it, and a goals-first plan would move with it. In every
+/// profile, so that switching to one under the pin finds it. Asks that cannot
+/// be read leave a percentage plan's pin without them, and refuse a goals-first
+/// one: the asks an earlier pin froze may be all that still draws its plan.
+///
 /// **Must be called at top level, not inside another [`Db::transaction`].**
 pub fn pin(db: &Db, excess: Cents, today: NaiveDate) -> Result<()> {
+    ensure_plannable(db, split_profile::active(db)?.goals_overhead, today)?;
+    let asks = live_asks(db, today).ok();
     db.transaction(|db| {
         setting::clear(db, key::PINNED_INVESTMENT)?;
+        match asks {
+            Some(asks) => setting::set(db, key::PINNED_ASKS, asks)?,
+            None => setting::clear(db, key::PINNED_ASKS)?,
+        }
         setting::set(db, key::PINNED_EXCESS, excess)?;
         setting::set(db, key::PINNED_AT, today)
     })
@@ -267,13 +281,47 @@ pub fn pin(db: &Db, excess: Cents, today: NaiveDate) -> Result<()> {
 /// Put the waterfall back on the live balance, clearing what [`pin`] and the
 /// paydays written under it left.
 ///
+/// Refused where a goals-first plan could not be drawn off the live asks.
+///
 /// **Must be called at top level, not inside another [`Db::transaction`].**
-pub fn unpin(db: &Db) -> Result<()> {
+pub fn unpin(db: &Db, today: NaiveDate) -> Result<()> {
+    ensure_plannable(db, split_profile::active(db)?.goals_overhead, today)?;
     db.transaction(|db| {
         setting::clear(db, key::PINNED_INVESTMENT)?;
+        setting::clear(db, key::PINNED_ASKS)?;
         setting::clear(db, key::PINNED_EXCESS)?;
         setting::clear(db, key::PINNED_AT)
     })
+}
+
+/// What a goals-first plan gives Goals before its overhead: the asks the pin
+/// froze, or the live ones when there is no pin or it froze none.
+pub fn goals_asks(db: &Db, today: NaiveDate) -> Result<Cents> {
+    if setting::get(db, key::PINNED_EXCESS)?.is_some()
+        && let Some(asks) = setting::get(db, key::PINNED_ASKS)?
+    {
+        return Ok(asks);
+    }
+    live_asks(db, today)
+}
+
+/// Refuse to make a profile with this `overhead` the active one while its plan
+/// could not be drawn: Planning shows the reason in place of the plan, and with
+/// it goes the Split block the profile would be changed back from.
+///
+/// The live asks even under a pin, whose frozen ones last only until it is
+/// cleared.
+pub fn ensure_plannable(db: &Db, overhead: Option<Cents>, today: NaiveDate) -> Result<()> {
+    if overhead.is_some() {
+        live_asks(db, today)?;
+    }
+    Ok(())
+}
+
+fn live_asks(db: &Db, today: NaiveDate) -> Result<Cents> {
+    let periods = setting::get_or(db, key::PAY_PERIODS_PER_YEAR, 26)?;
+    let paydays = crate::recurring_txn::paydays(db, today, periods)?;
+    Ok(transfer::spread_asks(db, today, paydays)?.total())
 }
 
 /// Run the Planning waterfall against imported settings and balances.
@@ -287,14 +335,18 @@ pub fn unpin(db: &Db) -> Result<()> {
 /// plan draw the constants beside it, so a waterfall reading them itself
 /// would read every key twice per screen.
 ///
+/// `today` prices the goals of a goals-first profile. It is not `adhoc`: a
+/// scrub moves the balance quoted, not how long a goal has left.
+///
 /// What containers owe checking is planned with the excess, as far as the
 /// payday can repay it.
 pub fn compute_from_db(
     db: &Db,
     settings: &PlanSettings,
+    today: NaiveDate,
     adhoc: NaiveDate,
 ) -> Result<planning::Plan> {
-    compute_restoring(db, settings, adhoc, None)
+    compute_restoring(db, settings, today, adhoc, None)
 }
 
 /// [`compute_from_db`] with what was repaid to checking on `restored` counted
@@ -302,6 +354,7 @@ pub fn compute_from_db(
 pub fn compute_restoring(
     db: &Db,
     settings: &PlanSettings,
+    today: NaiveDate,
     adhoc: NaiveDate,
     restored: Option<NaiveDate>,
 ) -> Result<planning::Plan> {
@@ -322,6 +375,12 @@ pub fn compute_restoring(
         gates,
         gate_order: setting::get_or(db, gate::PRIORITY, Priority::default())?.indices(),
         back_to_checking: Cents::ZERO,
+        // Read only for the profile that spends it: a percentage plan is
+        // still drawn over goals that cannot be priced.
+        goals_asks: match settings.goals_overhead {
+            Some(_) => goals_asks(db, today)?,
+            None => Cents::ZERO,
+        },
     };
 
     // The debts below read a line's amount by its place in the list, so a
@@ -346,6 +405,7 @@ pub fn compute_restoring(
 pub fn already_written(
     db: &Db,
     settings: &PlanSettings,
+    today: NaiveDate,
     adhoc: NaiveDate,
     dates: &[NaiveDate],
     rows: &[transfer::Row],
@@ -360,7 +420,7 @@ pub fn already_written(
         }
         let restored = match repaid > Cents::ZERO {
             true => {
-                let plan = compute_restoring(db, settings, adhoc, Some(*date))?;
+                let plan = compute_restoring(db, settings, today, adhoc, Some(*date))?;
                 transfer::plan(db, &plan.lines, None).ok()
             }
             false => None,
@@ -607,7 +667,7 @@ mod tests {
         setting::set(&db, Gate::Roth.key(), roth).unwrap();
 
         let settings = settings_from_db(&db).unwrap();
-        let plan = compute_from_db(&db, &settings, today).unwrap();
+        let plan = compute_from_db(&db, &settings, today, today).unwrap();
 
         assert_eq!(
             plan.gates[Gate::EmergencyFund.index()].shortfall(),
@@ -664,7 +724,7 @@ mod tests {
         bill::insert(&db, &bill("HOA", 300, Category::Housing, 1)).unwrap();
         bill::insert(&db, &bill("Coworking", 1_000, Category::Other, 0)).unwrap();
 
-        let plan = compute_from_db(&db, &settings_from_db(&db).unwrap(), today).unwrap();
+        let plan = compute_from_db(&db, &settings_from_db(&db).unwrap(), today, today).unwrap();
 
         // 1,200 and 300 monthly over 26 periods: 554 + 139. `calc::biweekly`
         // rounds each up to a whole dollar before summing.
@@ -960,7 +1020,7 @@ mod tests {
     }
 
     fn computed(db: &Db, adhoc: NaiveDate) -> planning::Plan {
-        compute_from_db(db, &settings_from_db(db).unwrap(), adhoc).unwrap()
+        compute_from_db(db, &settings_from_db(db).unwrap(), adhoc, adhoc).unwrap()
     }
 
     /// The whole of the real excess leaves checking, and what was owed is
@@ -1006,7 +1066,7 @@ mod tests {
         let second = transfer::plan(db, &computed(db, today).lines, None).unwrap();
         assert_ne!(first, second);
         let settings = settings_from_db(db).unwrap();
-        already_written(db, &settings, today, &[asked], &second).unwrap()
+        already_written(db, &settings, today, today, &[asked], &second).unwrap()
     }
 
     /// The first run cleared the debt it planned, so the second's every line
@@ -1041,7 +1101,10 @@ mod tests {
     }
 
     fn invested(db: &Db, adhoc: NaiveDate) -> Option<Cents> {
-        crate::fund::investment(db, adhoc).unwrap().unwrap().line
+        crate::fund::investment(db, adhoc, adhoc)
+            .unwrap()
+            .unwrap()
+            .line
     }
 
     fn with_an_investment_account(db: &Db) {
@@ -1118,7 +1181,7 @@ mod tests {
         pin(&db, d(2_000), today).unwrap();
         assert_eq!(invested(&db, today), Some(d(600)));
 
-        unpin(&db).unwrap();
+        unpin(&db, today).unwrap();
         let line = split_line(&db, "Investment").amount(&computed(&db, today).lines);
         assert_eq!(invested(&db, today).unwrap_or(Cents::ZERO), line);
     }
@@ -1150,7 +1213,7 @@ mod tests {
             },
         )
         .unwrap();
-        unpin(&db).unwrap();
+        unpin(&db, today).unwrap();
 
         let line = split_line(&db, "Investment").amount(&computed(&db, today).lines);
         assert_eq!(line, d(600));
@@ -1167,5 +1230,184 @@ mod tests {
         write_payday(&db, today);
 
         assert_eq!(setting::get(&db, key::PINNED_INVESTMENT).unwrap(), None);
+    }
+
+    /// $18,000 in checking over a $15,000 target and buffer, under a profile
+    /// putting Goals first with a $200 overhead. The one dated goal lands
+    /// before the next paycheck and lacks $900. Answers with that goal.
+    fn goals_first_db() -> (Db, NaiveDate, GoalId) {
+        let d = Cents::from_dollars;
+        let db = db::open_in_memory().unwrap();
+        let today = day(2026, 8, 12);
+        let checking = account::insert(&db, "CHK", "Everyday", Kind::Cash, 0, None).unwrap();
+        account::set_group(&db, checking, Group::Checking).unwrap();
+        let savings = account::insert(&db, "SAV", "Rainy Day", Kind::Cash, 1, None).unwrap();
+        txn::insert(
+            &db,
+            &txn::NewTxn {
+                date: today,
+                cents: d(18_000),
+                account_id: checking,
+                description: "Paycheck".to_string(),
+                recurring_txn_id: None,
+            },
+        )
+        .unwrap();
+        unclaimed_goal(&db, savings, "Boat");
+        let dated = goal::insert(
+            &db,
+            &NewGoal {
+                name: "Trip".to_string(),
+                container_account_id: savings,
+                base_cents: d(900),
+                goal_date: Some(day(2026, 8, 20)),
+                recurring_goal_id: None,
+                interest_eligible: true,
+                sort: 1,
+                taxed: false,
+                floating: false,
+                note: None,
+            },
+        )
+        .unwrap();
+        setting::set(&db, key::BILL_PAYMENT_PCT, BasisPoints::ZERO).unwrap();
+        setting::set(&db, key::MOM_AND_DAD_ANNUAL, Cents::ZERO).unwrap();
+        let profile = split_profile::active(&db).unwrap().id;
+        for (name, percent) in [
+            ("Future Housing", 40),
+            ("Retirement", 0),
+            ("Investment", 60),
+        ] {
+            let share = BasisPoints(percent * 100);
+            split::set_share(&db, profile, split_named(&db, name), share).unwrap();
+        }
+        split_profile::set_goals_overhead(&db, profile, Some(d(200))).unwrap();
+        (db, today, dated)
+    }
+
+    fn allocate(db: &Db, goal: GoalId, date: NaiveDate) {
+        goal::insert_allocation(db, goal, date, Cents::from_dollars(900), None, None).unwrap();
+    }
+
+    /// A taxed goal beside the rest, with no rate on record to price it at.
+    fn add_an_unpriceable_goal(db: &Db) {
+        let savings = account::by_code(db, "SAV", Kind::Cash).unwrap().unwrap();
+        goal::insert(
+            db,
+            &NewGoal {
+                name: "Lamp".to_string(),
+                container_account_id: savings.id,
+                base_cents: Cents::from_dollars(100),
+                goal_date: None,
+                recurring_goal_id: None,
+                interest_eligible: true,
+                sort: 2,
+                taxed: true,
+                floating: false,
+                note: None,
+            },
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn a_goals_first_plan_reads_its_asks_off_the_goals() {
+        let d = Cents::from_dollars;
+        let (db, today, _) = goals_first_db();
+        let plan = computed(&db, today);
+        assert_eq!(plan.remainder, d(3_000));
+        assert_eq!(plan.goals_asks, d(900));
+        assert_eq!(plan.lines.goals, d(1_100));
+        assert_eq!(split_line(&db, "Investment").amount(&plan.lines), d(1_140));
+    }
+
+    #[test]
+    fn a_pin_holds_the_asks_while_the_payday_is_allocated() {
+        let d = Cents::from_dollars;
+        let (db, today, goal) = goals_first_db();
+        with_an_investment_account(&db);
+        pin(&db, d(3_000), today).unwrap();
+        let before = (computed(&db, today), invested(&db, today));
+        assert_eq!(before.1, Some(d(1_140)));
+
+        allocate(&db, goal, today);
+        assert_eq!((computed(&db, today), invested(&db, today)), before);
+
+        unpin(&db, today).unwrap();
+        assert_eq!(setting::get(&db, key::PINNED_ASKS).unwrap(), None);
+        assert_eq!(computed(&db, today).goals_asks, Cents::ZERO);
+    }
+
+    #[test]
+    fn pinning_again_freezes_what_the_goals_ask_now() {
+        let d = Cents::from_dollars;
+        let (db, today, goal) = goals_first_db();
+        pin(&db, d(3_000), today).unwrap();
+        allocate(&db, goal, today);
+        pin(&db, d(3_000), today).unwrap();
+        assert_eq!(computed(&db, today).goals_asks, Cents::ZERO);
+    }
+
+    /// The state an import leaves, and a pin older than the frozen figure.
+    #[test]
+    fn a_pin_without_frozen_asks_reads_them_live() {
+        let d = Cents::from_dollars;
+        let (db, today, goal) = goals_first_db();
+        setting::set(&db, key::PINNED_EXCESS, d(3_000)).unwrap();
+        assert_eq!(computed(&db, today).goals_asks, d(900));
+        allocate(&db, goal, today);
+        assert_eq!(computed(&db, today).goals_asks, Cents::ZERO);
+    }
+
+    #[test]
+    fn a_percentage_plan_pins_over_unreadable_asks_and_drops_the_last_pins() {
+        let d = Cents::from_dollars;
+        let (db, today, _) = goals_first_db();
+        pin(&db, d(3_000), today).unwrap();
+        assert_eq!(setting::get(&db, key::PINNED_ASKS).unwrap(), Some(d(900)));
+        let profile = split_profile::active(&db).unwrap().id;
+        split_profile::set_goals_overhead(&db, profile, None).unwrap();
+
+        add_an_unpriceable_goal(&db);
+        pin(&db, d(2_000), today).unwrap();
+        assert_eq!(
+            setting::get(&db, key::PINNED_EXCESS).unwrap(),
+            Some(d(2_000))
+        );
+        assert_eq!(setting::get(&db, key::PINNED_ASKS).unwrap(), None);
+    }
+
+    #[test]
+    fn a_goals_first_pin_is_neither_replaced_nor_cleared_over_unreadable_asks() {
+        let d = Cents::from_dollars;
+        let (db, today, _) = goals_first_db();
+        pin(&db, d(3_000), today).unwrap();
+        let before = computed(&db, today);
+        add_an_unpriceable_goal(&db);
+
+        for refused in [pin(&db, d(2_000), today), unpin(&db, today)] {
+            let err = refused.unwrap_err();
+            assert!(
+                format!("{err:#}").contains(goal_engine::NO_TAX_RATE),
+                "{err:#}"
+            );
+            assert_eq!(computed(&db, today), before);
+        }
+    }
+
+    #[test]
+    fn unreadable_asks_fail_a_goals_first_plan_and_leave_a_percentage_plan_alone() {
+        let (db, today, _) = goals_first_db();
+        add_an_unpriceable_goal(&db);
+        let settings = settings_from_db(&db).unwrap();
+        let err = compute_from_db(&db, &settings, today, today).unwrap_err();
+        assert!(
+            format!("{err:#}").contains(goal_engine::NO_TAX_RATE),
+            "{err:#}"
+        );
+
+        let profile = split_profile::active(&db).unwrap().id;
+        split_profile::set_goals_overhead(&db, profile, None).unwrap();
+        computed(&db, today);
     }
 }
