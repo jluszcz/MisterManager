@@ -268,6 +268,27 @@ mod tests {
     }
 
     #[test]
+    fn a_ledger_row_with_an_unreadable_amount_is_skipped_naming_its_cell() {
+        for amount in [
+            text("$100"),
+            CellData::Error(CellErrorType::Ref),
+            CellData::Empty,
+        ] {
+            let (txns, skipped) = import_rows(&[
+                [date(46246.0), amount.clone(), text("CHK"), text("Coffee")],
+                [date(46246.0), CellData::Int(75), text("CHK"), text("Lunch")],
+            ]);
+
+            assert_eq!(
+                txns,
+                [(day(2026, 8, 12), Cents::from_dollars(75))],
+                "{amount:?}"
+            );
+            assert_eq!(skipped, ["Cash!B2: unreadable amount"], "{amount:?}");
+        }
+    }
+
+    #[test]
     fn a_ledger_row_holding_nothing_but_a_zero_date_is_not_reported() {
         let blank = CellData::Empty;
         let (txns, skipped) = import_rows(&[[date(0.0), blank.clone(), blank.clone(), blank]]);

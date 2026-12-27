@@ -1489,4 +1489,206 @@ mod tests {
         assert_eq!(active_shares(&db), [3_000, 2_000, 1_000]);
         assert!(!db::has_imported_data(&db).unwrap());
     }
+
+    /// The accounts, ledgers, goals, bills and splits `db` holds, and a few of
+    /// its settings, in a form two readings of it can be compared by.
+    fn contents(db: &Db) -> Vec<String> {
+        let mut held = Vec::new();
+        for account in account::list(db).unwrap() {
+            held.push(format!("{account:?}"));
+        }
+        for kind in [account::Kind::Cash, account::Kind::Credit] {
+            let filter = db::txn::Filter {
+                kind,
+                account_id: None,
+                from: crate::test_support::day(1800, 1, 1),
+                to: crate::test_support::day(2100, 1, 1),
+            };
+            held.push(format!("{:?}", db::txn::list(db, &filter).unwrap()));
+        }
+        for goal in goal::all_with_balances(db).unwrap() {
+            held.push(format!("{goal:?}"));
+        }
+        for category in bill::Category::ALL {
+            held.push(format!("{:?}", bill::list(db, category).unwrap()));
+        }
+        let profile = split_profile::active(db).unwrap().id;
+        held.push(format!("{:?}", split::shares(db, profile).unwrap()));
+        for block in Block::ALL {
+            held.push(format!("{:?}", setting::get(db, block.key()).unwrap()));
+        }
+        let salary = setting::get(db, key::ANNUAL_SALARY).unwrap();
+        let cadence = setting::get(db, key::PAY_PERIODS_PER_YEAR).unwrap();
+        held.push(format!("{salary:?} {cadence:?}"));
+        held
+    }
+
+    /// An imported database with a transaction and a bill the fixture workbook
+    /// would not put back, a salary, and an archived account, which an import
+    /// opens before anything can refuse it.
+    fn in_use() -> Db {
+        let db = imported(&["Vacation"], &["Home Down Payment"]);
+        let checking = account::by_code(&db, "CHK", account::Kind::Cash).unwrap();
+        let date = crate::test_support::day(2026, 8, 1);
+        charge(&db, checking.unwrap().id, date, 5_000);
+        let rent = bill::NewBill {
+            label: "Rent".to_string(),
+            cents: Cents::from_dollars(1_000),
+            category: bill::Category::Housing,
+            sort: 0,
+        };
+        bill::insert(&db, &rent).unwrap();
+        setting::set(&db, key::ANNUAL_SALARY, Cents::from_dollars(100_000)).unwrap();
+        let card = account::insert(&db, "CC1", "Card One", account::Kind::Credit, 0, None).unwrap();
+        account::set_archived(&db, card, true).unwrap();
+        db
+    }
+
+    #[test]
+    fn a_second_import_without_replace_is_refused_and_changes_nothing() {
+        let db = in_use();
+        let before = contents(&db);
+
+        let err = import_into(&db, &["Boat"], &[], false).unwrap_err();
+
+        assert!(err.to_string().contains("--replace"), "{err}");
+        assert_eq!(contents(&db), before);
+    }
+
+    /// A `Cash` or `Credit` sheet with a row for each amount and code.
+    fn ledger_sheet(rows: &[(i64, &str)]) -> SheetRange {
+        let mut range = Range::new((0, 0), (rows.len() as u32, 3));
+        for (row, (dollars, code)) in (1..).zip(rows) {
+            let date = CellData::DateTimeIso("2026-08-12".to_string());
+            range.set_value((row, 0), date);
+            range.set_value((row, 1), CellData::Int(*dollars));
+            range.set_value((row, 2), CellData::String(code.to_string()));
+        }
+        range
+    }
+
+    /// The ledgers are read after the clear, the accounts and the settings, so
+    /// all of those have to be undone. A code is unknown to a ledger when only
+    /// the other kind has it.
+    #[test]
+    fn a_replace_refused_over_an_unknown_account_code_names_its_cell_and_changes_nothing() {
+        for (name, rows, message) in [
+            (
+                "Cash",
+                [(50, "CHK"), (75, "CC2")],
+                r#"Cash!C3: no Cash account with code "CC2""#,
+            ),
+            (
+                "Credit",
+                [(50, "CC2"), (75, "CHK")],
+                r#"Credit!C3: no Credit account with code "CHK""#,
+            ),
+        ] {
+            let db = in_use();
+            let before = contents(&db);
+            let mut sheets = workbook(&["Boat"], &[]);
+            let constants = sheets.get_mut("Constants").unwrap();
+            let text = |s: &str| CellData::String(s.to_string());
+            constants.set_value((3, 0), text("NST"));
+            constants.set_value((1, 2), text("CC2"));
+            constants.set_value((1, 6), CellData::Int(24)); // G2
+            sheets.insert(name, ledger_sheet(&rows));
+
+            let today = crate::test_support::day(2026, 8, 12);
+            let err = import_from(&db, &mut sheets, today, true).unwrap_err();
+
+            assert!(format!("{err:#}").contains(message), "{err:#}");
+            assert_eq!(contents(&db), before, "{name}");
+        }
+    }
+
+    /// Two databases a `--replace` has gone over once `set` had put the owner's
+    /// settings in them: one by a run that reached `Savings`, and one by a run
+    /// that stopped after the accounts, which clears `setting` just the same.
+    fn replaced_after(set: impl Fn(&Db)) -> [Db; 2] {
+        [true, false].map(|configured| {
+            let db = imported(&["Vacation"], &["Home Down Payment"]);
+            set(&db);
+            if !configured {
+                for block in Block::ALL {
+                    setting::clear(&db, block.key()).unwrap();
+                }
+            }
+            let report = import_into(&db, &["Vacation"], &["Home Down Payment"], true).unwrap();
+            assert_eq!(matches!(report, Report::Full(_)), configured, "{report:?}");
+            db
+        })
+    }
+
+    #[test]
+    fn a_replace_keeps_the_salary() {
+        let salary = Cents::from_dollars(100_000);
+        for db in replaced_after(|db| setting::set(db, key::ANNUAL_SALARY, salary).unwrap()) {
+            assert_eq!(setting::get(&db, key::ANNUAL_SALARY).unwrap(), Some(salary));
+        }
+    }
+
+    #[test]
+    fn a_replace_keeps_the_investment_account() {
+        let holdings = |db: &Db| {
+            let found = account::by_code(db, "BRK", account::Kind::Investment).unwrap();
+            found.unwrap().id
+        };
+        for db in replaced_after(|db| {
+            let kind = account::Kind::Investment;
+            let taxed = Some(account::TaxTreatment::Taxable);
+            account::insert(db, "BRK", "Holdings", kind, 0, taxed).unwrap();
+            setting::set(db, key::INVESTMENT_ACCOUNT, holdings(db)).unwrap();
+        }) {
+            assert_eq!(
+                setting::get(&db, key::INVESTMENT_ACCOUNT).unwrap(),
+                Some(holdings(&db))
+            );
+        }
+    }
+
+    /// Each default is a different account, so one written under the other's
+    /// key shows.
+    #[test]
+    fn a_replace_keeps_the_accounts_the_money_forms_open_on() {
+        let account = |db: &Db, source| {
+            let code = match source {
+                Source::Transfer => "SAV",
+                Source::Payment => "CHK",
+            };
+            let found = account::by_code(db, code, account::Kind::Cash).unwrap();
+            found.unwrap().id
+        };
+        for db in replaced_after(|db| {
+            for source in Source::ALL {
+                setting::set(db, source.key(), account(db, source)).unwrap();
+            }
+        }) {
+            for source in Source::ALL {
+                assert_eq!(
+                    setting::get(&db, source.key()).unwrap(),
+                    Some(account(&db, source)),
+                    "{}",
+                    source.key()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_replace_keeps_the_gates_priority_and_names() {
+        let order = gate::Priority::default().moved(gate::Gate::Roth, 0);
+        for db in replaced_after(|db| {
+            setting::set(db, gate::PRIORITY, order).unwrap();
+            gate::rename(db, gate::Gate::Roth, "Nest Egg").unwrap();
+        }) {
+            assert_eq!(setting::get(&db, gate::PRIORITY).unwrap(), Some(order));
+            let names = gate::Names::load(&db).unwrap();
+            assert_eq!(names.of(gate::Gate::Roth), "Nest Egg");
+            assert_eq!(
+                names.of(gate::Gate::EmergencyFund),
+                gate::Gate::EmergencyFund.label()
+            );
+        }
+    }
 }
