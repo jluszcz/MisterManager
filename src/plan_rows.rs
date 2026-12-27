@@ -646,15 +646,21 @@ pub fn rows(input: &Input) -> Vec<Row> {
     // after them otherwise.
     let after = match s.goals_overhead {
         Some(overhead) => {
-            rows.push(match s.goals_pct() {
-                BasisPoints::ZERO => Row {
-                    extra: Extra::None,
-                    ..goals
-                },
-                _ => goals,
+            // The percentage is of what is left to split, so it goes beside
+            // that share of the figure rather than beside the whole.
+            rows.push(Row {
+                extra: Extra::None,
+                ..goals
             });
             rows.push(Row::figure("Asks", p.goals_asks, 2));
             rows.push(goals_overhead(input, overhead, marked(Target::GoalsFloor)));
+            let unassigned = s.goals_pct();
+            if unassigned != BasisPoints::ZERO {
+                rows.push(Row {
+                    extra: Extra::Percent(unassigned),
+                    ..Row::figure("Unassigned", unassigned.of(p.to_split), 2)
+                });
+            }
             None
         }
         None => Some(goals),
@@ -1700,9 +1706,19 @@ mod tests {
     }
 
     #[test]
-    fn goals_first_shows_a_percentage_only_when_the_splits_leave_one() {
+    fn what_the_splits_leave_goals_is_a_row_of_its_own_under_an_overhead() {
+        let d = Cents::from_dollars;
         let rows = goals_first([5_000, 4_000], &[], Some(0), rows);
-        assert_eq!(at(&rows, "Goals").extra, Extra::Percent(BasisPoints(1_000)));
+        let block = split_block(&rows);
+        assert_eq!(
+            labels(block)[..4],
+            ["Goals", "Asks", "Overhead", "Unassigned"]
+        );
+        assert_eq!(block[0].value, Value::Money(d(1_290)));
+        assert_eq!(block[0].extra, Extra::None);
+        assert_eq!(block[3].value, Value::Money(d(190)));
+        assert_eq!(block[3].extra, Extra::Percent(BasisPoints(1_000)));
+        assert_eq!((block[3].depth, block[3].target), (2, None));
     }
 
     #[test]

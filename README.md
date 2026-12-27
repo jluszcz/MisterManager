@@ -146,8 +146,9 @@ the splits are still the three the workbook has cells for (`Future Housing`, `Re
 
 A profile can also put **Goals first**, for a year when nearly everything you save for has a date.
 `e` on `Goals` asks for an `Overhead`: `Goals` then gets what its goals ask of this paycheck — their
-`$/Pay` — plus the overhead, and the percentages divide only what is left. The overhead lands
-unallocated, to place by hand. `0` puts Goals first with nothing over its asks; clearing the field
+`$/Pay` — plus the overhead, and the percentages divide only what is left. If they total less than
+100%, the rest goes to `Goals` too, on a row named `Unassigned`. The overhead lands unallocated, to
+place by hand. `0` puts Goals first with nothing over its asks; clearing the field
 goes back to percentages of everything. On a paycheck too small for both, the splits and the gates
 get nothing. A goal that a split or a gate fills is not among those asking, and the `Goals Floor`
 does not apply. A taxed goal with no tax rate cannot be priced, so a goals-first profile is refused

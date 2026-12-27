@@ -97,8 +97,9 @@ Split · Goals First
   Future Housing       760   40%
 ```
 
-- Goals leads the block in a goals-first profile and stays last in any other. It shows a percentage
-  only when the splits leave it one.
+- Goals leads the block in a goals-first profile and stays last in any other. What the
+  splits leave it is an `Unassigned` row under the overhead, with its percentage, drawn only when
+  they total less than 100%.
 - `e` on Goals, which is refused today, opens a one-field form, `Overhead`. An amount puts Goals
   first; blank returns the profile to percentages. `e` on the Overhead row opens the same form.
 - `Asks` is read-only. It shows the total the plan used, so the frozen one under a pin.
@@ -113,8 +114,8 @@ Split · Goals First
 - `split_profile` gains a nullable overhead in cents, not below zero. Null is today's behavior. The
   migration adds the column and sets nothing.
 - It has its own writer, so renaming a profile cannot clear it.
-- A new setting holds the asks frozen by the pin. It is set and cleared only by `plan::pin` and
-  `plan::unpin`.
+- A new setting holds the asks frozen by the pin. `plan::pin` sets it; `plan::unpin`
+  and the import's own pin clear it.
 - `calc` stays pure: it is handed the reserve (asks plus overhead), or nothing.
 - The import never writes the overhead, and `--replace` keeps it.
 

@@ -352,6 +352,7 @@ mod tests {
                 "Goals",
                 "Asks",
                 "Overhead",
+                "Unassigned",
                 "Future Housing",
                 "Retirement",
                 "Investment"
