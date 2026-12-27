@@ -61,15 +61,15 @@ pub struct Investment {
 /// stands in for the line and needs somewhere to be bought into whatever the
 /// waterfall says.
 ///
-/// `adhoc` for the reason `plan::compute_from_db` takes it: a planned figure
-/// is the one on that split's row of the Planning screen, and the row follows
-/// the scrub.
+/// `today` and `adhoc` for the reasons `plan::compute_from_db` takes them: a
+/// planned figure is the one on that split's row of the Planning screen, and
+/// the row follows the scrub.
 ///
 /// What a pinned payday recorded comes ahead of the plan and follows neither.
 /// That money has already left, and the plan it left under counted a debt that
 /// writing the payday cleared, so planning again would leave part of it
 /// uninvested.
-pub fn investment(db: &Db, adhoc: NaiveDate) -> Result<Option<Investment>> {
+pub fn investment(db: &Db, today: NaiveDate, adhoc: NaiveDate) -> Result<Option<Investment>> {
     let Some(id) = setting::get(db, key::INVESTMENT_ACCOUNT)? else {
         return Ok(None);
     };
@@ -90,7 +90,7 @@ pub fn investment(db: &Db, adhoc: NaiveDate) -> Result<Option<Investment>> {
     let written = setting::get(db, key::PINNED_INVESTMENT)?;
     Ok(Some(Investment {
         account: id,
-        line: written.or_else(|| planned_investment(db, source.id, adhoc)),
+        line: written.or_else(|| planned_investment(db, source.id, today, adhoc)),
         source: Some(source.name),
         withdrawn: written.is_some(),
     }))
@@ -98,12 +98,17 @@ pub fn investment(db: &Db, adhoc: NaiveDate) -> Result<Option<Investment>> {
 
 /// What the waterfall puts on `source`'s line, when that is money it
 /// is actually moving.
-fn planned_investment(db: &Db, source: SplitId, adhoc: NaiveDate) -> Option<Cents> {
+fn planned_investment(
+    db: &Db,
+    source: SplitId,
+    today: NaiveDate,
+    adhoc: NaiveDate,
+) -> Option<Cents> {
     // Both reads are the plan's, and the Planning screen reports either
     // failing in place of the plan rather than failing the reload -- so
     // neither may fail it from here.
     let plan = plan::settings_from_db(db)
-        .and_then(|settings| plan::compute_from_db(db, &settings, adhoc))
+        .and_then(|settings| plan::compute_from_db(db, &settings, today, adhoc))
         .ok()?;
     // A gate on a closed goal draws nothing and stops the payday, so the line
     // is holding money that is not going to be invested.
@@ -178,14 +183,14 @@ mod tests {
         let taxable = Some(account::TaxTreatment::Taxable);
         let id = account::insert(&db, "BRK", "Holdings", Kind::Investment, 1, taxable).unwrap();
         setting::set(&db, key::INVESTMENT_ACCOUNT, id).unwrap();
-        let sourced = investment(&db, today).unwrap().unwrap();
+        let sourced = investment(&db, today, today).unwrap().unwrap();
         assert!(sourced.line.is_some(), "the fixture plans an investment");
         assert_eq!(sourced.source.as_deref(), Some("Investment"));
 
         split::set_fund_source(&db, None).unwrap();
 
         assert_eq!(
-            investment(&db, today).unwrap(),
+            investment(&db, today, today).unwrap(),
             Some(Investment {
                 account: id,
                 line: None,

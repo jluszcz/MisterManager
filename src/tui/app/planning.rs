@@ -79,7 +79,7 @@ impl App {
     /// Help detail, where a reader who wants it will be.
     fn open_plan_transfers(&mut self) -> Result<()> {
         let settings = plan::settings_from_db(&self.db)?;
-        let plan = plan::compute_from_db(&self.db, &settings, self.adhoc)?;
+        let plan = plan::compute_from_db(&self.db, &settings, self.today, self.adhoc)?;
         let rows = match transfer::plan(&self.db, &plan.lines, None) {
             Ok(rows) => rows,
             Err(e) => {
@@ -93,7 +93,8 @@ impl App {
         // dated first one steps off this default and onto the day that one
         // landed.
         let scanned = calc::business_day::window(date, DUPLICATE_SCAN_DAYS, DUPLICATE_SCAN_DAYS)?;
-        let clashing = plan::already_written(&self.db, &settings, self.adhoc, &scanned, &rows)?;
+        let clashing =
+            plan::already_written(&self.db, &settings, self.today, self.adhoc, &scanned, &rows)?;
         if !clashing.is_empty() {
             // A warning, not a block: these are ordinary ledger rows and a
             // second run with a corrected date is a real case. The dates are
@@ -841,7 +842,7 @@ impl App {
 
     fn planning_view(&self) -> Result<planning_screen::View> {
         let settings = plan::settings_from_db(&self.db)?;
-        let plan = plan::compute_from_db(&self.db, &settings, self.adhoc)?;
+        let plan = plan::compute_from_db(&self.db, &settings, self.today, self.adhoc)?;
         // The asks are read on their own, never chained to `transfer::plan`.
         // The payday `Unmet Asks` exists for is the one where every line is
         // zero, and that is exactly the payday `transfer::plan` refuses with
@@ -929,7 +930,13 @@ mod tests {
     /// The waterfall the screen is showing, run the way the screen runs it:
     /// the settings read once and handed to it, quoted at `app.adhoc`.
     fn computed_plan(app: &App, adhoc: NaiveDate) -> crate::calc::planning::Plan {
-        plan::compute_from_db(&app.db, &plan::settings_from_db(&app.db).unwrap(), adhoc).unwrap()
+        plan::compute_from_db(
+            &app.db,
+            &plan::settings_from_db(&app.db).unwrap(),
+            app.today,
+            adhoc,
+        )
+        .unwrap()
     }
 
     fn has_row(app: &App, label: &str) -> bool {
@@ -3695,6 +3702,57 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+
+        press(&mut app, KeyCode::Char('t'));
+        assert!(app.status.contains("matching rows"), "{}", app.status);
+    }
+
+    /// With no bills or commitments, every line scales with what the goals ask,
+    /// which allocating the first payday takes away.
+    #[test]
+    fn a_second_pinned_goals_first_payday_is_warned_about_after_the_first_is_allocated() {
+        let mut app = planning_app();
+        for category in [bill::Category::Housing, bill::Category::Other] {
+            for b in bill::list(&app.db, category).unwrap() {
+                bill::delete(&app.db, b.id).unwrap();
+            }
+        }
+        setting::set(&app.db, key::BILL_PAYMENT_PCT, BasisPoints::ZERO).unwrap();
+        setting::set(&app.db, key::MOM_AND_DAD_ANNUAL, Cents::ZERO).unwrap();
+        let brokerage = account::by_code(&app.db, "BKR", Kind::Cash)
+            .unwrap()
+            .unwrap()
+            .id;
+        goal::insert(
+            &app.db,
+            &goal::NewGoal {
+                name: "Trip".to_string(),
+                container_account_id: brokerage,
+                base_cents: Cents::from_dollars(900),
+                goal_date: Some(app.today),
+                recurring_goal_id: None,
+                interest_eligible: true,
+                sort: 9,
+                taxed: false,
+                floating: false,
+                note: None,
+            },
+        )
+        .unwrap();
+        let profile = split_profile::active(&app.db).unwrap().id;
+        split_profile::set_goals_overhead(&app.db, profile, Some(Cents::from_dollars(200)))
+            .unwrap();
+        app.reload().unwrap();
+
+        press(&mut app, KeyCode::Char('5'));
+        press(&mut app, KeyCode::Char('p'));
+        let before = computed_plan(&app, app.adhoc);
+        assert_eq!(before.goals_asks, Cents::from_dollars(900));
+        press(&mut app, KeyCode::Char('t'));
+        press(&mut app, KeyCode::Enter);
+        walk_until!(app.modal.is_none(), press(&mut app, KeyCode::Enter));
+        assert_eq!(app.spread_asks().unwrap().total(), Cents::ZERO);
+        assert_eq!(computed_plan(&app, app.adhoc), before);
 
         press(&mut app, KeyCode::Char('t'));
         assert!(app.status.contains("matching rows"), "{}", app.status);

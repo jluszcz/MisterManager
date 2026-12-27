@@ -321,6 +321,12 @@ pub mod key {
     /// in `split`, and `fund::investment` is its
     /// one reader.
     pub const PINNED_INVESTMENT: Key<Cents> = Key::new("plan.pinned_investment_cents");
+    /// What the goals asked when [`PINNED_EXCESS`] was pinned, which a
+    /// goals-first plan runs off until it is unpinned.
+    ///
+    /// `plan::pin` and `plan::unpin` alone write it. Absent for a pin that
+    /// came from the import, or one made while the asks could not be read.
+    pub const PINNED_ASKS: Key<Cents> = Key::new("plan.pinned_asks_cents");
     /// `Planning!E19`.
     pub const BILL_PAYMENT_CAP: Key<Cents> = Key::new("planning.bill_payment_cap");
     /// `Planning!E20`.
@@ -571,6 +577,7 @@ mod tests {
             key::PINNED_EXCESS.name(),
             key::PINNED_AT.name(),
             key::PINNED_INVESTMENT.name(),
+            key::PINNED_ASKS.name(),
             key::BILL_PAYMENT_CAP.name(),
             key::MOM_AND_DAD_ANNUAL.name(),
             key::GOALS_FLOOR.name(),

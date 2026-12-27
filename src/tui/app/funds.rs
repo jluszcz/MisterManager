@@ -290,7 +290,7 @@ impl App {
     /// quoted at: the recommendation spends that figure.
     pub(super) fn reload_investment(&mut self) -> Result<()> {
         self.funds
-            .set_investment(crate::fund::investment(&self.db, self.adhoc)?);
+            .set_investment(crate::fund::investment(&self.db, self.today, self.adhoc)?);
         Ok(())
     }
 
@@ -1066,7 +1066,7 @@ mod tests {
     fn the_fund_sources_line_is_recommended_into_the_fund_that_closes_the_biggest_gap() {
         let mut app = app_recommending();
         let settings = crate::plan::settings_from_db(&app.db).unwrap();
-        let plan = crate::plan::compute_from_db(&app.db, &settings, app.adhoc).unwrap();
+        let plan = crate::plan::compute_from_db(&app.db, &settings, app.today, app.adhoc).unwrap();
         let invested = split_line(&app.db, "Investment").amount(&plan.lines);
         assert!(invested > Cents::ZERO, "the fixture's plan invests nothing");
 
@@ -1339,7 +1339,7 @@ mod tests {
     fn choosing_another_split_divides_that_splits_line() {
         let mut app = app_recommending();
         let settings = crate::plan::settings_from_db(&app.db).unwrap();
-        let plan = crate::plan::compute_from_db(&app.db, &settings, app.adhoc).unwrap();
+        let plan = crate::plan::compute_from_db(&app.db, &settings, app.today, app.adhoc).unwrap();
         let line = |name| split_line(&app.db, name).amount(&plan.lines);
         let (before, after) = (line("Investment"), line("Retirement"));
         assert_ne!(before, after, "the fixture cannot tell the two apart");

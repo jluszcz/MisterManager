@@ -28,7 +28,13 @@ fn adhoc(db: &db::Db, today: NaiveDate) -> NaiveDate {
 /// The waterfall, run the way both sinks run it: the settings read once and
 /// handed to it, quoted at the day before the next paycheck.
 fn computed_plan(db: &db::Db, today: NaiveDate) -> planning::Plan {
-    plan::compute_from_db(db, &plan::settings_from_db(db).unwrap(), adhoc(db, today)).unwrap()
+    plan::compute_from_db(
+        db,
+        &plan::settings_from_db(db).unwrap(),
+        today,
+        adhoc(db, today),
+    )
+    .unwrap()
 }
 
 /// Import the whole workbook into `db`, doing the first import's two steps
