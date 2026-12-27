@@ -262,9 +262,16 @@ fn take_snapshot(db: &db::Db, real_today: Option<NaiveDate>) {
 /// under `usm` would be a second composition no holding typed `USM` could
 /// ever read. Every other route into `refresh` reads `holding`, where the
 /// form has already normalised it; this is the one that does not.
+///
+/// A blank one is refused here because `mix::refresh` would download SEC's
+/// whole series list before finding nothing under it.
 fn tickers_to_refresh(db: &db::Db, ticker: Option<String>) -> Result<Vec<String>> {
     match ticker {
-        Some(ticker) => Ok(vec![ticker.trim().to_uppercase()]),
+        Some(ticker) => {
+            let ticker = ticker.trim().to_uppercase();
+            anyhow::ensure!(!ticker.is_empty(), "ticker must not be empty");
+            Ok(vec![ticker])
+        }
         None => db::holding::tickers(db),
     }
 }
@@ -374,6 +381,15 @@ mod tests {
             tickers_to_refresh(&db, Some(" usm ".to_string())).unwrap(),
             ["USM"]
         );
+    }
+
+    #[test]
+    fn a_blank_ticker_named_on_the_command_line_is_refused() {
+        let db = db::open_in_memory().unwrap();
+        for blank in ["", " "] {
+            let error = tickers_to_refresh(&db, Some(blank.to_string())).unwrap_err();
+            assert_eq!(error.to_string(), "ticker must not be empty");
+        }
     }
 
     #[test]
