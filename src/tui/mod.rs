@@ -47,14 +47,13 @@ use account_label::{account_cell, account_series, label_line};
 use anyhow::{Result, ensure};
 use app::App;
 use chrono::NaiveDate;
-use jluszcz_finance_utils::tui::cursor::{self, Scroll, Viewport};
+use jluszcz_finance_utils::tui::cursor::{self, Scroll, Viewport, table_state};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line as TextLine, Span};
 use ratatui::widgets::{
     Block, Cell, Padding, Row as TableRow, Scrollbar, ScrollbarOrientation, ScrollbarState, Table,
-    TableState,
 };
 use style::Color;
 
@@ -340,37 +339,6 @@ fn formatted_month(month: i64, format: &str) -> String {
         .and_then(|m| NaiveDate::from_ymd_opt(2000, m, 1))
         .map(|d| d.format(format).to_string())
         .unwrap_or_default()
-}
-
-/// The scroll state for a list of `rows` drawn in a viewport `height` tall,
-/// and the [`Viewport`] the screen hands back to its cursor.
-///
-/// Every screen with a list resolves its offset here rather than keeping a
-/// rule of its own, and the rule needs the offset the last draw settled on --
-/// which is what the cursor holds it for. Handing `TableState` a bare default
-/// instead would leave the offset at zero, and ratatui would scroll the
-/// minimum needed to reveal the selection: pinning the cursor to the last
-/// visible line, with the rest of the window showing only rows already behind
-/// it. An empty list selects nothing, so the highlight does not sit on a row
-/// that is not there.
-fn table_state(list: &impl Scroll, rows: usize, height: usize) -> (TableState, Viewport) {
-    let selected = list.selected_index();
-    let offset = cursor::viewport_offset(
-        list.cursor().offset(),
-        cursor::Selection {
-            context: list.context_row(),
-            selected,
-            tail: list.tail_row(),
-        },
-        rows,
-        height,
-    );
-    let mut state = TableState::default();
-    if rows > 0 {
-        state.select(Some(selected));
-        *state.offset_mut() = offset;
-    }
-    (state, Viewport { height, offset })
 }
 
 /// How many of the area's lines a header row takes, its margins included.
@@ -736,9 +704,8 @@ mod tests {
     /// is a cursor on a row that is not there.
     #[test]
     fn an_empty_list_selects_nothing() {
-        let list = List::of(0);
-        assert_eq!(table_state(&list, 0, 10).0.selected(), None);
-        assert_eq!(table_state(&list, 1, 10).0.selected(), Some(0));
+        assert_eq!(table_state(&List::of(0), 0, 10).0.selected(), None);
+        assert_eq!(table_state(&List::of(1), 1, 10).0.selected(), Some(0));
     }
 
     /// The list drawn into `area`, as one string per line of the terminal.

@@ -38,11 +38,10 @@ use crate::overview::Overview;
 use crate::projection::{self, Dates};
 use anyhow::{Context, Result};
 use chrono::{Datelike, NaiveDate};
+use jluszcz_finance_utils::tui::chrome;
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use ratatui::layout::{Constraint, Layout};
 use ratatui::text::{Line as TextLine, Span};
-use ratatui::widgets::{Paragraph, Tabs};
 use std::time::{Duration, Instant};
 
 mod accounts;
@@ -1293,18 +1292,12 @@ impl jluszcz_finance_utils::tui::app::App for App {
     }
 
     fn render(&mut self, frame: &mut Frame) {
-        let [tab_area, body, footer] = Layout::vertical([
-            Constraint::Length(1),
-            Constraint::Min(1),
-            Constraint::Length(1),
-        ])
-        .areas(frame.area());
-
-        frame.render_widget(
-            Tabs::new(Screen::ALL.map(Screen::tab_label))
-                .select(self.screen as usize)
-                .divider("│"),
+        let [tab_area, body, footer] = chrome::layout(frame.area());
+        chrome::render_tabs(
+            frame,
             tab_area,
+            Screen::ALL.map(Screen::tab_label),
+            self.screen as usize,
         );
 
         match self.screen {
@@ -1354,21 +1347,7 @@ impl jluszcz_finance_utils::tui::app::App for App {
             ),
         }
 
-        // Two paragraphs rather than one string: the app-wide keys sit
-        // against the right edge, so they hold one place on every screen
-        // whatever the screen's own keys cost. The split gives them exactly
-        // their own width and leaves the rest to the left half, which is what
-        // ratatui truncates from when a terminal is narrower than MIN_WIDTH --
-        // an over-wide footer drops the last key the *screen* names rather
-        // than `q quit`.
-        let chrome = self.footer_chrome();
-        let [keys, app_wide] = Layout::horizontal([
-            Constraint::Min(0),
-            Constraint::Length(chrome.chars().count() as u16),
-        ])
-        .areas(footer);
-        frame.render_widget(Paragraph::new(self.footer()), keys);
-        frame.render_widget(Paragraph::new(chrome), app_wide);
+        chrome::render_footer(frame, footer, self.footer(), &self.footer_chrome());
 
         // Runs before the next key is read, which is what keeps the popup's
         // cursor off a row this draw clipped away.
