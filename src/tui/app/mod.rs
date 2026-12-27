@@ -1390,14 +1390,22 @@ mod tests {
     use super::*;
     use crate::db::{self, account, goal, holding, recurring_goal, recurring_txn};
     use crate::money::Cents;
+    #[cfg(feature = "demo")]
+    use crate::plan_line::Line;
     use crate::test_support::{day, walk_until};
     use crate::tui::app::test_support::*;
     use crate::tui::cursor::Scroll;
+    #[cfg(feature = "demo")]
+    use crate::tui::goal_form::GoalTransferField;
     use crate::tui::help::{self, Topic};
+    #[cfg(feature = "demo")]
+    use crate::tui::history::Mode;
     use crate::tui::ledger_form::TxnField;
     #[cfg(feature = "demo")]
     use crate::tui::modal::ValueTarget;
     use crate::tui::modal::{Confirm, Modal};
+    #[cfg(feature = "demo")]
+    use crate::tui::planning::{Editable, Target};
     use crate::tui::search::Search;
     use crate::tui::{MIN_WIDTH, worksheet as worksheet_screen};
     use jluszcz_finance_utils::tui::app::App as _;
@@ -1947,26 +1955,515 @@ mod tests {
         assert!(drawn.contains("2026-08-12"), "the date must stay:\n{drawn}");
     }
 
+    /// The database a swept modal opens over, and the owner's words and
+    /// figures in it.
+    #[cfg(feature = "demo")]
+    #[derive(Copy, Clone)]
+    enum DemoFixture {
+        /// `planning_app`: the bills, the splits and the goals behind the
+        /// waterfall, and no recurring goal or holding.
+        Planning,
+        /// `ambiguous_app`: the same, with a plan whose transfers do not
+        /// resolve.
+        Unresolved,
+        /// `app_with_two_rows_on_every_list`: the catalog, the holdings and
+        /// the salary `planning_app` has none of.
+        EveryList,
+    }
+
+    #[cfg(feature = "demo")]
+    impl DemoFixture {
+        fn app(self) -> App {
+            match self {
+                DemoFixture::Planning => planning_app(),
+                DemoFixture::Unresolved => ambiguous_app(),
+                DemoFixture::EveryList => app_with_two_rows_on_every_list(),
+            }
+        }
+
+        /// The names no draw over this fixture may show, on the modal or on
+        /// the screen behind it.
+        ///
+        /// `Mortgage` and `HOA` are absent from `planning_app`'s: screen 5
+        /// draws the app's own heading `Mortgage + HOA` (`src/plan_rows.rs`, a
+        /// literal, never masked) behind the modal, so an absence check on
+        /// either would fail on vocabulary rather than on a leak -- the same
+        /// reason `Paycheck` and `Transfer` are absent from
+        /// `DEMO_FIXTURE_NAMES`. `Housing` and `Mom & Dad` are goals in the
+        /// fixture too, and are absent because each is also in a Planning
+        /// line's own word -- `Current Housing` and `Mom & Dad`
+        /// (`plan_line::Names`). `Roth IRA` has no such collision: the gate's
+        /// own word is the shorter `Gate::Roth.label()`, `"Roth"`. A modal
+        /// drawing one of the absent names has it checked by its own
+        /// [`DemoModal::names`] instead.
+        fn names(self) -> &'static [&'static str] {
+            match self {
+                DemoFixture::Planning | DemoFixture::Unresolved => &[
+                    "Everyday",
+                    "Rainy Day",
+                    "Brokerage",
+                    "Coworking",
+                    "Bill Payments",
+                    "Roth IRA",
+                    "Home Down Payment",
+                    "Emergency Savings",
+                    "Dropbox",
+                ],
+                DemoFixture::EveryList => &DEMO_FIXTURE_NAMES,
+            }
+        }
+
+        fn figures(self) -> &'static [&'static str] {
+            match self {
+                DemoFixture::Planning | DemoFixture::Unresolved => {
+                    &["1,200", "300.00", "1,000", "50,000", "5,000"]
+                }
+                DemoFixture::EveryList => &DEMO_FIXTURE_FIGURES,
+            }
+        }
+    }
+
+    /// One modal the demo sweeps open, and what of the owner's it draws.
+    #[cfg(feature = "demo")]
+    struct DemoModal {
+        fixture: DemoFixture,
+        screen: char,
+        /// What has to happen between reaching the screen and pressing `key`:
+        /// usually the cursor walked to a row `key` opens on.
+        place: fn(&mut App),
+        key: KeyCode,
+        /// The [`modal_name`] this opens.
+        opens: &'static str,
+        /// What an ordinary run draws inside the modal's own border, and a
+        /// demo must not. Empty where the modal opens with nothing of the
+        /// owner's in it.
+        names: &'static [&'static str],
+        figures: &'static [&'static str],
+        /// Whether `place` scrolled Planning down to the waterfall, whose
+        /// `Bill Payments` row is the app's own word and also a goal's name.
+        over_the_waterfall: bool,
+    }
+
+    #[cfg(feature = "demo")]
+    impl DemoModal {
+        /// The fixture's names, less `Bill Payments` where Planning's own row
+        /// of that name is in view.
+        fn frame_names(&self) -> Vec<&'static str> {
+            let names = self.fixture.names().iter().copied();
+            names
+                .filter(|name| !self.over_the_waterfall || *name != "Bill Payments")
+                .collect()
+        }
+
+        fn frame_figures(&self) -> Vec<&'static str> {
+            self.fixture.figures().to_vec()
+        }
+
+        fn open(&self) -> App {
+            let mut app = self.fixture.app();
+            press(&mut app, KeyCode::Char(self.screen));
+            (self.place)(&mut app);
+            press(&mut app, self.key);
+            let opened = app.modal.as_ref().map(modal_name);
+            assert_eq!(
+                opened,
+                Some(self.opens),
+                "{:?} on screen {} opened the wrong thing: {}",
+                self.key,
+                self.screen,
+                app.status
+            );
+            app
+        }
+    }
+
+    /// Which modal is open, told apart as finely as [`DEMO_MODALS`] lists them.
+    ///
+    /// Exhaustive, so a new modal does not compile until it is named here --
+    /// and a modal named here that can draw a name or a figure owes
+    /// [`DEMO_MODALS`] an entry.
+    #[cfg(feature = "demo")]
+    fn modal_name(modal: &Modal) -> &'static str {
+        match modal {
+            Modal::Txn(_) => "transaction",
+            Modal::Transfer(_) => "transfer",
+            Modal::Allocation(_) => "allocation",
+            Modal::Goal(_) => "goal",
+            Modal::CloseOut(_) => "close out",
+            Modal::GoalTransfer(_) => "goal transfer",
+            Modal::Worksheet(_) => "worksheet",
+            Modal::Picker(_) => "picker",
+            Modal::Confirm { action, .. } => action.title(),
+            Modal::Value(target, _) => match target {
+                ValueTarget::Planning(Target::SplitProfile) => "split profile name",
+                ValueTarget::Planning(Target::Gate(_)) => "gate name",
+                ValueTarget::Planning(_) => "planning constant",
+                ValueTarget::NewSplitProfile => "new split profile",
+                ValueTarget::Reconcile(_) => "reconcile",
+                ValueTarget::InvestmentAmount => "investment amount",
+            },
+            Modal::Bill(_) => "bill",
+            Modal::Split(_) => "split",
+            Modal::RecurringTxn(_) => "recurring transaction",
+            Modal::ExtendRecurringTxns(_) => "extend",
+            Modal::Destination(_) => "destination",
+            Modal::Link(_) => "link",
+            Modal::FundSource(_) => "fund source",
+            Modal::Details(title, _) => title,
+            Modal::RecurringGoalEntry(_) => "recurring goal",
+            Modal::PlanTransfers(_) => "payday",
+            Modal::Account(_) => "account",
+            Modal::History(history) => match history.mode() {
+                Mode::List => "goal panel",
+                Mode::Editing(_) => "goal panel, editing an allocation",
+                Mode::EditingGoal { .. } => "goal panel, editing the goal",
+                Mode::Confirming { .. } => "goal panel, deleting an allocation",
+            },
+            Modal::Holding(_) => "holding",
+            Modal::Retirement(_) => "retirement",
+            Modal::ChartWindow(_) => "chart window",
+        }
+    }
+
+    #[cfg(feature = "demo")]
+    fn stay(_: &mut App) {}
+
+    #[cfg(feature = "demo")]
+    fn onto_a_bill(app: &mut App) {
+        select_first_bill(app);
+    }
+
+    #[cfg(feature = "demo")]
+    fn onto_a_split(app: &mut App) {
+        walk_until!(
+            matches!(app.planning.selected_target(), Some(Target::Split(_))),
+            press(app, KeyCode::Down)
+        );
+    }
+
+    #[cfg(feature = "demo")]
+    fn onto_the_split_heading(app: &mut App) {
+        walk_until!(
+            app.planning.selected_target() == Some(Target::SplitProfile),
+            press(app, KeyCode::Down)
+        );
+    }
+
+    /// The last profile left cannot be deleted, so `d` needs a second.
+    #[cfg(feature = "demo")]
+    fn onto_a_second_split_profile(app: &mut App) {
+        onto_the_split_heading(app);
+        press(app, KeyCode::Char('a'));
+        type_str(app, "Lean Year");
+        press(app, KeyCode::Enter);
+        press(app, KeyCode::Home);
+        onto_the_split_heading(app);
+    }
+
+    #[cfg(feature = "demo")]
+    fn onto_the_goals_floor(app: &mut App) {
+        setting::set(&app.db, key::GOALS_FLOOR, Cents::from_dollars(1_200)).unwrap();
+        app.reload().unwrap();
+        walk_until!(
+            app.planning.selected_target() == Some(Target::GoalsFloor),
+            press(app, KeyCode::Down)
+        );
+    }
+
+    #[cfg(feature = "demo")]
+    fn onto_a_destination(app: &mut App) {
+        walk_until!(
+            matches!(
+                app.planning.selected_editable(),
+                Some(Editable::Destination(_))
+            ),
+            press(app, KeyCode::Down)
+        );
+    }
+
+    #[cfg(feature = "demo")]
+    fn into_a_gates_goals(app: &mut App) {
+        walk_until!(
+            matches!(app.planning.selected_target(), Some(Target::Gate(_))),
+            press(app, KeyCode::Down)
+        );
+        press(app, KeyCode::Char('e'));
+    }
+
+    /// `r` reconciles the one account a ledger is narrowed to, and a ledger
+    /// opens on `All`.
+    #[cfg(feature = "demo")]
+    fn onto_one_account(app: &mut App) {
+        press(app, KeyCode::Tab);
+    }
+
+    /// The same, with a target already set for `r` to open on.
+    #[cfg(feature = "demo")]
+    fn onto_an_account_with_a_target(app: &mut App) {
+        onto_one_account(app);
+        press(app, KeyCode::Char('r'));
+        type_str(app, "1200");
+        press(app, KeyCode::Enter);
+    }
+
+    /// The cash leg of a card payment out of the Bill Payments goal's
+    /// container, whose form also draws the card's leg.
+    #[cfg(feature = "demo")]
+    fn onto_a_card_payment(app: &mut App) {
+        let id = |code, kind| account::by_code(&app.db, code, kind).unwrap().unwrap().id;
+        let savings = id("SAV", account::Kind::Cash);
+        let card = id("CC1", account::Kind::Credit);
+        let bills = goal::list(&app.db, savings).unwrap()[0].id;
+        setting::set(&app.db, destination_key(Line::Bills), bills).unwrap();
+        let on = day(2026, 8, 14);
+        crate::transfer::pay_card(&app.db, savings, card, on, Cents(1_000), "CC1 Payment").unwrap();
+        app.reload().unwrap();
+        press(app, KeyCode::Home);
+        walk_until!(
+            app.cash
+                .selected()
+                .is_some_and(|row| row.description == "CC1 Payment"),
+            press(app, KeyCode::Down)
+        );
+    }
+
+    #[cfg(feature = "demo")]
+    fn after_typing_an_investment(app: &mut App) {
+        let broker = account::by_code(&app.db, "BRK", account::Kind::Investment)
+            .unwrap()
+            .unwrap()
+            .id;
+        setting::set(&app.db, key::INVESTMENT_ACCOUNT, broker).unwrap();
+        app.reload().unwrap();
+        press(app, KeyCode::Char('i'));
+        type_str(app, "1200");
+        press(app, KeyCode::Enter);
+    }
+
+    /// A history is the rows of the goal under the cursor, and Savings opens
+    /// on one that has none -- an empty list draws no figure. `Roth IRA`
+    /// carries the fixture's allocation.
+    #[cfg(feature = "demo")]
+    fn onto_a_funded_goal(app: &mut App) {
+        walk_until!(
+            app.savings
+                .selected()
+                .is_some_and(|row| row.name == "Roth IRA"),
+            press(app, KeyCode::Down)
+        );
+    }
+
+    /// A goal carrying a note of its own over an allocation carrying another.
+    #[cfg(feature = "demo")]
+    fn onto_a_noted_goal(app: &mut App) {
+        let savings = account::by_code(&app.db, "SAV", account::Kind::Cash)
+            .unwrap()
+            .unwrap()
+            .id;
+        let id = goal::insert(
+            &app.db,
+            &goal::NewGoal {
+                name: "Train Trip".to_string(),
+                container_account_id: savings,
+                base_cents: Cents::from_dollars(1_000),
+                goal_date: None,
+                recurring_goal_id: None,
+                interest_eligible: true,
+                sort: 9,
+                taxed: false,
+                floating: false,
+                note: Some("Window seat".to_string()),
+            },
+        )
+        .unwrap();
+        let on = day(2026, 8, 1);
+        let note = Some("Found coins");
+        goal::insert_allocation(&app.db, id, on, Cents::from_dollars(300), note, None).unwrap();
+        app.reload().unwrap();
+        walk_until!(
+            app.savings.selected().is_some_and(|row| row.goal_id == id),
+            press(app, KeyCode::Down)
+        );
+    }
+
+    #[cfg(feature = "demo")]
+    fn into_a_history(app: &mut App) {
+        onto_a_funded_goal(app);
+        press(app, KeyCode::Enter);
+    }
+
+    #[cfg(feature = "demo")]
+    fn after_a_goal_transfer(app: &mut App) {
+        press(app, KeyCode::Char('t'));
+        type_str(app, "128");
+        press(app, KeyCode::Enter);
+    }
+
+    #[cfg(feature = "demo")]
+    fn after_a_transfer_lowering_its_target(app: &mut App) {
+        press(app, KeyCode::Char('t'));
+        type_str(app, "128");
+        walk_until!(
+            matches!(&app.modal, Some(Modal::GoalTransfer(f)) if f.focus == GoalTransferField::LowerTarget),
+            press(app, KeyCode::Tab)
+        );
+        press(app, KeyCode::Right);
+        press(app, KeyCode::Enter);
+    }
+
+    /// `i` divides what the container holds past its goals, which is nothing
+    /// until a row lands there.
+    #[cfg(feature = "demo")]
+    fn after_interest_lands(app: &mut App) {
+        let savings = account::by_code(&app.db, "SAV", account::Kind::Cash)
+            .unwrap()
+            .unwrap()
+            .id;
+        write(&app.db, savings, day(2026, 8, 15), 1_100_000, "Interest");
+        app.reload().unwrap();
+    }
+
+    #[cfg(feature = "demo")]
+    fn after_closing_a_goal(app: &mut App) {
+        press(app, KeyCode::Char('c'));
+        press(app, KeyCode::Enter);
+    }
+
+    /// Every modal that can draw one of the owner's words or figures.
+    ///
+    /// One list for both sweeps. Every modal that can draw one of the owner's
+    /// words can draw one of the owner's figures beside it, and two lists free
+    /// to drift apart are two chances for a modal to be opened by one sweep
+    /// and not the other.
+    ///
+    /// Several of these are not forms, and are here because a modal is a modal
+    /// to a viewer: the payday confirmation names the destination account
+    /// every transfer lands in and is the last thing drawn before real money
+    /// moves, and the pickers and lists are catalogs by name.
+    ///
+    /// Four are left out because they open blank or on dates alone: a new
+    /// account, a new split profile, `x` on Recurring Transactions and `w` on
+    /// Retirement.
+    #[cfg(feature = "demo")]
+    #[rustfmt::skip]
+    const DEMO_MODALS: &[DemoModal] = {
+        use DemoFixture::*;
+        use KeyCode::{Char, Enter};
+
+        const fn m(
+            (fixture, screen, place, key): (DemoFixture, char, fn(&mut App), KeyCode),
+            opens: &'static str,
+            names: &'static [&'static str],
+            figures: &'static [&'static str],
+        ) -> DemoModal {
+            DemoModal { fixture, screen, place, key, opens, names, figures, over_the_waterfall: false }
+        }
+
+        const fn over_the_waterfall(modal: DemoModal) -> DemoModal {
+            DemoModal { over_the_waterfall: true, ..modal }
+        }
+
+        &[
+            m((Planning, '2', stay, Char('a')), "transaction", &["Everyday"], &[]),
+            m((EveryList, '2', stay, Char('e')), "transaction", &["Rainy Day"], &["200.00"]),
+            m((EveryList, '3', stay, Char('d')), "Delete this transaction?", &["Batteries"], &["25.99"]),
+            m((EveryList, '2', onto_a_card_payment, Char('e')), "transaction", &["Rainy Day", "Card One"], &["10.00"]),
+            m((Planning, '2', onto_one_account, Char('r')), "reconcile", &["Everyday"], &[]),
+            m((Planning, '2', onto_an_account_with_a_target, Char('r')), "reconcile", &["Everyday"], &["1,200"]),
+            m((Planning, '2', stay, Char('t')), "transfer", &["Everyday", "Rainy Day"], &[]),
+            m((EveryList, '2', stay, Char('p')), "transfer", &["Everyday", "Card One"], &[]),
+            m((Planning, '4', stay, Char('e')), "goal panel, editing the goal", &["Bill Payments"], &["1,000"]),
+            m((Planning, '4', stay, Char('a')), "allocation", &["Bill Payments", "Rainy Day"], &["1,000"]),
+            m((EveryList, '4', stay, Char('A')), "worksheet", &["Rainy Day", "Couch", "Vacation 2027"], &["500.00"]),
+            m((EveryList, '4', after_interest_lands, Char('i')), "worksheet", &["Rainy Day", "Couch"], &["950.00"]),
+            m((Planning, '4', stay, Char('n')), "goal", &["Rainy Day"], &[]),
+            m((EveryList, '4', stay, Char('c')), "close out", &["Couch"], &["250.00"]),
+            m((EveryList, '4', stay, Char('t')), "goal transfer", &["Couch", "Vacation 2027"], &["250.00"]),
+            m((Planning, '4', onto_a_funded_goal, Enter), "goal panel", &["Roth IRA"], &["1,000"]),
+            m((Planning, '4', onto_a_noted_goal, Enter), "goal panel", &["Window seat", "Found coins"], &["300.00"]),
+            m((Planning, '4', into_a_history, Char('e')), "goal panel, editing an allocation", &["Roth IRA"], &["1,000"]),
+            m((Planning, '4', into_a_history, Char('d')), "goal panel, deleting an allocation", &["Roth IRA"], &["1,000"]),
+            m((EveryList, '4', after_a_goal_transfer, Char('U')), "Undo this batch?", &[], &["128.00"]),
+            m((EveryList, '4', after_a_transfer_lowering_its_target, Char('U')), "Undo this batch?", &[], &["base +128.00"]),
+            m((EveryList, '4', after_closing_a_goal, Char('U')), "Undo this batch?", &["Couch"], &["250.00"]),
+            m((Planning, '5', onto_a_bill, Char('e')), "bill", &["Mortgage"], &["1,200"]),
+            m((Planning, '5', onto_a_bill, Char('a')), "bill", &[], &[]),
+            m((Planning, '5', onto_a_bill, Char('d')), "Delete this bill?", &["Mortgage"], &["1,200"]),
+            m((Planning, '5', stay, Char('t')), "payday", &["Rainy Day", "Brokerage", "Retirement"], &["2,955", "22,571"]),
+            over_the_waterfall(m((Planning, '5', onto_a_split, Char('a')), "split", &[], &[])),
+            over_the_waterfall(m((Planning, '5', onto_a_split, Char('e')), "split", &["Future Housing"], &[])),
+            over_the_waterfall(m((Planning, '5', onto_a_split, Char('d')), "Delete this split?", &["Future Housing"], &[])),
+            over_the_waterfall(m((Planning, '5', onto_a_second_split_profile, Char('e')), "split profile name", &["Lean Year"], &[])),
+            over_the_waterfall(m((Planning, '5', onto_a_second_split_profile, Char('d')), "Delete this split profile?", &["Lean Year", "Future Housing"], &[])),
+            over_the_waterfall(m((Planning, '5', onto_the_goals_floor, Char('e')), "planning constant", &[], &["1,200"])),
+            over_the_waterfall(m((Planning, '5', onto_a_destination, Char('e')), "destination", &["Bill Payments", "Mom & Dad", "Rainy Day"], &[])),
+            m((Planning, '5', into_a_gates_goals, Char('e')), "gate name", &["Emergency Fund"], &[]),
+            m((Unresolved, '5', stay, Enter), "Transfers unresolved", &["Sabbatical", "Rainy Day"], &["12,635.00"]),
+            m((EveryList, '6', stay, Char('a')), "recurring goal", &[], &[]),
+            m((EveryList, '6', stay, Char('e')), "recurring goal", &["Gym"], &["128"]),
+            m((EveryList, '6', stay, Char('d')), "Delete this recurring goal?", &["Gym"], &["128"]),
+            m((EveryList, '6', stay, Char('s')), "picker", &["Utilities", "Gym", "Rainy Day"], &["128"]),
+            m((EveryList, '6', stay, Char('l')), "link", &["Gym", "Couch", "Vacation 2027", "Rainy Day"], &[]),
+            m((EveryList, '7', stay, Char('a')), "holding", &["Holdings"], &[]),
+            m((EveryList, '7', stay, Char('e')), "holding", &["Holdings", "USM"], &["9,000"]),
+            m((EveryList, '7', stay, Char('d')), "Delete this holding?", &["Holdings", "USM"], &["9,000"]),
+            m((EveryList, '7', stay, Char('s')), "fund source", &["Future Housing"], &[]),
+            m((EveryList, '7', after_typing_an_investment, Char('i')), "investment amount", &[], &["1,200"]),
+            m((EveryList, '8', stay, Char('e')), "retirement", &[], &["50000"]),
+            m((EveryList, '9', stay, Char('a')), "recurring transaction", &["Everyday"], &[]),
+            m((EveryList, '9', stay, Char('e')), "recurring transaction", &["Utilities", "Everyday"], &["100.00"]),
+            m((EveryList, '9', stay, Char('d')), "Delete this recurring transaction?", &["Utilities"], &["100.00"]),
+            m((Planning, '0', stay, Char('e')), "account", &["Everyday"], &[]),
+            m((Planning, '0', stay, Char('c')), "Cannot archive this account", &["Everyday"], &[]),
+        ]
+    };
+
+    /// Open every modal twice, as an ordinary run draws it and as a demo does,
+    /// and hold the demo to two things: the whole frame shows none of the
+    /// fixture's words, and the modal shows none of its own.
+    ///
+    /// The ordinary draw is what gives the second its meaning. An absence
+    /// check passes for free over a modal that never held the word, so each
+    /// entry's `own` words must be shown to reach the modal first -- the modal
+    /// alone, since the screen behind draws many of the same ones.
+    #[cfg(feature = "demo")]
+    fn sweep_modals(
+        own: fn(&DemoModal) -> &'static [&'static str],
+        frame: fn(&DemoModal) -> Vec<&'static str>,
+        draws: fn(&str, &str) -> bool,
+    ) {
+        for modal in DEMO_MODALS {
+            let at = format!("{:?} on screen {}", modal.key, modal.screen);
+
+            // The two are opened apart because a row and a confirmation's
+            // label are masked when they are built, not when they are drawn.
+            crate::demo::install(false);
+            let real = drawn_modal(&mut modal.open());
+            crate::demo::install_with_salt(7);
+            let mut app = modal.open();
+            let masked = drawn_modal(&mut app);
+            for word in own(modal) {
+                assert!(
+                    draws(&real, word),
+                    "{at} never drew {word}, so its absence would mean nothing:\n{real}"
+                );
+                assert!(!draws(&masked, word), "{word} survived {at}:\n{masked}");
+            }
+
+            let whole = drawn(&mut app);
+            for word in frame(modal) {
+                assert!(!draws(&whole, word), "{word} survived {at}:\n{whole}");
+            }
+        }
+    }
+
     /// The same net one layer in: every key that opens a form or a worksheet
     /// over a row that carries a figure, with the scramble on and none of the
     /// fixture's figures reaching the buffer.
     ///
     /// The screen sweep above cannot see any of this -- it only ever draws
-    /// screens `1`-`9` -- which is exactly how `BillField::Amount` came to be
-    /// the one amount field this feature missed. A form prefills from the row
-    /// it opens on, so a form is where a real figure is most likely to reach
-    /// the screen, not least.
-    ///
-    /// Every pair asserts a modal actually opened first. A key that finds
-    /// nothing to open on leaves the screen as it was and passes an absence
-    /// check without ever drawing a form -- which is what `('2', 'r')` did,
-    /// silently, until it was given the account filter `r` needs.
-    ///
-    /// The list is the name sweep's, pair for pair. Every modal that can
-    /// draw one of the owner's words can draw one of the owner's figures
-    /// beside it, and two lists free to drift apart are two chances for a
-    /// modal to be opened by one sweep and not the other -- which is how the
-    /// payday confirmation, `('5', 't')`, went unswept by either.
+    /// screens. A form prefills from the row it opens on, so a form is where a
+    /// real figure is most likely to reach the screen, not least.
     ///
     /// A fixed salt rather than a drawn one, for the reason the name sweeps
     /// use one: a scrambled figure can land on `1,000` as easily as a
@@ -1975,84 +2472,23 @@ mod tests {
     #[cfg(feature = "demo")]
     #[test]
     fn a_demo_leaves_no_figure_on_any_form_a_row_opens() {
-        crate::demo::install_with_salt(7);
-        for (screen, key) in [
-            ('2', KeyCode::Char('a')),
-            ('2', KeyCode::Char('e')),
-            ('2', KeyCode::Char('r')),
-            ('2', KeyCode::Char('t')),
-            ('4', KeyCode::Char('e')),
-            ('4', KeyCode::Char('a')),
-            ('4', KeyCode::Char('A')),
-            ('4', KeyCode::Char('n')),
-            ('4', KeyCode::Char('c')),
-            ('4', KeyCode::Enter),
-            ('5', KeyCode::Char('e')),
-            ('5', KeyCode::Char('a')),
-            ('5', KeyCode::Char('t')),
-            ('7', KeyCode::Char('e')),
-            ('7', KeyCode::Char('d')),
-            ('7', KeyCode::Char('s')),
-            ('6', KeyCode::Char('a')),
-            ('6', KeyCode::Char('s')),
-            ('9', KeyCode::Char('a')),
-            ('0', KeyCode::Char('e')),
-            ('8', KeyCode::Char('e')),
-        ] {
-            // `s` on screen 6 draws off `recurring_goal`, which `planning_app`
-            // fills neither of; screen 7 needs a holding under the cursor,
-            // which `planning_app` carries no investment account to hold.
-            // Every other screen here has its rows on the fixture that
-            // carries the bills screen 5 needs.
-            let mut app = match (screen, key) {
-                ('6', KeyCode::Char('s')) | ('7', _) | ('8', _) => {
-                    app_with_two_rows_on_every_list()
-                }
-                _ => planning_app(),
-            };
-            press(&mut app, KeyCode::Char(screen));
-            match (screen, key) {
-                // The bill rows are where the other keys on this screen
-                // open; `t` needs no row under the cursor and is unharmed by
-                // the cursor landing there.
-                ('5', _) => {
-                    select_first_bill(&mut app);
-                }
-                // `r` reconciles the one account a ledger is narrowed to, and
-                // a ledger opens on `All`.
-                ('2', KeyCode::Char('r')) => press(&mut app, KeyCode::Tab),
-                // A history is the rows of the goal under the cursor, and
-                // Savings opens on one that has none -- an empty list draws
-                // no figure, so the pair would pass without ever masking one.
-                // `Roth IRA` carries the fixture's allocation.
-                ('4', KeyCode::Enter) => crate::test_support::walk_until!(
-                    app.savings
-                        .selected()
-                        .is_some_and(|row| row.name == "Roth IRA"),
-                    press(&mut app, KeyCode::Down)
-                ),
-                _ => {}
-            }
-            press(&mut app, key);
+        sweep_modals(
+            |modal| modal.figures,
+            DemoModal::frame_figures,
+            draws_figure,
+        );
+    }
 
-            assert!(
-                app.modal.is_some(),
-                "{key:?} opened nothing on screen {screen}, so the check below \
-                 would pass without a form ever being drawn: {}",
-                app.status
-            );
-            let drawn = drawn(&mut app);
-            let figures: &[&str] = match (screen, key) {
-                ('6', KeyCode::Char('s')) | ('7', _) | ('8', _) => &DEMO_FIXTURE_FIGURES,
-                _ => &["1,200", "300.00", "1,000", "50,000", "5,000"],
-            };
-            for figure in figures {
-                assert!(
-                    !draws_figure(&drawn, figure),
-                    "{figure} survived {key:?} on screen {screen}:\n{drawn}"
-                );
-            }
-        }
+    /// The name sweep one layer in, over the same modals and for the same
+    /// reason: a form prefills from the row it opens on.
+    #[cfg(feature = "demo")]
+    #[test]
+    fn a_demo_leaves_no_name_on_any_form_a_row_opens() {
+        sweep_modals(
+            |modal| modal.names,
+            DemoModal::frame_names,
+            |drawn, name| drawn.contains(name),
+        );
     }
 
     /// The one thing a demo must never do: reach a write.
@@ -2077,130 +2513,6 @@ mod tests {
         assert_ne!(drawn, "Vacation 2027");
         assert_eq!(drawn.chars().count(), "Vacation 2027".chars().count());
         assert_eq!(form.commit().unwrap().name, "Vacation 2027");
-    }
-
-    /// The name sweep one layer in. A form prefills from the row it opens on,
-    /// so a form is where a real name is most likely to reach the screen, not
-    /// least -- which is how `BillField::Amount` came to be the one amount
-    /// field the figures first missed.
-    ///
-    /// `Mortgage` and `HOA` are dropped from `planning_app`'s list of names to
-    /// check for: screen 5 draws the app's own heading `Mortgage + HOA`
-    /// (`src/plan_rows.rs`, a literal, never masked) behind the modal, so an
-    /// absence check on either would fail on vocabulary rather than on a
-    /// leak -- the same reason `Paycheck` and `Transfer` are absent from
-    /// `DEMO_FIXTURE_NAMES`. `Coworking`, the fixture's third bill, stays on
-    /// the list: `select_first_bill` always lands on `Mortgage`, so no
-    /// iteration here ever opens a form on `Coworking` -- what actually
-    /// covers it is `tui::planning::view::build`'s `bills` closure, which masks
-    /// every bill's label before the table behind the modal is ever drawn,
-    /// `Coworking` included. `BillField::Label`'s own form-field masking is
-    /// covered by `a_demo_scrambles_the_amount_capital_e_opens_a_bill_on` and
-    /// `a_demo_scrambles_the_label_lowercase_e_opens_a_bill_on`
-    /// (`src/tui/app/planning.rs`), both against `Mortgage`.
-    ///
-    /// Two pairs open a modal that is not a form, and both are here because a
-    /// modal is a modal to a viewer: `('5', 't')` is the payday confirmation,
-    /// which names the destination account every transfer lands in and is the
-    /// last thing drawn before real money moves, and `('6', 's')` is the
-    /// recurring-goal picker, which lists the catalog by name.
-    #[cfg(feature = "demo")]
-    #[test]
-    fn a_demo_leaves_no_name_on_any_form_a_row_opens() {
-        crate::demo::install_with_salt(7);
-        for (screen, key) in [
-            ('2', KeyCode::Char('a')),
-            ('2', KeyCode::Char('e')),
-            ('2', KeyCode::Char('r')),
-            ('2', KeyCode::Char('t')),
-            ('4', KeyCode::Char('e')),
-            ('4', KeyCode::Char('a')),
-            ('4', KeyCode::Char('A')),
-            ('4', KeyCode::Char('n')),
-            ('4', KeyCode::Char('c')),
-            ('4', KeyCode::Enter),
-            ('5', KeyCode::Char('e')),
-            ('5', KeyCode::Char('a')),
-            ('5', KeyCode::Char('t')),
-            ('7', KeyCode::Char('e')),
-            ('7', KeyCode::Char('d')),
-            ('7', KeyCode::Char('s')),
-            ('6', KeyCode::Char('a')),
-            ('6', KeyCode::Char('s')),
-            ('9', KeyCode::Char('a')),
-            ('0', KeyCode::Char('e')),
-            ('8', KeyCode::Char('e')),
-        ] {
-            // `s` on screen 6 draws off `recurring_goal`, which `planning_app`
-            // fills neither of; screen 7 needs a holding under the cursor,
-            // which `planning_app` carries no investment account to hold.
-            let mut app = match (screen, key) {
-                ('6', KeyCode::Char('s')) | ('7', _) | ('8', _) => {
-                    app_with_two_rows_on_every_list()
-                }
-                _ => planning_app(),
-            };
-            press(&mut app, KeyCode::Char(screen));
-            match (screen, key) {
-                // The bill rows are where the other keys on this screen
-                // open; `t` needs no row under the cursor and is unharmed by
-                // the cursor landing there.
-                ('5', _) => {
-                    select_first_bill(&mut app);
-                }
-                ('2', KeyCode::Char('r')) => press(&mut app, KeyCode::Tab),
-                // The goal whose history carries a row, for the reason the
-                // figure sweep gives.
-                ('4', KeyCode::Enter) => crate::test_support::walk_until!(
-                    app.savings
-                        .selected()
-                        .is_some_and(|row| row.name == "Roth IRA"),
-                    press(&mut app, KeyCode::Down)
-                ),
-                _ => {}
-            }
-            press(&mut app, key);
-            assert!(
-                app.modal.is_some(),
-                "{key:?} opened nothing on screen {screen}, so the check below \
-                 would pass without a form ever being drawn: {}",
-                app.status
-            );
-            let drawn = drawn(&mut app);
-            // `planning_app`'s own names, and the fixture names for screen 6's
-            // `s`.
-            //
-            // `Housing` and `Mom & Dad` are goals in the fixture too, and are
-            // deliberately absent for the same reason `Mortgage`/`HOA` are:
-            // each is also in a Planning line's own word -- `Current Housing`
-            // and `Mom & Dad` (`plan_line::Names`), drawn literally by
-            // `plan_rows::rows` -- so an
-            // absence check on either would fail on vocabulary rather than on
-            // a leak. `Roth IRA` has no such collision: the gate's own word
-            // is the shorter `Gate::Roth.label()`, `"Roth"`
-            // (`src/gate.rs`), which does not contain the goal's full name,
-            // so it is checked here rather than excluded.
-            let names: &[&str] = match (screen, key) {
-                ('6', KeyCode::Char('s')) | ('7', _) => &DEMO_FIXTURE_NAMES,
-                _ => &[
-                    "Everyday",
-                    "Rainy Day",
-                    "Brokerage",
-                    "Coworking",
-                    "Bill Payments",
-                    "Roth IRA",
-                    "Home Down Payment",
-                    "Emergency Savings",
-                    "Dropbox",
-                ],
-            };
-            for name in names {
-                assert!(
-                    !drawn.contains(name),
-                    "{name} survived {key:?} on screen {screen}:\n{drawn}"
-                );
-            }
-        }
     }
 
     /// A status line is on screen as surely as a column is, and this one
@@ -2805,6 +3117,46 @@ mod tests {
         assert_eq!(app.screen, Screen::Savings);
         assert!(app.help.is_some());
         assert!(app.modal.is_none(), "a swallowed key opened a form");
+    }
+
+    /// The panel's scroll keys, each against what the draw put on screen: a
+    /// panel longer than its page is the only one they can be seen to move.
+    #[test]
+    fn the_scroll_keys_move_the_open_panel_and_stop_at_its_ends() {
+        let mut app = app();
+        press(&mut app, KeyCode::Char('4'));
+        press(&mut app, KeyCode::Char('?'));
+        let top = drawn(&mut app);
+        let offset = |app: &App| app.help.as_ref().expect("the panel is open").offset();
+        let page = app.help.as_ref().unwrap().page();
+        assert_eq!(offset(&app), 0);
+
+        press(&mut app, KeyCode::End);
+        let end = offset(&app);
+        assert!(end > page + 1, "{end} lines past a page of {page}");
+        assert_ne!(drawn(&mut app), top, "End drew the same lines");
+        for key in [KeyCode::Down, KeyCode::PageDown] {
+            press(&mut app, key);
+            assert_eq!(offset(&app), end, "{key:?} ran past the last line");
+        }
+
+        press(&mut app, KeyCode::Up);
+        assert_eq!(offset(&app), end - 1);
+        press(&mut app, KeyCode::PageUp);
+        assert_eq!(offset(&app), end - 1 - page);
+
+        press(&mut app, KeyCode::Home);
+        assert_eq!(offset(&app), 0);
+        assert_eq!(drawn(&mut app), top);
+        for key in [KeyCode::Up, KeyCode::PageUp] {
+            press(&mut app, key);
+            assert_eq!(offset(&app), 0, "{key:?} ran past the first line");
+        }
+
+        press(&mut app, KeyCode::Down);
+        assert_eq!(offset(&app), 1);
+        press(&mut app, KeyCode::PageDown);
+        assert_eq!(offset(&app), 1 + page);
     }
 
     /// The box has to show where the next keystroke lands, or `Ctrl`+`A` is

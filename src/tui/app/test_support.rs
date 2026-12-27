@@ -236,9 +236,25 @@ pub(super) fn drawn_at(app: &mut App, height: u16) -> String {
     use jluszcz_finance_utils::tui::testing::draw_buffer;
 
     let buffer = draw_buffer(MIN_WIDTH, height, |frame| app.render(frame));
-    (0..height)
+    lines_of(&buffer)
+}
+
+/// The open modal over an empty frame, so what is found in it came from the
+/// modal and not from the screen it would be drawn on.
+#[cfg(feature = "demo")]
+pub(super) fn drawn_modal(app: &mut App) -> String {
+    use jluszcz_finance_utils::tui::testing::draw_buffer;
+
+    let buffer = draw_buffer(MIN_WIDTH, 24, |frame| {
+        modal::render(frame, &mut app.modal, &app.popup);
+    });
+    lines_of(&buffer)
+}
+
+fn lines_of(buffer: &ratatui::buffer::Buffer) -> String {
+    (0..buffer.area.height)
         .map(|y| {
-            (0..MIN_WIDTH)
+            (0..buffer.area.width)
                 .map(|x| buffer[(x, y)].symbol())
                 .collect::<String>()
         })
@@ -342,6 +358,35 @@ pub(super) fn planning_app() -> App {
     setting::set(&db, Gate::EmergencyFund.key(), emergency).unwrap();
 
     App::new(db, today(), None).unwrap()
+}
+
+/// `planning_app` leaves Lego and Dropbox unclaimed in Brokerage. One
+/// unclaimed goal in Rainy Day as well is all it takes for the plug to have
+/// nowhere single to land -- the owner's own database, in miniature.
+pub(super) fn ambiguous_app() -> App {
+    let mut app = planning_app();
+    let savings = account::by_code(&app.db, "SAV", Kind::Cash)
+        .unwrap()
+        .unwrap()
+        .id;
+    goal::insert(
+        &app.db,
+        &goal::NewGoal {
+            name: "Sabbatical".to_string(),
+            container_account_id: savings,
+            base_cents: Cents::from_dollars(1_000),
+            goal_date: None,
+            recurring_goal_id: None,
+            interest_eligible: true,
+            sort: 9,
+            taxed: false,
+            floating: false,
+            note: None,
+        },
+    )
+    .unwrap();
+    app.reload().unwrap();
+    app
 }
 
 /// Two investment accounts and three holdings across them, from the fund

@@ -1017,6 +1017,22 @@ mod tests {
         assert_eq!(confirm.commit().unwrap(), day(2026, 9, 1));
     }
 
+    #[test]
+    fn esc_on_the_payday_confirmation_closes_it_and_writes_nothing() {
+        let mut app = planning_app();
+        press(&mut app, KeyCode::Char('5'));
+        press(&mut app, KeyCode::Char('t'));
+        assert!(!plan_transfers(&app).rows().is_empty());
+        let before = db::txn::count(&app.db).unwrap();
+
+        press(&mut app, KeyCode::Esc);
+
+        assert!(app.modal.is_none(), "no worksheet may open either");
+        assert_eq!(app.status, "cancelled");
+        assert_eq!(db::txn::count(&app.db).unwrap(), before);
+        assert!(goal::most_recent_batch(&app.db).unwrap().is_none());
+    }
+
     /// What `t`'s confirmation modal says it will move for one line.
     fn modal_transfer_amount(app: &App, wanted: Line) -> Cents {
         let confirm = plan_transfers(app);
@@ -2343,35 +2359,6 @@ mod tests {
         press(&mut app, KeyCode::Enter);
 
         assert!(crate::db::txn::count(&app.db).unwrap() > before);
-    }
-
-    /// `planning_app` leaves Lego and Dropbox unclaimed in Brokerage. One
-    /// unclaimed goal in Rainy Day as well is all it takes for the plug to have
-    /// nowhere single to land -- the owner's own database, in miniature.
-    fn ambiguous_app() -> App {
-        let mut app = planning_app();
-        let savings = account::by_code(&app.db, "SAV", Kind::Cash)
-            .unwrap()
-            .unwrap()
-            .id;
-        goal::insert(
-            &app.db,
-            &goal::NewGoal {
-                name: "Sabbatical".to_string(),
-                container_account_id: savings,
-                base_cents: Cents::from_dollars(1_000),
-                goal_date: None,
-                recurring_goal_id: None,
-                interest_eligible: true,
-                sort: 9,
-                taxed: false,
-                floating: false,
-                note: None,
-            },
-        )
-        .unwrap();
-        app.reload().unwrap();
-        app
     }
 
     /// The complaint this answers: the screen says the plan is unresolved in
