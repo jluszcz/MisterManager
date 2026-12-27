@@ -73,7 +73,7 @@ enum Command {
     Mixes {
         /// Refresh only this ticker. Without it, every ticker any holding
         /// names is refreshed.
-        #[arg(long)]
+        #[arg(long, value_parser = parse_ticker)]
         ticker: Option<String>,
     },
     /// Back the database up to S3, if the schedule says one is due.
@@ -253,8 +253,7 @@ fn take_snapshot(db: &db::Db, real_today: Option<NaiveDate>) {
     }
 }
 
-/// The tickers one `mm mixes` asks SEC for: the one named, or every one a
-/// holding names.
+/// A `--ticker` as every table spells one.
 ///
 /// Uppercased and trimmed where it is typed, the rule the Funds form's
 /// `commit` already answers to: a ticker is the key `fund_mix` is stored
@@ -262,9 +261,20 @@ fn take_snapshot(db: &db::Db, real_today: Option<NaiveDate>) {
 /// under `usm` would be a second composition no holding typed `USM` could
 /// ever read. Every other route into `refresh` reads `holding`, where the
 /// form has already normalised it; this is the one that does not.
+///
+/// A blank one is refused here because `mix::refresh` would download SEC's
+/// whole series list before finding nothing under it.
+fn parse_ticker(typed: &str) -> Result<String> {
+    let ticker = typed.trim().to_uppercase();
+    anyhow::ensure!(!ticker.is_empty(), "ticker must not be empty");
+    Ok(ticker)
+}
+
+/// The tickers one `mm mixes` asks SEC for: the one named, or every one a
+/// holding names.
 fn tickers_to_refresh(db: &db::Db, ticker: Option<String>) -> Result<Vec<String>> {
     match ticker {
-        Some(ticker) => Ok(vec![ticker.trim().to_uppercase()]),
+        Some(ticker) => Ok(vec![ticker]),
         None => db::holding::tickers(db),
     }
 }
@@ -369,11 +379,15 @@ mod tests {
 
     #[test]
     fn a_ticker_named_on_the_command_line_is_trimmed_and_uppercased() {
-        let db = db::open_in_memory().unwrap();
-        assert_eq!(
-            tickers_to_refresh(&db, Some(" usm ".to_string())).unwrap(),
-            ["USM"]
-        );
+        assert_eq!(parse_ticker(" usm ").unwrap(), "USM");
+    }
+
+    #[test]
+    fn a_blank_ticker_named_on_the_command_line_is_refused() {
+        for blank in ["", " "] {
+            let error = parse_ticker(blank).unwrap_err();
+            assert_eq!(error.to_string(), "ticker must not be empty");
+        }
     }
 
     #[test]

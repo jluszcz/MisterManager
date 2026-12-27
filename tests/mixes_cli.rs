@@ -25,3 +25,24 @@ fn refreshing_mixes_with_no_contact_configured_says_what_to_add_and_where() {
     assert!(stderr.contains(config.to_str().unwrap()), "{stderr}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// With no contact configured either, so what is reported is the argument
+/// rather than the config file the run never needed to read.
+#[test]
+fn a_blank_ticker_is_refused_before_the_database_or_the_contact_is_looked_at() {
+    let dir = scratch("blank_ticker");
+    std::fs::write(dir.join("config.toml"), "").unwrap();
+
+    for blank in ["", " "] {
+        let output = mm(&dir)
+            .args(["mixes", "--ticker", blank])
+            .output()
+            .unwrap();
+
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success());
+        assert!(stderr.contains("ticker must not be empty"), "{stderr}");
+        assert!(!dir.join("money.db").exists());
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
