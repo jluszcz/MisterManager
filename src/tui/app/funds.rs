@@ -814,24 +814,6 @@ mod tests {
         assert_eq!(stock_share(&mix), BasisPoints(7_500));
     }
 
-    /// `mix::refresh` always reaches the network, so this crate's tests
-    /// must never call it with a contact configured -- `app_with_holdings`
-    /// carries none, which is what lets this run offline and still exercise
-    /// the refusal.
-    #[test]
-    fn refreshing_with_no_sec_contact_configured_says_what_to_set() {
-        let mut app = test_support::app_with_holdings();
-        test_support::press(&mut app, KeyCode::Char('7'));
-
-        test_support::press(&mut app, KeyCode::Char('G'));
-
-        assert!(
-            app.status.contains("contact"),
-            "the refusal does not name the setting to fix: {}",
-            app.status
-        );
-    }
-
     /// The announcement is on screen *before* the fetch blocks the loop,
     /// which is the whole of what the deferral buys: `G` leaves a sentence
     /// and a piece of work, and the loop draws the first before running the
@@ -874,13 +856,22 @@ mod tests {
     /// Neither answer involves a fetch, so neither is deferred: a refusal
     /// that waited a frame to be drawn beside work that was never going to
     /// run would be the announcement mechanism used to say nothing.
+    ///
+    /// `mix::refresh` always reaches the network, so this crate's tests
+    /// must never call it with a contact configured -- `app_with_holdings`
+    /// carries none, which is what lets this run offline and still exercise
+    /// the refusal.
     #[test]
-    fn a_refresh_with_nothing_to_fetch_defers_no_work() {
+    fn a_refresh_with_no_sec_contact_names_the_setting_and_defers_no_work() {
         let mut app = test_support::app_with_holdings();
         test_support::press(&mut app, KeyCode::Char('7'));
 
         test_support::press(&mut app, KeyCode::Char('G'));
-        assert!(app.status.contains("contact"), "{}", app.status);
+        assert!(
+            app.status.contains("contact"),
+            "the refusal does not name the setting to fix: {}",
+            app.status
+        );
         assert!(!app.has_deferred(), "a refusal was deferred");
     }
 

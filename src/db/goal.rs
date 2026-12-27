@@ -2643,26 +2643,19 @@ mod tests {
         );
     }
 
-    /// Having nothing to say about a goal is the state every goal starts in,
-    /// and the only one an import can leave it in.
+    /// All three are the owner's to set, so this is the only state an import
+    /// can leave a goal in. Not floating is also what the schema default
+    /// writes.
     #[test]
-    fn a_goal_arrives_with_no_note() {
+    fn a_goal_arrives_with_no_note_not_floating_and_not_favorited() {
         let db = db::open_in_memory().unwrap();
         let savings = account::insert(&db, "SAV", "Rainy Day", Kind::Cash, 0, None).unwrap();
         let id = insert(&db, &new_goal("Couch", savings, 1_000)).unwrap();
 
-        assert_eq!(get(&db, id).unwrap().unwrap().note, None);
-    }
-
-    /// The state every existing goal is already in, and the one the schema
-    /// default writes.
-    #[test]
-    fn a_goal_arrives_not_floating() {
-        let db = db::open_in_memory().unwrap();
-        let savings = account::insert(&db, "SAV", "Rainy Day", Kind::Cash, 0, None).unwrap();
-        let id = insert(&db, &new_goal("Couch", savings, 1_000)).unwrap();
-
-        assert!(!get(&db, id).unwrap().unwrap().floating);
+        let goal = get(&db, id).unwrap().unwrap();
+        assert_eq!(goal.note, None);
+        assert!(!goal.floating);
+        assert!(!goal.favorite);
     }
 
     /// Eligibility is a policy the owner sets, not a fact about the goal, so
@@ -2689,17 +2682,6 @@ mod tests {
         .unwrap();
 
         assert!(!get(&db, id).unwrap().unwrap().interest_eligible);
-    }
-
-    /// A goal arrives unfavorited: the highlight on the Savings screen is an
-    /// override the owner applies, never a state a goal is imported into.
-    #[test]
-    fn a_goal_is_not_favorited_until_it_is_made_one() {
-        let db = db::open_in_memory().unwrap();
-        let savings = account::insert(&db, "SAV", "Rainy Day", Kind::Cash, 0, None).unwrap();
-        let id = insert(&db, &new_goal("Down Payment", savings, 1_000)).unwrap();
-
-        assert!(!get(&db, id).unwrap().unwrap().favorite);
     }
 
     /// `f` is a toggle, so both directions have to land -- a favorite that
