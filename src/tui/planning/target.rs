@@ -102,6 +102,7 @@ impl Target {
             Target::Bill(_) => bail!("a bill is edited through its form"),
             Target::Split(_) => bail!("a split is edited through its form"),
             Target::GoalsSplit => bail!("the Goals share is computed, not stored"),
+            Target::GoalsOverhead => bail!("the overhead cannot be typed here"),
             // Its name: the goal it fills is chosen from a list, not typed.
             Target::Gate(gate) => crate::gate::rename(db, gate, raw),
             Target::SplitProfile => split_profile::rename(db, split_profile::active(db)?.id, raw),
@@ -123,6 +124,7 @@ impl Target {
             | Target::BillPaymentCap
             | Target::MomAndDadAnnual
             | Target::GoalsFloor
+            | Target::GoalsOverhead
             | Target::PinnedExcess
             | Target::Bill(_) => true,
             Target::PeriodsPerYear
@@ -139,7 +141,7 @@ impl Target {
     pub fn in_split_block(self) -> bool {
         matches!(
             self,
-            Target::SplitProfile | Target::Split(_) | Target::GoalsSplit
+            Target::SplitProfile | Target::Split(_) | Target::GoalsSplit | Target::GoalsOverhead
         )
     }
 }
@@ -194,6 +196,7 @@ mod tests {
             Target::SplitProfile,
             Target::Split(SplitId(1)),
             Target::GoalsSplit,
+            Target::GoalsOverhead,
         ] {
             assert!(t.in_split_block(), "{t:?}");
         }
@@ -512,6 +515,7 @@ mod tests {
             Target::BillPaymentCap,
             Target::MomAndDadAnnual,
             Target::GoalsFloor,
+            Target::GoalsOverhead,
             Target::PinnedExcess,
             Target::Bill(BillId(1)),
         ] {

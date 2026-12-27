@@ -831,7 +831,13 @@ impl App {
                 let target = self.planning.selected_target();
                 let in_split = target.is_some_and(planning_screen::Target::in_split_block);
                 let bill = matches!(target, Some(planning_screen::Target::Bill(_)));
-                let goals = target == Some(planning_screen::Target::GoalsSplit);
+                let goals = matches!(
+                    target,
+                    Some(
+                        planning_screen::Target::GoalsSplit
+                            | planning_screen::Target::GoalsOverhead
+                    )
+                );
                 let drawn = self.planning.message().is_none();
                 vec![
                     ("e", self.planning.selected_editable().is_some() && !goals),

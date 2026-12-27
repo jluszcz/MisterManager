@@ -27,11 +27,10 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent};
 
 /// Which rows `f` counts, for the press that landed on one it does not.
 ///
-/// The list rather than a rule: it is four items long, and an owner who has
+/// The list rather than a rule: it is short, and an owner who has
 /// just pressed the key on the wrong row wants to know where to press it
 /// instead.
-const COUNTABLE_ROWS: &str =
-    "only a bill, the Cap, Mom & Dad's Annual and the Goals Floor count towards Biweekly Expenses";
+const COUNTABLE_ROWS: &str = "only a bill, the Cap, Mom & Dad's Annual and the Goals Floor or Overhead count towards Biweekly Expenses";
 
 impl App {
     pub(super) fn planning_key(&mut self, key: KeyEvent) -> Result<()> {
@@ -57,7 +56,9 @@ impl App {
             KeyCode::Char('d') => match target {
                 Some(Target::SplitProfile) => self.open_split_profile_delete()?,
                 Some(Target::Split(id)) => self.open_split_delete(id)?,
-                Some(Target::GoalsSplit) => self.status = "Goals cannot be deleted".to_string(),
+                Some(Target::GoalsSplit | Target::GoalsOverhead) => {
+                    self.status = "Goals cannot be deleted".to_string()
+                }
                 _ => self.open_bill_delete()?,
             },
             KeyCode::Char('p') => self.pin()?,
