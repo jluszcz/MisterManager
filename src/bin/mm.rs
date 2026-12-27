@@ -40,6 +40,12 @@ impl Cli {
     fn demo(&self) -> bool {
         false
     }
+
+    /// `today`, the day this run works from, unless `--today` pretended it:
+    /// what [`take_snapshot`] may record under.
+    fn real_today(&self, today: NaiveDate) -> Option<NaiveDate> {
+        self.common.today.is_none().then_some(today)
+    }
 }
 
 #[derive(Subcommand)]
@@ -97,7 +103,7 @@ fn main() -> Result<()> {
     // database it was rendered from, never over the real one.
     let scratch_dir = cli.common.scratch_dir(&path);
     let today = cli.common.today_or_local();
-    let real_today = cli.common.today.is_none().then_some(today);
+    let real_today = cli.real_today(today);
 
     let config_path = cli.common.config_path(config::APP)?;
     // Before the TUI opens: a config file that does not parse should say so
@@ -207,29 +213,10 @@ fn main() -> Result<()> {
                 })?
                 .contact
                 .clone();
-            // Uppercased and trimmed where it is typed, the rule the Funds
-            // form's `commit` already answers to: a ticker is the key
-            // `fund_mix` is stored under and none of the three places it is
-            // one folds case, so a row written under `usm` would be a second
-            // composition no holding typed `USM` could ever read. Every
-            // other route into `refresh` reads `holding`, where the form has
-            // already normalised it; this is the one that does not.
-            let tickers = match ticker {
-                Some(ticker) => vec![ticker.trim().to_uppercase()],
-                None => db::holding::tickers(&db)?,
-            };
+            let tickers = tickers_to_refresh(&db, ticker)?;
             let refreshed = mix::refresh(&db, &contact, &tickers)?;
             print_refreshed(&refreshed);
-            // The scriptable route, so a run where nothing succeeded says so
-            // in its exit code as well as on stderr. A partial run still
-            // exits 0 -- some tickers did update, and their compositions are
-            // written.
-            if refreshed.updated.is_empty() && !refreshed.failed.is_empty() {
-                anyhow::bail!(
-                    "no ticker was refreshed: all {} failed",
-                    refreshed.failed.len()
-                );
-            }
+            ensure_any_refreshed(&refreshed)?;
         }
         // Never opens the database: opening creates and seeds a missing
         // file, and a mistyped `--db` would then be uploaded as a backup.
@@ -266,6 +253,35 @@ fn take_snapshot(db: &db::Db, real_today: Option<NaiveDate>) {
     }
 }
 
+/// The tickers one `mm mixes` asks SEC for: the one named, or every one a
+/// holding names.
+///
+/// Uppercased and trimmed where it is typed, the rule the Funds form's
+/// `commit` already answers to: a ticker is the key `fund_mix` is stored
+/// under and none of the three places it is one folds case, so a row written
+/// under `usm` would be a second composition no holding typed `USM` could
+/// ever read. Every other route into `refresh` reads `holding`, where the
+/// form has already normalised it; this is the one that does not.
+fn tickers_to_refresh(db: &db::Db, ticker: Option<String>) -> Result<Vec<String>> {
+    match ticker {
+        Some(ticker) => Ok(vec![ticker.trim().to_uppercase()]),
+        None => db::holding::tickers(db),
+    }
+}
+
+/// `mm mixes` is the scriptable route, so a run where nothing succeeded says
+/// so in its exit code as well as on stderr. A partial run still exits 0 --
+/// some tickers did update, and their compositions are written.
+fn ensure_any_refreshed(refreshed: &mix::Refreshed) -> Result<()> {
+    if refreshed.updated.is_empty() && !refreshed.failed.is_empty() {
+        anyhow::bail!(
+            "no ticker was refreshed: all {} failed",
+            refreshed.failed.len()
+        );
+    }
+    Ok(())
+}
+
 fn print_refreshed(refreshed: &mix::Refreshed) {
     if !refreshed.updated.is_empty() {
         println!("updated {}", refreshed.updated.join(", "));
@@ -300,5 +316,107 @@ fn print_full(report: &import::Full) {
     }
     for line in &report.ledger.undescribed {
         eprintln!("imported without a description: {line}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::Datelike;
+    use mistermanager::calc::Month;
+    use mistermanager::db::account::{self, Kind, TaxTreatment};
+    use mistermanager::db::balance_snapshot;
+    use mistermanager::db::txn::{self, NewTxn};
+    use mistermanager::money::Cents;
+
+    /// The months on record after a run started as `args` takes its snapshot,
+    /// over a ledger whose one row is dated in the month of the day the run
+    /// works from -- so the snapshot has that month alone to write.
+    fn months_recorded_by(args: &[&str]) -> (NaiveDate, Vec<Month>) {
+        let cli = Cli::try_parse_from(args).unwrap();
+        let today = cli.common.today_or_local();
+        let db = db::open_in_memory().unwrap();
+        let account_id = account::insert(&db, "CHK", "Everyday", Kind::Cash, 0, None).unwrap();
+        txn::insert(
+            &db,
+            &NewTxn {
+                date: today.with_day(1).unwrap(),
+                cents: Cents::from_dollars(100),
+                account_id,
+                description: String::new(),
+                recurring_txn_id: None,
+            },
+        )
+        .unwrap();
+
+        take_snapshot(&db, cli.real_today(today));
+
+        let recorded = balance_snapshot::balances(&db).unwrap();
+        (today, recorded.into_iter().map(|r| r.month).collect())
+    }
+
+    #[test]
+    fn a_run_on_the_real_day_records_that_days_month() {
+        let (today, recorded) = months_recorded_by(&["mm"]);
+        assert_eq!(recorded, [Month::of(today)]);
+    }
+
+    #[test]
+    fn a_run_on_a_pretended_day_records_no_month() {
+        let (_, recorded) = months_recorded_by(&["mm", "--today", "2026-08-12"]);
+        assert_eq!(recorded, []);
+    }
+
+    #[test]
+    fn a_ticker_named_on_the_command_line_is_trimmed_and_uppercased() {
+        let db = db::open_in_memory().unwrap();
+        assert_eq!(
+            tickers_to_refresh(&db, Some(" usm ".to_string())).unwrap(),
+            ["USM"]
+        );
+    }
+
+    #[test]
+    fn a_refresh_naming_no_ticker_asks_for_every_one_held() {
+        let db = db::open_in_memory().unwrap();
+        let account_id = account::insert(
+            &db,
+            "BRK",
+            "Holdings",
+            Kind::Investment,
+            0,
+            Some(TaxTreatment::Taxable),
+        )
+        .unwrap();
+        for ticker in ["USM", "ISM"] {
+            db::holding::insert(&db, account_id, ticker, Cents::from_dollars(100)).unwrap();
+        }
+        assert_eq!(tickers_to_refresh(&db, None).unwrap(), ["ISM", "USM"]);
+    }
+
+    fn refreshed(updated: &[&str], failed: &[&str]) -> mix::Refreshed {
+        mix::Refreshed {
+            updated: updated.iter().map(|t| t.to_string()).collect(),
+            failed: failed
+                .iter()
+                .map(|t| (t.to_string(), "no filing".to_string()))
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn a_refresh_in_which_every_ticker_failed_is_an_error_counting_them() {
+        let error = ensure_any_refreshed(&refreshed(&[], &["USM", "ISM"])).unwrap_err();
+        assert_eq!(error.to_string(), "no ticker was refreshed: all 2 failed");
+    }
+
+    #[test]
+    fn a_refresh_in_which_only_some_tickers_failed_succeeds() {
+        ensure_any_refreshed(&refreshed(&["USM"], &["ISM"])).unwrap();
+    }
+
+    #[test]
+    fn a_refresh_with_no_ticker_to_ask_for_succeeds() {
+        ensure_any_refreshed(&refreshed(&[], &[])).unwrap();
     }
 }
