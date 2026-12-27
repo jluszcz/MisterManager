@@ -112,9 +112,9 @@ spends on the allocation it is mostly used for).
 The transfer instructions first — one per destination account — then what a pay period costs, over
 the waterfall that worked them out: the excess, the monthly bill block with its biweekly column, the
 gates, the split — a list of named shares, with `Goals` taking whatever they leave — and where each
-line lands. `↑`/`↓` move between the editable constants and skip everything computed except
-the split's `Goals` row, which is there to add a split from. A percentage takes up to two decimals,
-so the split can be `10.5 / 20.5 / 69`.
+line lands. `↑`/`↓` move between the editable constants and skip everything computed except the
+split's `Goals` row, which is there to add a split from and to put Goals first. A percentage takes
+up to two decimals, so the split can be `10.5 / 20.5 / 69`.
 `e` edits the selected row; on a bill it opens the bill's whole form, label and category included.
 
 A gate fills its goal before the split's shares reach their own lines, and takes no more than the
@@ -144,23 +144,33 @@ import writes the workbook's split into the current profile and leaves the other
 the splits are still the three the workbook has cells for (`Future Housing`, `Retirement` and
 `Investment`). If you have changed that list it keeps yours, and says the percentages were not read.
 
+A profile can also put **Goals first**, for a year when nearly everything you save for has a date.
+`e` on `Goals` asks for an `Overhead`: `Goals` then gets what its goals ask of this paycheck — their
+`$/Pay` — plus the overhead, and the percentages divide only what is left. The overhead lands
+unallocated, to place by hand. `0` puts Goals first with nothing over its asks; clearing the field
+goes back to percentages of everything. On a paycheck too small for both, the splits and the gates
+get nothing. A goal that a split or a gate fills is not among those asking, and the `Goals Floor`
+does not apply. A taxed goal with no tax rate cannot be priced, so a goals-first profile is refused
+until it can be.
+
 `p` pins the excess so the plan stops moving underneath a payday; pressing it again re-pins at
 whatever the excess reads now, and `P` unpins. `Excess (Used)` is an editable constant like any
-other, so a figure typed there pins that instead of the one `p` computed. Neither includes money owed
-back to checking, which is added on top.
+other, so a figure typed there pins that instead of the one `p` computed. Neither includes money
+owed back to checking, which is added on top. A pin also holds what the goals asked, so a
+goals-first plan stays put while the payday is allocated.
 
 `f` counts the selected row towards **biweekly expenses** — a bill at its biweekly figure, the
 bill-payment `Cap` at its own, the `Goals Floor` at the greater of itself and what the goals cost a
-paycheck, `Mom & Dad`'s `Annual` at its share of one paycheck. No other row counts, and the screen
-says so rather than doing nothing if the key is pressed on one. The `Expenses` line under the
-transfers is that total rounded up to a whole hundred, with the year it comes to beside it, and
-every row it counted is dotted. What the goals cost is what each goal the `Goals` line funds still
-lacks, spread over the paychecks until its date or until the end of this month next year, whichever
-is later, so a goal due soon does not swell the year; when that beats the floor, it is drawn beside
-it. If the goals cannot be read — a taxed one with no rate set — only the floor is counted and the
-row says `goals unread`. The total is the owner's own reckoning and nothing reads it back: it moves
-no money, and no figure above it moves when a mark does. An import that replaces the bills clears
-the marks along with them.
+paycheck, a goals-first profile's `Overhead` at itself plus that cost, `Mom & Dad`'s `Annual` at its
+share of one paycheck. No other row counts, and the screen says so rather than doing nothing if the
+key is pressed on one. The `Expenses` line under the transfers is that total rounded up to a whole
+hundred, with the year it comes to beside it, and every row it counted is dotted. What the goals
+cost is what each goal the `Goals` line funds still lacks, spread over the paychecks until its date
+or until the end of this month next year, whichever is later, so a goal due soon does not swell the
+year; when that beats the floor, it is drawn beside it. If the goals cannot be read — a taxed one
+with no rate set — only the floor or the overhead is counted and the row says `goals unread`. The total is the
+owner's own reckoning and nothing reads it back: it moves no money, and no figure above it moves
+when a mark does. An import that replaces the bills clears the marks along with them.
 
 A transfer into a container that owes checking falls by what is owed, on a `Back to Checking` row
 under its lines (left out when it is under a dollar), and `t` clears the debt. The lines and the

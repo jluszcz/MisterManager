@@ -300,6 +300,19 @@ pub fn goals_asks(db: &Db, today: NaiveDate) -> Result<Cents> {
     live_asks(db, today)
 }
 
+/// Refuse to make a profile with this `overhead` the active one while its plan
+/// could not be drawn: Planning shows the reason in place of the plan, and with
+/// it goes the Split block the profile would be changed back from.
+///
+/// The live asks even under a pin, whose frozen ones last only until it is
+/// cleared.
+pub fn ensure_plannable(db: &Db, overhead: Option<Cents>, today: NaiveDate) -> Result<()> {
+    if overhead.is_some() {
+        live_asks(db, today)?;
+    }
+    Ok(())
+}
+
 fn live_asks(db: &Db, today: NaiveDate) -> Result<Cents> {
     let periods = setting::get_or(db, key::PAY_PERIODS_PER_YEAR, 26)?;
     let paydays = crate::recurring_txn::paydays(db, today, periods)?;

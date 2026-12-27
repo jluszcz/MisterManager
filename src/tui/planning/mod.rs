@@ -77,6 +77,11 @@ impl Planning {
             Some(Editable::Constant(Target::Split(_))) => self
                 .editable_at_or_after(was_at + 1)
                 .and_then(|index| self.rows[index].editable),
+            // Only a goals-first profile draws the overhead, and `←`/`→` held
+            // down on it has to go on answering.
+            Some(Editable::Constant(Target::GoalsOverhead)) => {
+                Some(Editable::Constant(Target::GoalsSplit))
+            }
             _ => None,
         };
         self.rows = build(&view)?;

@@ -62,15 +62,25 @@ fn parse_claim(what: &str, raw: &str) -> Result<Cents> {
     Ok(cents)
 }
 
+/// What Goals gets over its asks. A blank is a profile that puts the splits
+/// first, which zero is not.
+fn parse_overhead(raw: &str) -> Result<Option<Cents>> {
+    if raw.trim().is_empty() {
+        return Ok(None);
+    }
+    let cents = parse_whole_amount(raw)?;
+    crate::plan::check_amount("the overhead", cents)?;
+    Ok(Some(cents))
+}
+
 impl Target {
     /// Parse `raw` as this constant expects it and store it.
     ///
     /// The only place a Planning constant is written.
     ///
-    /// `today` is the date a pin is stamped with, and is what the one arm that
-    /// writes two keys needs: the pair moves together, so dating the figure
-    /// belongs beside writing it rather than at the call site. Every other arm
-    /// ignores it.
+    /// `today` is the date a pin is stamped with, and the one an overhead's
+    /// goals are priced on before it is taken: dating the figure belongs beside
+    /// writing it rather than at the call site. Every other arm ignores it.
     pub fn write(self, db: &Db, today: NaiveDate, raw: &str) -> Result<()> {
         match self {
             Target::Target => {
@@ -102,7 +112,11 @@ impl Target {
             Target::Bill(_) => bail!("a bill is edited through its form"),
             Target::Split(_) => bail!("a split is edited through its form"),
             Target::GoalsSplit => bail!("the Goals share is computed, not stored"),
-            Target::GoalsOverhead => bail!("the overhead cannot be typed here"),
+            Target::GoalsOverhead => {
+                let overhead = parse_overhead(raw)?;
+                crate::plan::ensure_plannable(db, overhead, today)?;
+                split_profile::set_goals_overhead(db, split_profile::active(db)?.id, overhead)
+            }
             // Its name: the goal it fills is chosen from a list, not typed.
             Target::Gate(gate) => crate::gate::rename(db, gate, raw),
             Target::SplitProfile => split_profile::rename(db, split_profile::active(db)?.id, raw),
@@ -188,6 +202,28 @@ mod tests {
             .unwrap();
         assert_eq!(split_profile::active(&db).unwrap().name, "Contributing");
         assert!(!Target::SplitProfile.is_money());
+    }
+
+    #[test]
+    fn an_overhead_is_typed_as_whole_dollars_and_cleared_by_a_blank() {
+        let db = db::open_in_memory().unwrap();
+        let today = day(2026, 8, 14);
+        let held = || split_profile::active(&db).unwrap().goals_overhead;
+        for (raw, stored) in [
+            ("200", Some(Cents::from_dollars(200))),
+            ("0", Some(Cents::ZERO)),
+            ("  ", None),
+        ] {
+            Target::GoalsOverhead.write(&db, today, raw).unwrap();
+            assert_eq!(held(), stored, "{raw:?}");
+        }
+        for raw in ["-5", "200.50", "lots"] {
+            assert!(
+                Target::GoalsOverhead.write(&db, today, raw).is_err(),
+                "{raw:?}"
+            );
+            assert_eq!(held(), None, "{raw:?}");
+        }
     }
 
     #[test]

@@ -353,7 +353,7 @@ const PLANNING: [Entry; 10] = [
     Entry {
         key: "e",
         label: Label::Own("edit"),
-        detail: "Edit the selected row: a constant is typed in, a bill or a split opens its form, a destination is chosen from a list, and the Split heading renames the profile. A split's name is shared by every profile, and its percentages may not total over 100. A gate's goal and name are set in the Gates block. A figure typed into Excess (Used) pins it, in whole dollars; what is owed back to checking is added on top.",
+        detail: "Edit the selected row: a constant is typed, a bill or a split opens its form, a destination is chosen from a list, and the Split heading renames the profile. Splits' names are shared by every profile; their percentages may not total over 100. On Goals, an overhead serves Goals its goals' asks and that amount before the splits; blank undoes it. A figure typed into Excess (Used) pins it.",
     },
     Entry {
         key: "a",
@@ -388,7 +388,7 @@ const PLANNING: [Entry; 10] = [
     Entry {
         key: "f",
         label: Label::Own("expense"),
-        detail: "Count the selected row towards Biweekly Expenses, or stop counting it -- a bill at its biweekly figure, the Cap at its own, the Goals Floor or what the goals cost a paycheck if more, Mom & Dad at its share of a paycheck. No other row counts. The Expenses line is their total rounded up to a hundred, with the year beside it; counted rows are dotted. An import that replaces the bills clears the marks.",
+        detail: "Count the selected row towards Biweekly Expenses, or stop counting it -- a bill at its biweekly figure, the Cap at its own, the Goals Floor or what the goals cost if more, the Overhead plus that cost, Mom & Dad at its share of a paycheck. No other row counts. The Expenses line is their total rounded up to a hundred, with the year; counted rows are dotted. An import that replaces the bills clears the marks.",
     },
     Entry {
         key: "←/→",
