@@ -37,8 +37,8 @@
 //! `app::tests::the_app_wide_keys_work_from_every_screen`.
 
 use super::widget;
-use jluszcz_finance_utils::tui::help::footer_items;
 pub(super) use jluszcz_finance_utils::tui::help::{Entry, Label};
+use jluszcz_finance_utils::tui::help::{SEPARATOR, footer};
 use ratatui::Frame;
 use ratatui::text::Line as TextLine;
 use ratatui::widgets::{Block, Clear, Paragraph};
@@ -1282,7 +1282,7 @@ impl Topic {
             .filter(|entry| !omit.contains(&entry.key))
             .copied()
             .collect();
-        footer_items(&[&live]).join(SEPARATOR)
+        footer(&[&live])
     }
 }
 
@@ -1305,9 +1305,6 @@ pub(super) fn chrome() -> String {
         .collect::<Vec<String>>()
         .join(SEPARATOR)
 }
-
-/// What separates one footer item from the next.
-const SEPARATOR: &str = " · ";
 
 /// How wide the panel is drawn, or the terminal less a margin when that is
 /// narrower.
@@ -1450,11 +1447,12 @@ pub(super) fn render(frame: &mut Frame, help: &Help) -> (u16, u16) {
 mod tests {
     use super::*;
     use crate::tui::MIN_WIDTH;
+    use jluszcz_finance_utils::tui::help::footer_items;
 
     /// What a topic's table alone joins to, before its chrome is appended --
     /// the half of `footer_without` these grouping tests are about.
     fn join_footer(entries: &[Entry]) -> String {
-        footer_items(&[entries]).join(SEPARATOR)
+        footer(&[entries])
     }
 
     /// Every topic there is. `SCREENS` stays separate because only those nine

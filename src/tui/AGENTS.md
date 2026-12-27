@@ -274,7 +274,7 @@ or a result would expire on the frame it appeared in.
   no reader for a row's margins. **The worksheet is the one list that draws its own table**: its bar
   follows focus while its marker follows the cursor.
 - **A list scrolls only when the cursor runs out of room, and the draw decides it**
-  (`cursor::viewport_offset`, recorded per frame as a `cursor::Viewport`). No screen keeps a scroll
+  (`cursor::table_state`, recorded per frame as a `cursor::Viewport`). No screen keeps a scroll
   offset of its own. Planning, whose rows are not all selectable, overrides `context_row` and
   `tail_row`. **That a list scrolls at all is said only by the border's scrollbar**, drawn only when
   rows are off screen.
