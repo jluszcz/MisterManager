@@ -1652,6 +1652,24 @@ mod tests {
         assert_eq!(app.planning.selected_target(), Some(Target::GoalsSplit));
     }
 
+    /// Goals leads the block there, so nothing of it follows the last split.
+    #[test]
+    fn deleting_the_last_split_of_a_goals_first_block_leaves_the_cursor_on_goals() {
+        let mut app = planning_app();
+        let profile = split_profile::active(&app.db).unwrap().id;
+        split_profile::set_goals_overhead(&app.db, profile, Some(Cents::ZERO)).unwrap();
+        app.reload().unwrap();
+        press(&mut app, KeyCode::Char('5'));
+        let last = split::list(&app.db).unwrap().last().unwrap().id;
+        select_split(&mut app, Target::Split(last));
+
+        press(&mut app, KeyCode::Char('d'));
+        press(&mut app, KeyCode::Char('y'));
+
+        assert_eq!(split::list(&app.db).unwrap().len(), 2);
+        assert_eq!(app.planning.selected_target(), Some(Target::GoalsSplit));
+    }
+
     #[test]
     fn switching_to_a_goals_first_profile_and_back_restores_the_plan() {
         let mut app = goals_first_beside_default();

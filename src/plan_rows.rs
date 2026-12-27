@@ -239,7 +239,7 @@ pub enum Extra {
     Percent(BasisPoints),
     /// A per-paycheck figure behind the one beside it: what the waterfall
     /// spends on a monthly bill, or what the Expenses line counts in place of
-    /// a Goals Floor the goals have outgrown.
+    /// a Goals Floor the goals have outgrown or on top of an overhead.
     Biweekly(Cents),
     /// Why the figure beside it may be short of what was counted on it, in the
     /// red both sinks keep for a fault.
