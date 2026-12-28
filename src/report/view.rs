@@ -58,6 +58,11 @@ pub enum Block {
     Note {
         text: String,
     },
+    /// A note on the whole tab, drawn below every heading's group: a
+    /// [`Block::Note`] in its place would read as part of the last one.
+    Foot {
+        text: String,
+    },
     Table {
         class: &'static str,
         head: Vec<String>,

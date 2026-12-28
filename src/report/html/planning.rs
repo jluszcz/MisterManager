@@ -137,7 +137,7 @@ pub(super) fn view(planning: &Planning, acc: &mut Accounts) -> TabView {
             let key = all
                 .iter()
                 .any(|row| row.counts_as_expense)
-                .then(|| Block::Note {
+                .then(|| Block::Foot {
                     text: COUNTED_KEY.to_string(),
                 });
             let table = Block::Table {
@@ -308,7 +308,7 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .iter()
-                .filter(|b| b["t"] == "Note")
+                .filter(|b| b["t"] == "Foot")
                 .map(|b| b["text"].clone())
                 .collect::<Vec<_>>()
         };

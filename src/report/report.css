@@ -10,6 +10,7 @@ main{max-width:72rem;margin:0 auto}
 h3{font-size:1.05rem;margin:1.2rem 0 .3rem}
 h4{font-size:.95rem;margin:1rem 0 .3rem}
 p.note{color:var(--mut);font-size:.88rem;margin:.5rem 0}
+p.foot{margin-top:1.5rem}
 .tbl{margin:0 0 1rem}
 
 /* Rows: one grid each, its cells placed by position under the table's class. */

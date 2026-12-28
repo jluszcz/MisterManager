@@ -181,7 +181,7 @@ fn holdings_block(rows: &[Holding]) -> Block {
 /// date, as `tui::fund::Funds::as_of` stamps the screen, because every share
 /// above is only as current as its stalest input. Nothing where no holding
 /// has a filing.
-fn as_of_note(allocation: &Allocation, blocks: &mut Vec<Block>) {
+fn as_of_foot(allocation: &Allocation, blocks: &mut Vec<Block>) {
     let oldest = allocation
         .accounts
         .iter()
@@ -189,7 +189,7 @@ fn as_of_note(allocation: &Allocation, blocks: &mut Vec<Block>) {
         .filter_map(|h| h.as_of)
         .min();
     if let Some(date) = oldest {
-        blocks.push(Block::Note {
+        blocks.push(Block::Foot {
             text: format!("Fund holdings as of {date}"),
         });
     }
@@ -233,7 +233,7 @@ pub(super) fn view(allocation: &Allocation, acc: &mut Accounts) -> TabView {
             }
             blocks.push(holdings_block(&a.holdings));
         }
-        as_of_note(allocation, &mut blocks);
+        as_of_foot(allocation, &mut blocks);
     }
     TabView {
         id: "funds",
@@ -299,7 +299,7 @@ mod tests {
         let drawn = blocks(&snapshot(vec![], 1_000).allocation);
         assert_eq!(
             drawn.last().unwrap(),
-            &json!({"t": "Note", "text": "Fund holdings as of 2026-03-31"})
+            &json!({"t": "Foot", "text": "Fund holdings as of 2026-03-31"})
         );
     }
 
