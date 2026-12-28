@@ -101,15 +101,15 @@ pub struct AccountAllocation {
     pub holdings: Vec<Holding>,
 }
 
-/// One holding, as the Funds tab lists it: `tui::fund::Row`'s columns less
-/// the account, which the section heading already names.
+/// One holding, as the Funds tab reads it. The account is the section
+/// heading's to name.
 pub struct Holding {
     pub ticker: String,
     pub balance: Cents,
     /// The filing this fund's composition was read out of, and `None`
     /// exactly when there is no composition on record -- which is also
-    /// exactly what puts the holding outside the summary above it. One
-    /// column says both because they are one fact.
+    /// exactly what puts the holding outside the summary above it. The tab
+    /// states only the oldest of these, once.
     pub as_of: Option<NaiveDate>,
 }
 

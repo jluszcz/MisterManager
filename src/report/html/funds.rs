@@ -29,8 +29,7 @@ use crate::report::{Allocation, Holding};
 /// the allocation against the age rule, which is these four.
 const SUMMARY_HEADER: [&str; 4] = ["Class", "Target", "Actual", "\u{394}"];
 
-/// The holdings' header: the screen's own wording, three of its six columns
-/// short.
+/// The holdings' header, in the Funds screen's own wording.
 ///
 /// `Account` is the heading above the table, so no column is spent on it.
 /// `Mix` and `Stock%` are one quantity drawn twice -- a bar and the figure
@@ -45,7 +44,7 @@ const SUMMARY_HEADER: [&str; 4] = ["Class", "Target", "Actual", "\u{394}"];
 /// rows below it is the bond fund. That is what the tab costs a reader on a
 /// phone, and it is the price of not having two answers on record to one
 /// question about one fund.
-const HOLDINGS_HEADER: [&str; 3] = ["Ticker", "Balance", "As of"];
+const HOLDINGS_HEADER: [&str; 2] = ["Ticker", "Balance"];
 
 /// Nothing entered: no investment account holds a holding.
 ///
@@ -166,28 +165,33 @@ fn coverage_note(lookthrough: &crate::allocation::Allocation, blocks: &mut Vec<B
     }
 }
 
-/// One account's holdings: the ticker, the balance the owner typed, and the
-/// filing the fund's composition was read out of. The `--` under `As of` is
-/// the whole of what a holding outside the summary gets to say, and it is
-/// enough: no filing on record is exactly what put it there.
+/// One account's holdings: the ticker and the balance the owner typed.
 fn holdings_block(rows: &[Holding]) -> Block {
     Block::Table {
         class: "fh",
         head: HOLDINGS_HEADER.map(str::to_string).to_vec(),
         rows: rows
             .iter()
-            .map(|row| {
-                let as_of = match row.as_of {
-                    Some(date) => date.to_string(),
-                    None => "--".to_string(),
-                };
-                plain_row(vec![
-                    Cell::Text(row.ticker.clone()),
-                    whole(row.balance),
-                    Cell::Text(as_of),
-                ])
-            })
+            .map(|row| plain_row(vec![Cell::Text(row.ticker.clone()), whole(row.balance)]))
             .collect(),
+    }
+}
+
+/// How old the compositions are, once for the whole tab: the *oldest* filing
+/// date, as `tui::fund::Funds::as_of` stamps the screen, because every share
+/// above is only as current as its stalest input. Nothing where no holding
+/// has a filing.
+fn as_of_note(allocation: &Allocation, blocks: &mut Vec<Block>) {
+    let oldest = allocation
+        .accounts
+        .iter()
+        .flat_map(|a| &a.holdings)
+        .filter_map(|h| h.as_of)
+        .min();
+    if let Some(date) = oldest {
+        blocks.push(Block::Note {
+            text: format!("Fund holdings as of {date}"),
+        });
     }
 }
 
@@ -229,6 +233,7 @@ pub(super) fn view(allocation: &Allocation, acc: &mut Accounts) -> TabView {
             }
             blocks.push(holdings_block(&a.holdings));
         }
+        as_of_note(allocation, &mut blocks);
     }
     TabView {
         id: "funds",
@@ -286,11 +291,26 @@ mod tests {
             .iter()
             .find(|b| b["class"] == "fh")
             .expect("no holdings table");
-        assert_eq!(fh["head"], json!(["Ticker", "Balance", "As of"]));
-        assert!(
-            fh["rows"].to_string().contains("\"--\""),
-            "no as-of dash: {fh}"
+        assert_eq!(fh["head"], json!(["Ticker", "Balance"]));
+    }
+
+    #[test]
+    fn the_tab_ends_on_the_oldest_filing_date() {
+        let drawn = blocks(&snapshot(vec![], 1_000).allocation);
+        assert_eq!(
+            drawn.last().unwrap(),
+            &json!({"t": "Note", "text": "Fund holdings as of 2026-03-31"})
         );
+    }
+
+    #[test]
+    fn holdings_with_no_filing_among_them_state_no_date() {
+        let mut a = snapshot(vec![], 1_000).allocation;
+        for h in a.accounts.iter_mut().flat_map(|a| &mut a.holdings) {
+            h.as_of = None;
+        }
+        let drawn = blocks(&a);
+        assert_eq!(drawn.last().unwrap()["class"], "fh", "{drawn:?}");
     }
 
     #[test]

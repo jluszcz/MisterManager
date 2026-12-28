@@ -72,7 +72,8 @@ about a figure, one of them is wrong.
   not compute.
 - **Columns dropped for a phone are ones the screen still answers**: Funds' tax columns and
   `Stock%`, Savings' `$/Pay` — figures spent at the screen rather than read off the page. The
-  holdings table keeps a per-holding `As of`, because its reader cannot press `g`.
+  filing date is one line at the foot of Funds, the oldest across every account, as the screen's
+  title states it.
 - **The report is renamed onto its name, never written to it**, or a sync client uploads a
   half-written page that a phone shows ending mid-table. The temporary file sits in the same
   directory (no cross-filesystem rename), carries the pid (an `mm report --dir` can overlap a quit),

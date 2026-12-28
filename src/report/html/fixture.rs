@@ -232,9 +232,8 @@ struct Held<'a> {
 /// $6,000 of a domestic index fund and $2,000 of an international one in the
 /// first account, $2,000 of a bond index fund in the second, and $1,000 of a
 /// fund nobody has fetched a filing for -- which is what leaves the coverage
-/// line something to say and the holdings table a row to say it on. Over the
-/// $10,000 the three priced holdings come to: 60% U.S. stock, 19%
-/// international stock, 20% U.S. bond and 1% cash.
+/// line something to say. Over the $10,000 the three priced holdings come to:
+/// 60% U.S. stock, 19% international stock, 20% U.S. bond and 1% cash.
 ///
 /// Apportioned rather than written down, here as in the waterfall above: the
 /// shares a hand-built look-through carried would be a set of numbers nothing
