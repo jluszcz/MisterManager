@@ -137,16 +137,15 @@ pub(super) fn view(planning: &Planning, acc: &mut Accounts) -> TabView {
             let key = all
                 .iter()
                 .any(|row| row.counts_as_expense)
-                .then(|| Block::Note {
+                .then(|| Block::Foot {
                     text: COUNTED_KEY.to_string(),
                 });
-            key.into_iter()
-                .chain([Block::Table {
-                    class: "pl",
-                    head: vec![],
-                    rows,
-                }])
-                .collect()
+            let table = Block::Table {
+                class: "pl",
+                head: vec![],
+                rows,
+            };
+            std::iter::once(table).chain(key).collect()
         }
     };
     TabView {
@@ -309,12 +308,18 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .iter()
-                .filter(|b| b["t"] == "Note")
+                .filter(|b| b["t"] == "Foot")
                 .map(|b| b["text"].clone())
                 .collect::<Vec<_>>()
         };
         let marked = resolved(|v| v.expense_constants = vec![crate::plan_rows::Target::GoalsFloor]);
         assert_eq!(notes(&marked), [json!(super::COUNTED_KEY)]);
+        let v = json(&view(&marked, &mut Accounts::new()));
+        assert_eq!(
+            v["blocks"].as_array().unwrap().last().unwrap()["text"],
+            super::COUNTED_KEY,
+            "the key is the tab's footer"
+        );
         assert!(notes(&resolved(|_| {})).is_empty());
     }
 

@@ -363,7 +363,12 @@
     var into = panel;
     var charts = null;
     var groups = el("div", "groups");
+    var feet = [];
     tab.blocks.forEach(function (b) {
+      if (b.t === "Foot") {
+        feet.push(el("p", "note foot", b.text));
+        return;
+      }
       if (b.t === "Heading") {
         into = el("div", "group");
         groups.appendChild(into);
@@ -377,6 +382,9 @@
       (charts || into).appendChild(block(b));
     });
     if (groups.childNodes.length) panel.appendChild(groups);
+    feet.forEach(function (foot) {
+      panel.appendChild(foot);
+    });
   }
 
   D.tabs.forEach(draw);
