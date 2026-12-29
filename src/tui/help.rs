@@ -36,10 +36,12 @@
 //! [`Topic`] fills the left. Their guard is
 //! `app::tests::the_app_wide_keys_work_from_every_screen`.
 
+use super::cursor::Viewport;
 use super::widget;
 pub(super) use jluszcz_finance_utils::tui::help::{Entry, Label};
 use jluszcz_finance_utils::tui::help::{SEPARATOR, footer};
 use ratatui::Frame;
+use ratatui::layout::Margin;
 use ratatui::text::Line as TextLine;
 use ratatui::widgets::{Block, Clear, Paragraph};
 
@@ -1458,6 +1460,9 @@ fn wrap_words(text: &str, width: usize) -> Vec<String> {
 ///
 /// Drawn last of everything, so it sits above an open form rather than under
 /// one.
+///
+/// The border names the scroll keys, and carries the thumb every list does,
+/// only when some of the panel is cut off.
 pub(super) fn render(frame: &mut Frame, help: &Help) -> (u16, u16) {
     let full = frame.area();
     let width = WIDTH.min(full.width.saturating_sub(4));
@@ -1466,16 +1471,30 @@ pub(super) fn render(frame: &mut Frame, help: &Help) -> (u16, u16) {
     let count = lines.len() as u16;
     let height = (count + 2).min(full.height.saturating_sub(2));
     let area = widget::centered(full, width, height);
+    let page = height.saturating_sub(2);
+    let hint = match count > page {
+        true => "↑/↓ scroll · Esc close",
+        false => "Esc close",
+    };
     frame.render_widget(Clear, area);
     frame.render_widget(
         Paragraph::new(lines).scroll((help.offset(), 0)).block(
             Block::bordered()
                 .title(format!("Help · {}", help.topic().title()))
-                .title_bottom("↑/↓ scroll · Esc close"),
+                .title_bottom(hint),
         ),
         area,
     );
-    (count, height.saturating_sub(2))
+    super::render_scrollbar(
+        frame,
+        super::scroll_track(area.inner(Margin::new(1, 1))),
+        usize::from(count),
+        Viewport {
+            height: usize::from(page),
+            offset: usize::from(help.offset()),
+        },
+    );
+    (count, page)
 }
 
 #[cfg(test)]
@@ -2025,6 +2044,29 @@ mod tests {
         help.bottom();
         assert_eq!(help.offset(), 0);
     }
+
+    /// A panel drawn whole has nowhere to scroll to, so naming the keys there
+    /// offers something that does nothing. One row shorter, and both the keys
+    /// and the thumb say there is more.
+    #[test]
+    fn the_panel_offers_to_scroll_only_when_some_of_it_is_cut_off() {
+        use jluszcz_finance_utils::tui::testing::draw_buffer;
+
+        let help = Help::new(Topic::Savings);
+        let lines = wrap(Topic::Savings.keys(), WIDTH - 2).len() as u16;
+        // The panel's own border, and the row it leaves above and below.
+        let whole = lines + 4;
+        for (height, scrolls) in [(whole, false), (whole - 1, true)] {
+            let buffer = draw_buffer(MIN_WIDTH, height, |frame| {
+                render(frame, &help);
+            });
+            let text: String = buffer.content.iter().map(|cell| cell.symbol()).collect();
+            assert!(text.contains("Esc close"), "{height} rows");
+            assert_eq!(text.contains("↑/↓ scroll"), scrolls, "{height} rows");
+            assert_eq!(text.contains('█'), scrolls, "{height} rows");
+        }
+    }
+
     /// The panel is a reference, not an essay: no key gets more than a
     /// glance's worth of it.
     ///
