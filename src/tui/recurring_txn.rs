@@ -9,6 +9,7 @@ use super::cursor::{Cursor, Viewport};
 use super::form::{
     AccountChoice, DateField, Field, Focused, FormFields, Step, next_in, parse_amount, step_index,
 };
+use super::search::{Search, SearchBox};
 use crate::db::RecurringTxnId;
 use crate::db::account::Account;
 use crate::db::recurring_txn::{Cadence, NewRecurringTxn, RecurringTxn};
@@ -60,7 +61,7 @@ pub struct Row {
     /// The furthest-dated ledger row this recurring transaction owns, and
     /// `None` until the first `g` gives it one. The screen shows how far the
     /// rows actually reach rather than the horizon they are allowed to,
-    /// because that is the number `x` moves.
+    /// because that is the number `X` moves.
     pub last_owned: Option<NaiveDate>,
     pub is_paycheck: bool,
     /// How many `txn` rows this recurring transaction owns, at any date.
@@ -70,7 +71,10 @@ pub struct Row {
 
 pub struct RecurringTxns {
     accounts: Vec<Account>,
-    rows: Vec<Row>,
+    all: Vec<Row>,
+    /// Indices into `all`, after the search. Parallel to what is drawn.
+    visible: Vec<usize>,
+    search: SearchBox,
     cursor: Cursor,
 }
 
@@ -78,7 +82,9 @@ impl RecurringTxns {
     pub fn new(accounts: Vec<Account>) -> RecurringTxns {
         RecurringTxns {
             accounts,
-            rows: Vec::new(),
+            all: Vec::new(),
+            visible: Vec::new(),
+            search: SearchBox::new(),
             cursor: Cursor::new(),
         }
     }
@@ -95,7 +101,7 @@ impl RecurringTxns {
         last_owned: HashMap<RecurringTxnId, NaiveDate>,
     ) {
         let selected = self.selected().map(|r| r.recurring_txn_id);
-        self.rows = txns
+        self.all = txns
             .into_iter()
             .map(|txn| Row {
                 account: super::Account::coded(&self.accounts, txn.account_id),
@@ -121,30 +127,39 @@ impl RecurringTxns {
             .collect();
         // Soonest first; a row with nothing ahead of it sorts last. The sort
         // is stable, so ties keep the order they were entered in.
-        self.rows
+        self.all
             .sort_by_key(|r| (r.next_owned.is_none(), r.next_owned));
-        self.cursor.clamp(self.rows.len());
-        // By id rather than by index: a `g`, `x` or edit moves a row's `Next`
+        self.refilter();
+        // By id rather than by index: a `g`, `X` or edit moves a row's `Next`
         // and so its place, and the index the cursor held would name
-        // whichever recurring transaction took it -- the next `d` or `P`
+        // whichever recurring transaction took it -- the next `d` or `p`
         // acting on a row the owner never chose.
-        if let Some(index) =
-            selected.and_then(|id| self.rows.iter().position(|r| r.recurring_txn_id == id))
-        {
+        if let Some(index) = selected.and_then(|id| {
+            self.visible
+                .iter()
+                .position(|i| self.all[*i].recurring_txn_id == id)
+        }) {
             self.cursor.select(index);
         }
     }
 
-    pub fn rows(&self) -> &[Row] {
-        &self.rows
+    /// The rows the search left, in list order.
+    pub fn rows(&self) -> Vec<&Row> {
+        self.visible.iter().map(|i| &self.all[*i]).collect()
     }
 
     pub fn selected(&self) -> Option<&Row> {
-        self.rows.get(self.cursor.index())
+        self.visible.get(self.cursor.index()).map(|i| &self.all[*i])
     }
 
+    /// The needle is named beside the count because a kept search leaves the
+    /// box shut, and nothing else on screen would say the list is narrowed.
     pub fn title(&self) -> String {
-        format!("Recurring Transactions · {}", self.rows.len())
+        let title = format!("Recurring Transactions · {}", self.visible.len());
+        match self.search() {
+            "" => title,
+            needle => format!("{title} · /{needle}"),
+        }
     }
 
     /// How wide the Account column has to be: its header, or the widest label
@@ -153,9 +168,10 @@ impl RecurringTxns {
     /// Derived rather than fixed, because a code is not the only thing that
     /// column holds. A row whose code names two accounts falls back to
     /// `Name — Kind`, and a width chosen for a code would truncate exactly
-    /// the label that exists to say more than one.
+    /// the label that exists to say more than one. Over every row rather than
+    /// the visible ones, so the columns hold still while a needle is typed.
     pub fn acct_width(&self) -> u16 {
-        self.rows
+        self.all
             .iter()
             .fold(ACCT_HEADER.chars().count(), |widest, r| {
                 widest.max(label_line(&acct_label(r)).width())
@@ -163,7 +179,31 @@ impl RecurringTxns {
     }
 }
 
-impl_scroll!(RecurringTxns, rows);
+impl Search for RecurringTxns {
+    fn search_box(&self) -> &SearchBox {
+        &self.search
+    }
+
+    fn search_box_mut(&mut self) -> &mut SearchBox {
+        &mut self.search
+    }
+
+    /// A row answers to its description and its amount, as the ledger rows it
+    /// writes do.
+    fn refilter(&mut self) {
+        let matcher = self.matcher();
+        self.visible = self
+            .all
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| matcher.matches(&row.description, &[row.cents]))
+            .map(|(i, _)| i)
+            .collect();
+        self.cursor.clamp(self.visible.len());
+    }
+}
+
+impl_scroll!(RecurringTxns, visible);
 
 /// What the Account column draws: the account, or a transfer's two.
 fn acct_label(row: &Row) -> Label {
@@ -218,7 +258,7 @@ impl RecurringTxnField {
 /// would refuse is representable.
 ///
 /// `is_paycheck` is not a field: at most one recurring transaction carries it,
-/// and `P` is where it moves.
+/// and `p` is where it moves.
 ///
 /// `To` is what makes it a transfer: `—`, its first position, is an ordinary
 /// recurring transaction written to `Account`; an account there moves the
@@ -455,7 +495,7 @@ impl FormFields for RecurringTxnForm {
     }
 }
 
-/// The one field of the `x` form.
+/// The one field of the `X` form.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum ExtendField {
     Until,
@@ -471,7 +511,7 @@ impl ExtendField {
     }
 }
 
-/// `x`: the date every recurring transaction still running is written out
+/// `X`: the date every recurring transaction still running is written out
 /// to. `crate::recurring_txn::extend_all` is what it is committed through,
 /// and where the refusals live.
 #[derive(Debug)]
@@ -682,7 +722,7 @@ mod tests {
     }
 
     /// The column says how far the ledger actually carries each recurring
-    /// transaction, which is the number `x` moves. A recurring transaction
+    /// transaction, which is the number `X` moves. A recurring transaction
     /// that has never been regenerated owns no rows and so has no last date.
     #[test]
     fn each_row_carries_the_last_date_its_rule_reaches() {
@@ -829,7 +869,7 @@ mod tests {
     }
 
     /// `d` releases rows rather than deleting them, so a cursor left past the
-    /// end would make `g`, `P` and `d` act on nothing -- or on whatever later
+    /// end would make `g`, `p` and `d` act on nothing -- or on whatever later
     /// lands at that index.
     #[test]
     fn a_shrinking_list_moves_the_selection_into_bounds() {

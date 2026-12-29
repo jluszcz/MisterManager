@@ -22,8 +22,8 @@ item and named here, never restated.
 |---|---|
 | `a` / `e` / `d` | add, edit, delete — the selected row, or the thing the screen is about |
 | `t` | move money from one place to another: between accounts on the ledgers and on Planning, between two goals of one container on Savings |
-| `p` | pay a card on the ledgers, pin a plan on Planning — unrelated actions, so the letter is free to serve both |
-| `P` | unpin a plan on Planning, mark the paycheck on Recurring Txns — likewise |
+| `p` | pay: a card on Credit, into the selected goal on Savings. Unrelatedly, pin a plan on Planning and mark the paycheck on Recurring Txns |
+| `P` | open a whole payday on Savings, unpin a plan on Planning |
 | `f` | the owner's own mark on the selected row: a favorite on Savings, a biweekly expense on Planning |
 | `F` | narrow to the rows `f` has marked, on Savings |
 | `r` | reconcile the ledgers' filtered account against a statement |
@@ -38,8 +38,9 @@ item and named here, never restated.
 | `Enter` | open a list's choice, or the long form of something the screen only had a cell for |
 | `0`-`9`, `q`, `?`/`F1` | switch screens, quit, open Help — answered in `App::dispatch` above every screen, so no screen table names them |
 
-A capital is the same verb on a wider or a second object: `A` opens a whole payday where `a`
-allocates one goal, `G` regenerates every recurring transaction where `g` regenerates one, and on
+A capital is the same verb on a wider or a second object: `P` opens a whole payday where `p` pays
+into one goal, `G` regenerates every recurring transaction where `g` regenerates one, and `X` extends
+them all, a capital though there is no `x`. On
 Funds `g`/`G` refresh one fund's or every fund's composition. `G` on Funds means every ticker any
 holding names, not the rows the filters left standing (`app::funds::refresh_every_mix`).
 
@@ -49,7 +50,10 @@ screen. Either way the divergence is written down *here*, not in that key's `hel
 the panel answers "what does this key do", and `help::tests::no_panel_entry_runs_longer_than_a_glance`
 holds the split up. The divergences so far:
 
-- **`n` creates a goal on Savings**, because `a` there is the allocation the screen is mostly used for.
+- **`t` and `p` open one form on each ledger** — a transfer on Cash, a payment on Credit — so neither
+  key is dead on either, and `App::idle_keys` has each footer name the one that says which. The cost
+  is that a card is paid from Credit alone: Cash's form is `txn::insert_transfer`, which spends
+  nothing from the Bill Payments goal.
 - **`l` links a recurring-goal entry to an existing goal** — no relative elsewhere.
 - **`i` on Funds overrides the Fund source's amount** — *investment*; `e` is the selected holding's,
   and `i` on Savings (interest) is an unrelated action on another screen.
@@ -61,7 +65,8 @@ holds the split up. The divergences so far:
 - **`P` is the inverse of `p` on Planning**, not "the same verb, wider" — see the pin below.
 - **There is no `E`** anywhere: a bill on Planning and a holding on Funds each open one form over all
   their fields.
-- **No `d` on Accounts**: deleting an account would orphan every row pointing at it, and the next
+- **`d` on Accounts and on Savings only names `c`**, and is in no footer. A goal is ended, since its
+  value has to go somewhere; deleting an account would orphan every row pointing at it, and the next
   import would put a sheet's account straight back. `c` archives instead, the letter that closes a
   goal, and the same press brings the account back.
 - **No move key on Funds**: a fund's place in the list is entry order, not an arrangement worth
@@ -228,9 +233,9 @@ or a result would expire on the frame it appeared in.
   - `[`/`]` reach a date *field* only; elsewhere the bracket is an ordinary character, so
     `FormFields::step_month` reports whether it stepped.
 - **A date field entering something new opens on today**, with these exceptions:
-  - `a`, `t` and `p` on a ledger open on the date the last row *added* this session was written for
+  - `a` and the money form on a ledger open on the date the last row *added* this session was written for
     (`App::entry_date`) — entering a statement is a run of rows on a few days. Only an add writes it.
-    `p` defers to the card's own cycle first (`transfer::next_payments`). **The confirmation always
+    A payment defers to the card's own cycle first (`transfer::next_payments`). **The confirmation always
     names the date**, because the form opens past the date field and a stale prefill is otherwise
     invisible.
   - A new goal's date opens on the first of next month: a goal date is a deadline.
@@ -251,13 +256,13 @@ or a result would expire on the frame it appeared in.
   rank by account, then kind, then anywhere (`AccountChoice::scope`). `TransferForm` takes no account
   from a suggestion.
 - **`t` and `p` open `From` on `default_source::Source`'s account, and `t` opens `To` off it** so it
-  never opens on a transfer to itself. `p` on the Credit ledger opens `To` on the filtered card. An
+  never opens on a transfer to itself. A payment opens `To` on the filtered card. An
   unset or gone key falls back to the head of the list — a prefill, not a resolution.
   `TransferForm::title` says which of the two is open.
 - **Every form draws through `widget::render_fields`, and every form over a field enum through
   `widget::field_stack`.** The Accounts form (its tinted `Color` field), `ValueForm` and `t`'s
   confirmation are outside the second, and the goal
-  form outside both: it is drawn in two columns, inside the goal panel and alone for `n`.
+  form outside both: it is drawn in two columns, inside the goal panel and alone for `a`.
 - **Every confirmation is `Modal::Confirm`, and every single-field edit is `Modal::Value`**; the
   variant (`action`, `ValueTarget`) carries what differs. Variants rather than closures so the write
   stays an exhaustive match. A confirm's write runs while it is still up, so a refusal leaves the
@@ -280,7 +285,7 @@ or a result would expire on the frame it appeared in.
   rows are off screen.
 - **The `/` box is one implementation; `refilter` is where a screen says what narrowing means.** It
   is a required method, so a screen cannot forget to narrow. **`Esc` clears a kept filter before it
-  means anything else** (`search::escape_kept_filter`), on all seven `/` screens.
+  means anything else** (`search::escape_kept_filter`), on every `/` screen.
 - **A needle matches a row's text and the figures the row is about** (`search::Matcher`,
   `searchable_amount`), and each screen chooses which figures: never a derived readout (it narrows
   through a column nobody searched), the worksheet's *current* amount, a ledger's amount as stored,
@@ -494,12 +499,13 @@ or a result would expire on the frame it appeared in.
   over all rows and is dropped under any filter** — a total over all rows beside a filter hiding
   most of them answers nothing. The totals are computed in `set_entries`, because the spread can
   fail and a border title cannot report it.
-- **A goal's container is chosen once and never again**, so `n`'s border names it and the form
+- **A goal's container is chosen once and never again**, so `a`'s border names it and the form
   carries the id rather than re-reading it at commit.
 - **The picker (`s`) ticks what the screen shows and lists everything**, ticked first; an entry with
   an open goal is unticked but not refused, since a second open goal is legitimate. A created goal is
   dated a year past the next occurrence (a reseed, not a catch-up); `Biennial` skips a year when this
-  year's round already exists, closed rounds counting.
+  year's round already exists, closed rounds counting. **Its `/` narrows the view and not the ticks**:
+  `Enter` creates a ticked entry the search hides, which is why the border counts them.
 - **`l` links an entry to a goal it did not create**, offering goals from every container (a link
   moves no money). Existing links come first and `Enter` on one does nothing, so a reflexive `Enter`
   is safe; `u` undoes. Name similarity only orders the list — what is stored is the id.
@@ -511,7 +517,7 @@ or a result would expire on the frame it appeared in.
   allocations carry no `edited` flag, so `U` deletes a corrected row with its batch; and correcting
   an `Interest` row moves the weights the next `manual` prefill opens with. **It offers no way to
   re-point a row** — across containers would cross the `move_value` boundary.
-- **The worksheet has no Note field**: one write path for `A` and `i`, described by `BatchKind::note`.
+- **The worksheet has no Note field**: one write path for `P` and `i`, described by `BatchKind::note`.
 - **The worksheet's cursor and focus are two marks**: `> ` is the line cursor under every focus; the
   reversed bar is `Focus::Lines` only, since a bar on a goal while digits go to the amount reads
   wrong.

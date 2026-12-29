@@ -1,11 +1,12 @@
 //! Which account a money form's `From` opens on, and the two forms that have
 //! one.
 //!
-//! `t` and `p` both move cash out of an account the owner holds. Opening on
-//! whichever account sorts first would not do: on the cash ledger that is
-//! also the account the `To` selector opens on, so `t` would open on a transfer
-//! from an account to itself -- a form whose first two fields are a
-//! contradiction the owner has to notice and undo.
+//! A transfer (`t`, on Cash) and a payment (`p`, on Credit) both move cash out
+//! of an account the owner holds. Opening on whichever account sorts first
+//! would not do: on the cash ledger that is also the account the `To` selector
+//! opens on, so `t` would open on a transfer from an account to itself -- a
+//! form whose first two fields are a contradiction the owner has to notice and
+//! undo.
 //!
 //! Which account each starts from is a fact about how the owner banks rather
 //! than anything the workbook carries -- no cell names it, the same as the
@@ -25,7 +26,7 @@ use crate::db::setting::Key;
 pub enum Source {
     /// `t` on the cash ledger: the account a transfer leaves.
     Transfer,
-    /// `p` on either ledger: the account a card is paid from.
+    /// `p` on the credit ledger: the account a card is paid from.
     Payment,
 }
 

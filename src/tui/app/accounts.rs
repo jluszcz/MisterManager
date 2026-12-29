@@ -145,6 +145,9 @@ impl App {
             KeyCode::Char('a') => self.modal = Some(Modal::Account(AccountForm::add())),
             KeyCode::Char('e') => self.open_account_edit()?,
             KeyCode::Char('c') => self.toggle_archived()?,
+            KeyCode::Char('d') => {
+                self.status = "an account is archived, not deleted · c archives it".to_string()
+            }
             _ => {}
         }
         Ok(())
@@ -1448,5 +1451,17 @@ mod tests {
         press(&mut app, KeyCode::Char('7'));
         press(&mut app, KeyCode::Tab);
         assert_ne!(app.funds.filter_account(), Some(ids[0].id));
+    }
+
+    #[test]
+    fn d_points_at_the_key_that_archives_an_account() {
+        let mut app = app();
+        press(&mut app, KeyCode::Char('0'));
+        press(&mut app, KeyCode::Char('d'));
+        assert!(app.modal.is_none());
+        assert_eq!(
+            app.status,
+            "an account is archived, not deleted · c archives it"
+        );
     }
 }

@@ -420,13 +420,13 @@ pub struct TransferForm {
 }
 
 impl TransferForm {
-    /// `t`: cash to any other account, prefilled `Transfer`.
+    /// The Cash ledger's: cash to any other account, prefilled `Transfer`.
     ///
     /// The source is restricted to cash even though `insert_transfer` signs
     /// each leg from its own account's kind. Money moving *out* of a
     /// card is a cash advance or a balance transfer — real things, but ones
     /// the owner records as such rather than stumbling into from the general
-    /// transfer key. Keeping the source cash-only means every `t` reads the
+    /// transfer key. Keeping the source cash-only means every transfer reads the
     /// same way: something left an account you hold and arrived somewhere
     /// else.
     ///
@@ -477,12 +477,12 @@ impl TransferForm {
         })
     }
 
-    /// `p`: cash to a card, prefilled `<CODE> Payment`.
+    /// The Credit ledger's: cash to a card, prefilled `<CODE> Payment`.
     ///
     /// The destination is restricted to credit accounts and the source to
     /// cash: a "payment" means cash settling a card, and a card-to-card move
     /// is a balance transfer, which is a different thing the owner should not
-    /// reach by pressing `p`.
+    /// reach from the payment form.
     ///
     /// `default_from` is [`crate::default_source::Source::Payment`]'s
     /// account, and `default_to` the card the Credit ledger is filtered to.
@@ -580,9 +580,9 @@ impl TransferForm {
         self.description.value()
     }
 
-    /// Whether `p` opened the form, which is what decides that committing it
-    /// may spend from the Bill Payments goal: `t` moves money, and a `t` to
-    /// a card is the owner choosing not to call it a payment.
+    /// Whether this is the payment form, which is what decides that committing
+    /// it may spend from the Bill Payments goal: a transfer to a card is the
+    /// owner choosing not to call it a payment.
     pub fn is_payment(&self) -> bool {
         self.kind == TransferKind::Payment
     }

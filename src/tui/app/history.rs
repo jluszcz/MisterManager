@@ -102,7 +102,7 @@ impl App {
         Ok(())
     }
 
-    /// `e`: the row under the cursor, in the form `a` on Savings already
+    /// `e`: the row under the cursor, in the form `p` on Savings already
     /// writes with.
     fn begin_history_edit(&mut self) -> Result<()> {
         let Some(Modal::History(history)) = &self.modal else {
@@ -117,7 +117,7 @@ impl App {
             history.container_name().to_string(),
         );
         // The pot `/N` divides, snapshotted as it stands now -- the same
-        // figure and the same rule as `a`. The row's own current amount is
+        // figure and the same rule as `p`. The row's own current amount is
         // **not** folded back into it, so `/2` while editing means half of
         // what is unallocated right now rather than half of a pot that
         // includes the row being edited.
@@ -409,7 +409,7 @@ mod tests {
     fn a_goal_with_no_allocations_still_opens_a_history() {
         let mut app = app();
         press(&mut app, KeyCode::Char('4'));
-        press(&mut app, KeyCode::Char('n'));
+        press(&mut app, KeyCode::Char('a'));
         type_str(&mut app, "Skis");
         walk_until!(
             matches!(app.modal, Some(Modal::Goal(ref f)) if f.focus

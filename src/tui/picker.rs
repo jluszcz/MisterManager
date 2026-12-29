@@ -16,14 +16,21 @@
 //! are the ones the list opens on. Neither is narrowing -- every entry is
 //! listed either way -- so a preselection is a starting point the list can be
 //! scrolled out of rather than a cage.
+//!
+//! `/` does narrow, and a tick it hides still stands: the ticks belong to the
+//! entries, so several can be found and ticked one search at a time. The
+//! border counts every tick, hidden ones included, since `Enter` creates them
+//! all.
 
 use super::cursor::{Cursor, Viewport};
+use super::search::{self, Search, SearchBox};
 use super::{Account, Label};
 use crate::db::recurring_goal::{Cadence, Entry};
 use crate::db::{AccountId, RecurringGoalId};
 use anyhow::{Context, Result};
 use chrono::{Datelike, Months, NaiveDate};
 use jluszcz_finance_utils::impl_scroll;
+use ratatui::text::{Line as TextLine, Span};
 use std::collections::{HashMap, HashSet};
 
 /// The first of `month`, this year if `today` falls in or before that month
@@ -88,6 +95,9 @@ pub struct Picker {
     /// Parallel to `entries`, so the order the list shows is the order the
     /// goals are created in.
     selected: Vec<bool>,
+    /// Indices into `entries`, after the search. Parallel to what is drawn.
+    visible: Vec<usize>,
+    search: SearchBox,
     cursor: Cursor,
     container: Account,
 }
@@ -112,18 +122,23 @@ impl Picker {
         entries.extend(rest);
         let selected = (0..entries.len()).map(|i| i < boundary).collect();
         let (entries, dates) = entries.into_iter().unzip();
-        Picker {
+        let mut picker = Picker {
             entries,
             dates,
             open_counts,
             selected,
+            visible: Vec::new(),
+            search: SearchBox::new(),
             cursor: Cursor::new(),
             container,
-        }
+        };
+        picker.refilter();
+        picker
     }
 
-    pub fn entries(&self) -> &[Entry] {
-        &self.entries
+    /// The entries the search left, in list order.
+    pub fn entries(&self) -> Vec<&Entry> {
+        self.visible.iter().map(|i| &self.entries[*i]).collect()
     }
 
     pub fn container(&self) -> AccountId {
@@ -134,13 +149,14 @@ impl Picker {
         self.open_counts.get(&id).copied().unwrap_or(0)
     }
 
-    pub fn is_selected(&self, index: usize) -> bool {
-        self.selected.get(index).copied().unwrap_or(false)
+    /// Whether the entry drawn on `row` is ticked.
+    pub fn is_selected(&self, row: usize) -> bool {
+        self.visible.get(row).is_some_and(|i| self.selected[*i])
     }
 
     pub fn toggle(&mut self) {
-        if let Some(selected) = self.selected.get_mut(self.cursor.index()) {
-            *selected = !*selected;
+        if let Some(&i) = self.visible.get(self.cursor.index()) {
+            self.selected[i] = !self.selected[i];
         }
     }
 
@@ -148,11 +164,13 @@ impl Picker {
         self.selected.iter().filter(|s| **s).count()
     }
 
-    pub fn goal_date(&self, index: usize) -> Option<NaiveDate> {
-        self.dates.get(index).copied()
+    /// The date the goal from the entry drawn on `row` would take.
+    pub fn goal_date(&self, row: usize) -> Option<NaiveDate> {
+        self.visible.get(row).map(|i| self.dates[*i])
     }
 
-    /// Every ticked entry, beside the date its goal is created with.
+    /// Every ticked entry, whether or not the search shows it, beside the
+    /// date its goal is created with.
     pub fn chosen(&self) -> Vec<(&Entry, NaiveDate)> {
         self.entries
             .iter()
@@ -165,15 +183,62 @@ impl Picker {
 
     pub fn title(&self) -> Label {
         Label::plain(format!(
-            "Recurring goals — {} selected · Space toggles · Enter creates in ",
+            "Recurring goals — {} selected · / search · Space toggles · Enter creates in ",
             self.selected_count()
         ))
         .account(self.container.clone())
         .text(" · Esc cancel")
     }
+
+    /// The border as drawn: [`Picker::title`], or the needle and what the
+    /// keys do to it while a search narrows the list -- this modal has no
+    /// footer to carry the box.
+    fn border(&self) -> TextLine<'static> {
+        if !self.is_searching() && self.search().is_empty() {
+            return label_line(&self.title());
+        }
+        let mut spans = vec![Span::raw(format!(
+            "Recurring goals — {} selected · /",
+            self.selected_count()
+        ))];
+        spans.extend(search::search_spans(self));
+        if self.is_searching() {
+            spans.push(Span::raw(" · Enter to keep · Esc to clear"));
+        } else {
+            let keys = Label::plain(" · Space toggles · Enter creates in ")
+                .account(self.container.clone())
+                .text(" · Esc clear");
+            spans.extend(label_line(&keys).spans);
+        }
+        TextLine::from(spans)
+    }
 }
 
-impl_scroll!(Picker, entries);
+impl Search for Picker {
+    fn search_box(&self) -> &SearchBox {
+        &self.search
+    }
+
+    fn search_box_mut(&mut self) -> &mut SearchBox {
+        &mut self.search
+    }
+
+    /// By name or base, as the Recurring Goals screen behind it searches the
+    /// same entries.
+    fn refilter(&mut self) {
+        let matcher = self.matcher();
+        self.visible = self
+            .entries
+            .iter()
+            .enumerate()
+            .filter(|(_, entry)| matcher.matches(&entry.name, &[entry.base_cents]))
+            .map(|(i, _)| i)
+            .collect();
+        self.cursor.clamp(self.visible.len());
+    }
+}
+
+impl_scroll!(Picker, visible);
 
 use super::widget::centered;
 use super::{Chrome, amount, label_line, month_name, render_table};
@@ -189,11 +254,11 @@ pub(super) fn render(frame: &mut Frame, picker: &Picker) -> Viewport {
     // land in -- the one thing on screen that is not otherwise visible.
     let area = centered(
         frame.area(),
-        76,
+        110,
         frame.area().height.saturating_sub(4).max(8),
     );
     frame.render_widget(Clear, area);
-    frame.render_widget(Block::bordered().title(label_line(&picker.title())), area);
+    frame.render_widget(Block::bordered().title(picker.border()), area);
     let inner = area.inner(ratatui::layout::Margin::new(1, 1));
 
     let rows: Vec<Row> = picker
@@ -356,7 +421,7 @@ mod tests {
             &HashSet::new(),
             Account::named(&accounts(), AccountId(1)),
         );
-        let buffer = draw_buffer(80, 20, |frame| {
+        let buffer = draw_buffer(crate::tui::MIN_WIDTH, 20, |frame| {
             render(frame, &picker);
         });
         let text: String = buffer.content.iter().map(|cell| cell.symbol()).collect();
@@ -474,7 +539,7 @@ mod tests {
             &HashSet::new(),
             Account::named(&accounts(), AccountId(2)),
         );
-        let buffer = draw_buffer(80, 20, |frame| {
+        let buffer = draw_buffer(crate::tui::MIN_WIDTH, 20, |frame| {
             render(frame, &picker);
         });
         let text: String = buffer.content.iter().map(|cell| cell.symbol()).collect();

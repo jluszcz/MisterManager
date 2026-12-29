@@ -164,6 +164,10 @@ pub(super) enum Topic {
     DestinationSearch,
     /// `/` inside the link list.
     LinkSearch,
+    /// `/` inside the recurring goal picker.
+    PickerSearch,
+    /// `/` on the Recurring Transactions screen.
+    RecurringTxnsSearch,
     Worksheet,
     Picker,
     /// `e` on a Planning destination row: the places one line could be
@@ -241,12 +245,12 @@ const LEDGER: [Entry; 11] = [
     Entry {
         key: "t",
         label: Label::Shared("money"),
-        detail: "Move money out of a cash account and into any other account, opening on the same date 'a' does, and on the default transfer account if screen 0 names one. Cash ledger only.",
+        detail: "On Cash, move money out of a cash account and into any other account, opening on the same date 'a' does, and on the default transfer account if screen 0 names one. On Credit, the same as 'p'.",
     },
     Entry {
         key: "p",
         label: Label::Shared("money"),
-        detail: "Pay a credit card from a cash account, writing both sides. Opens on the same date 'a' does, and on the default payment account if screen 0 names one.",
+        detail: "On Credit, pay a card from a cash account, writing both sides. Opens on the card's next due day, or the date 'a' opens on for a card never paid, and on the default payment account if screen 0 names one. On Cash, the same as 't'.",
     },
     Entry {
         key: "e",
@@ -260,12 +264,12 @@ const LEDGER: [Entry; 11] = [
     },
     Entry {
         key: "r",
-        label: Label::Own("target"),
+        label: Label::Own("reconcile"),
         detail: "Reconcile the filtered account against a statement: type the balance it should hold, and the border carries it beside today's figure with the difference after it. Needs an account filter. An empty field clears it, Esc leaves it alone, and nothing is saved.",
     },
 ];
 
-const SAVINGS: [Entry; 17] = [
+const SAVINGS: [Entry; 18] = [
     filter_entry(
         ACCOUNT_FILTER,
         "Cycle the container filter: All, then one entry per account that holds goals.",
@@ -288,12 +292,12 @@ const SAVINGS: [Entry; 17] = [
         "Filter goals by name, balance or target as you type -- 1234 finds a goal at $1,234.56. The % and $/Pay columns are derived and are not searched. Enter keeps the filter and leaves the box; Esc clears it.",
     ),
     Entry {
-        key: "a",
+        key: "p",
         label: Label::Shared("money"),
-        detail: "Allocate cash to the selected goal. One row, written as its own batch.",
+        detail: "Pay into the selected goal: allocate cash to it. One row, written as its own batch.",
     },
     Entry {
-        key: "A",
+        key: "P",
         label: Label::Shared("money"),
         detail: "Open a payday worksheet for the container, prefilled from per-paycheck. One commit is one batch, so a fumbled payday is one undo. Payday means running it once per container.",
     },
@@ -313,7 +317,7 @@ const SAVINGS: [Entry; 17] = [
         detail: "Undo the most recent batch by insert order. Never an Import batch: that one holds every opening balance in the database. Closing a goal is a batch too, and undoing it reopens the goal with its value. Refused once a goal the batch moved money for has closed, or once a payday has repaid any of a goal sent back to checking.",
     },
     Entry {
-        key: "n",
+        key: "a",
         label: Label::Shared("goal"),
         detail: "Create a goal from scratch -- a name, a target and a date -- in the container Tab names. Goals created from recurring goal entries are 's' on screen 6.",
     },
@@ -346,6 +350,12 @@ const SAVINGS: [Entry; 17] = [
         key: "⇧↑↓",
         label: Label::Shared("goal"),
         detail: "Move the selected goal one place in its container's manual order. Only the undated goals are ordered by hand -- a dated goal takes its place from its date. Refused while a search is narrowing the list.",
+    },
+    // Last, because a hidden entry inside the run above would split it.
+    Entry {
+        key: "d",
+        label: Label::Hidden,
+        detail: "Deletes nothing: a goal is ended with 'c', which says where its value goes.",
     },
 ];
 
@@ -469,11 +479,11 @@ const ACCOUNT_EDIT: &str = "Edit the selected account: its name, color and band;
 #[cfg(not(feature = "import"))]
 const ACCOUNT_EDIT: &str = "Edit the selected account: its name, its color, its Overview band, and -- for a cash account -- how an interest posting is divided, which block of the Savings sheet it is the container for, and whether 't' and 'p' open on it; for an investment account, its tax treatment and tax-free part, whether it is retirement, and whether the Fund source buys into it. The code and the kind are set by 'a', not here.";
 
-/// Four keys, and no `d`. An account is created here or by the workbook
+/// `d` only points at `c`. An account is created here or by the workbook
 /// naming it, and deleting one would orphan every transaction, goal and
 /// recurring rule pointing at it -- and the next import would put a sheet's
 /// account straight back. `c` is what retires one.
-const ACCOUNTS: [Entry; 4] = [
+const ACCOUNTS: [Entry; 5] = [
     Entry {
         key: "a",
         label: Label::Own("add"),
@@ -488,6 +498,11 @@ const ACCOUNTS: [Entry; 4] = [
         key: "c",
         label: Label::Own("archive"),
         detail: "Archive the selected account, or bring an archived one back. It leaves the Overview and every form; its past rows stay on the ledgers and can no longer be changed. Refused, with the reasons, while it holds a balance or anything still uses it.",
+    },
+    Entry {
+        key: "d",
+        label: Label::Hidden,
+        detail: "Deletes nothing: an account is archived with 'c', which keeps its past rows.",
     },
     Entry {
         key: "⇧↑↓",
@@ -546,7 +561,12 @@ const RETIREMENT: [Entry; 6] = [
 /// `month` exempts exactly this label and no other.
 const GRAPH_START: &str = "graph start";
 
-const RECURRING_TXNS: [Entry; 7] = [
+const RECURRING_TXNS: [Entry; 9] = [
+    filter_entry(CLEAR_FILTER, "Clear a kept search."),
+    filter_entry(
+        SEARCH_FILTER,
+        "Filter by description or amount as you type -- 1234 finds $1,234.56. 'G' and 'X' still reach the ones it hides. Enter keeps the filter and leaves the box; Esc clears it.",
+    ),
     Entry {
         key: "a",
         label: Label::Own("add"),
@@ -565,7 +585,7 @@ const RECURRING_TXNS: [Entry; 7] = [
     Entry {
         key: "g",
         label: Label::Own("regen"),
-        detail: "Regenerate the selected one's rows. One run reaches three months ahead by default — an end date only ever cuts that short, and 'x' is what pushes every one further out. Idempotent: running it twice produces identical rows, and hand-corrected rows are left alone.",
+        detail: "Regenerate the selected one's rows. One run reaches three months ahead by default — an end date only ever cuts that short, and 'X' is what pushes every one further out. Idempotent: running it twice produces identical rows, and hand-corrected rows are left alone.",
     },
     Entry {
         key: "G",
@@ -573,12 +593,12 @@ const RECURRING_TXNS: [Entry; 7] = [
         detail: "Regenerate every recurring transaction.",
     },
     Entry {
-        key: "x",
+        key: "X",
         label: Label::Own("extend"),
         detail: "Ask for a date, then write every recurring transaction that has not ended out to it. A payment due on a weekend end date still lands on the Monday. Opens one rolling window past the furthest reach; one ending sooner stops at its end, and a date more than ten years out is refused.",
     },
     Entry {
-        key: "P",
+        key: "p",
         label: Label::Own("paycheck"),
         detail: "Mark the selected one as the paycheck, clearing the flag from every other. The ad-hoc projection date is the eve of the next one still ahead: on that eve it rolls over to the eve after.",
     },
@@ -615,7 +635,7 @@ const RECURRING_GOALS: [Entry; 8] = [
     Entry {
         key: "l",
         label: Label::Own("link"),
-        detail: "Link the selected entry to an open goal that was not created from it -- an imported one, or one typed with n -- so it counts in Open. Every container's unlinked goals are offered, beside this entry's own links for u to undo; a goal linked to another entry is never re-pointed.",
+        detail: "Link the selected entry to an open goal that was not created from it -- an imported one, or one typed with 'a' on Savings -- so it counts in Open. Every container's unlinked goals are offered, beside this entry's own links for u to undo; a goal linked to another entry is never re-pointed.",
     },
     Entry {
         key: "d",
@@ -678,7 +698,7 @@ const WORKSHEET_EDITING: Entry = Entry {
     ),
 };
 
-/// Shared by all four search boxes: the keys are the same, and only the rows
+/// Shared by every search box: the keys are the same, and only the rows
 /// underneath and the figures they answer to differ.
 const SEARCH: [Entry; 5] = [
     EDITING,
@@ -781,7 +801,12 @@ const WORKSHEET: [Entry; 15] = [
     },
 ];
 
-const PICKER: [Entry; 3] = [
+const PICKER: [Entry; 4] = [
+    Entry {
+        key: "/",
+        label: Label::Hidden,
+        detail: "Filter the entries by name or base as you type. A tick the filter hides still stands, and the border counts it.",
+    },
     Entry {
         key: "Space",
         label: Label::Hidden,
@@ -790,12 +815,12 @@ const PICKER: [Entry; 3] = [
     Entry {
         key: "Enter",
         label: Label::Hidden,
-        detail: "Create one goal per selected entry, all in one transaction, in the order shown.",
+        detail: "Create one goal per selected entry, those a filter hides included, all in one transaction, in the order shown.",
     },
     Entry {
         key: "Esc",
         label: Label::Hidden,
-        detail: "Close without creating anything.",
+        detail: "Clear a kept filter if one is narrowing the list; otherwise close without creating anything.",
     },
 ];
 
@@ -891,7 +916,7 @@ const HISTORY: [Entry; 4] = [
     Entry {
         key: "e",
         label: Label::Shared("edit"),
-        detail: "Edit the highlighted half. The goal: its name, target, date, flags and note, in place. An allocation: its date, its amount, or the note beside it. Not the goal it belongs to -- a row misdirected at the wrong goal is deleted here and re-entered with 'a' on the goal it belonged to.",
+        detail: "Edit the highlighted half. The goal: its name, target, date, flags and note, in place. An allocation: its date, its amount, or the note beside it. Not the goal it belongs to -- a row misdirected at the wrong goal is deleted here and re-entered with 'p' on the goal it belonged to.",
     },
     Entry {
         key: "d",
@@ -1074,7 +1099,9 @@ impl Topic {
             | Topic::RecurringGoalsSearch
             | Topic::WorksheetSearch
             | Topic::DestinationSearch
-            | Topic::LinkSearch => &SEARCH,
+            | Topic::LinkSearch
+            | Topic::PickerSearch
+            | Topic::RecurringTxnsSearch => &SEARCH,
             Topic::Destination => &DESTINATION,
             Topic::Link => &LINK,
             Topic::FundSource => &FUND_SOURCE,
@@ -1109,6 +1136,8 @@ impl Topic {
             Topic::DestinationSearch => "Destination search",
             Topic::Destination => "Where a line lands",
             Topic::LinkSearch => "Link search",
+            Topic::PickerSearch => "Recurring goal picker search",
+            Topic::RecurringTxnsSearch => "Recurring Transactions search",
             Topic::Link => "Link a recurring goal",
             Topic::FundSource => "Fund source",
             Topic::Details => "Why the transfers are unresolved",
@@ -1155,6 +1184,8 @@ impl Topic {
             | Topic::WorksheetSearch
             | Topic::DestinationSearch
             | Topic::LinkSearch
+            | Topic::PickerSearch
+            | Topic::RecurringTxnsSearch
             | Topic::Worksheet
             | Topic::Picker
             | Topic::Destination
@@ -1188,7 +1219,9 @@ impl Topic {
             | Topic::RecurringGoalsSearch
             | Topic::WorksheetSearch
             | Topic::DestinationSearch
-            | Topic::LinkSearch => true,
+            | Topic::LinkSearch
+            | Topic::PickerSearch
+            | Topic::RecurringTxnsSearch => true,
             Topic::Overview
             | Topic::Ledger
             | Topic::Savings
@@ -1233,6 +1266,8 @@ impl Topic {
             | Topic::WorksheetSearch
             | Topic::DestinationSearch
             | Topic::LinkSearch
+            | Topic::PickerSearch
+            | Topic::RecurringTxnsSearch
             | Topic::Worksheet
             | Topic::PlanTransfers => true,
             Topic::Overview
@@ -1457,7 +1492,7 @@ mod tests {
 
     /// Every topic there is. `SCREENS` stays separate because only those nine
     /// join a footer.
-    const ALL: [Topic; 27] = [
+    const ALL: [Topic; 29] = [
         Topic::Overview,
         Topic::Ledger,
         Topic::Savings,
@@ -1474,6 +1509,8 @@ mod tests {
         Topic::WorksheetSearch,
         Topic::DestinationSearch,
         Topic::LinkSearch,
+        Topic::PickerSearch,
+        Topic::RecurringTxnsSearch,
         Topic::Worksheet,
         Topic::Picker,
         Topic::Destination,
@@ -1645,11 +1682,11 @@ mod tests {
         assert_eq!(Topic::Overview.footer(), "←/→ scrub · ⇧←→ week · Esc clear");
         assert_eq!(
             Topic::Ledger.footer(),
-            "Tab acct · [ ] month · Esc clear · / search · a/t/p money · e edit · d delete · r target"
+            "Tab acct · [ ] month · Esc clear · / search · a/t/p money · e edit · d delete · r reconcile"
         );
         assert_eq!(
             Topic::Savings.footer(),
-            "Tab acct · [ ] month · Esc clear · / search · a/A/i/t money · U undo · n/e/c/f/F/Enter/⇧↑↓ goal"
+            "Tab acct · [ ] month · Esc clear · / search · p/P/i/t money · U undo · a/e/c/f/F/Enter/⇧↑↓ goal"
         );
         assert_eq!(
             Topic::Planning.footer(),
@@ -1661,7 +1698,7 @@ mod tests {
         );
         assert_eq!(
             Topic::RecurringTxns.footer(),
-            "a add · e edit · d delete · g regen · G all · x extend · P paycheck"
+            "Esc clear · / search · a add · e edit · d delete · g regen · G all · X extend · p paycheck"
         );
         assert_eq!(
             Topic::RecurringGoals.footer(),
@@ -1677,14 +1714,17 @@ mod tests {
         );
     }
 
-    /// The Credit ledger shares the Ledger topic with Cash but has no `t`:
-    /// a transfer leaves an account you hold, so there is nothing on a card for
-    /// it to start from.
+    /// The ledgers share a topic and answer both money keys, and each footer
+    /// names the one that says what the press does there.
     #[test]
-    fn the_credit_footer_is_the_ledger_footer_without_transfer() {
+    fn each_ledger_footer_names_one_of_the_two_money_keys() {
+        assert_eq!(
+            Topic::Ledger.footer_without(&["p"]),
+            "Tab acct · [ ] month · Esc clear · / search · a/t money · e edit · d delete · r reconcile"
+        );
         assert_eq!(
             Topic::Ledger.footer_without(&["t"]),
-            "Tab acct · [ ] month · Esc clear · / search · a/p money · e edit · d delete · r target"
+            "Tab acct · [ ] month · Esc clear · / search · a/p money · e edit · d delete · r reconcile"
         );
     }
 
@@ -1694,8 +1734,8 @@ mod tests {
     #[test]
     fn omitting_a_key_inside_a_shared_group_shrinks_it() {
         assert_eq!(
-            Topic::Savings.footer_without(&["A"]),
-            "Tab acct · [ ] month · Esc clear · / search · a/i/t money · U undo · n/e/c/f/F/Enter/⇧↑↓ goal"
+            Topic::Savings.footer_without(&["P"]),
+            "Tab acct · [ ] month · Esc clear · / search · p/i/t money · U undo · a/e/c/f/F/Enter/⇧↑↓ goal"
         );
     }
 

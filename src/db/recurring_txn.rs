@@ -79,7 +79,7 @@ pub struct RecurringTxn {
     pub horizon: Option<NaiveDate>,
     /// How far ahead the owner has asked this one to be written out, when
     /// that is further than the rolling horizon reaches. A floor on
-    /// generation, where `horizon` is the cap; `None` until the first `x`.
+    /// generation, where `horizon` is the cap; `None` until the first `X`.
     pub generate_through: Option<NaiveDate>,
     /// The recurring transaction the ad-hoc projection date is derived from.
     /// At most one.
@@ -171,7 +171,7 @@ pub fn get(db: &Db, id: RecurringTxnId) -> Result<RecurringTxn> {
 
 /// Overwrite a recurring transaction's editable columns.
 ///
-/// **`is_paycheck` is not one of them**: the flag is `P`'s to move, and
+/// **`is_paycheck` is not one of them**: the flag is `p`'s to move, and
 /// clearing it here would silently un-derive the ad-hoc projection date the
 /// moment the owner corrected a typo in the description.
 pub fn update(db: &Db, id: RecurringTxnId, recurring_txn: &NewRecurringTxn) -> Result<()> {
@@ -305,7 +305,7 @@ pub fn set_generate_through(db: &Db, id: RecurringTxnId, through: NaiveDate) -> 
 ///
 /// The Recurring Transactions screen's date column. It reads the ledger
 /// rather than the schedule, so it says how far the rows actually reach --
-/// which is what `x` extends, and what stays `None` until the first `g`.
+/// which is what `X` extends, and what stays `None` until the first `g`.
 pub fn last_owned_dates(db: &Db) -> Result<HashMap<RecurringTxnId, NaiveDate>> {
     let mut stmt = db.conn.prepare(
         "SELECT recurring_txn_id, MAX(date) FROM txn
@@ -641,7 +641,7 @@ mod tests {
         assert_eq!(found.horizon, None);
         assert!(
             found.is_paycheck,
-            "the flag is `P`'s to move, not an edit's"
+            "the flag is `p`'s to move, not an edit's"
         );
     }
 
@@ -932,7 +932,7 @@ mod tests {
         );
     }
 
-    /// A recurring transaction has never been extended until `x` says so, and
+    /// A recurring transaction has never been extended until `X` says so, and
     /// the extension is its own column: it must not be confused with the
     /// horizon, which is where the recurring transaction ends.
     #[test]

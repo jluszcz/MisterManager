@@ -815,8 +815,8 @@ pub fn linkable(db: &Db, entry: RecurringGoalId) -> Result<Vec<Goal>> {
 }
 
 /// Record that `goal` is a round of `entry`, for a goal created some other
-/// way than from the entry -- every goal an import writes, and every one `n`
-/// types from scratch.
+/// way than from the entry -- every goal an import writes, and every one `a`
+/// on Savings types from scratch.
 ///
 /// Only where there is no link yet, and only on an open goal: re-pointing a
 /// linked goal would quietly take a round away from the entry it names, and a

@@ -346,10 +346,10 @@ mod tests {
     /// The payday worksheet opens on the Tab container with `per_paycheck`
     /// down every line, so it starts at zero remaining.
     #[test]
-    fn capital_a_opens_a_payday_worksheet_prefilled_from_per_paycheck() {
+    fn capital_p_opens_a_payday_worksheet_prefilled_from_per_paycheck() {
         let mut app = app();
         press(&mut app, KeyCode::Char('4'));
-        press(&mut app, KeyCode::Char('A'));
+        press(&mut app, KeyCode::Char('P'));
 
         let sheet = worksheet(&app);
         let names: Vec<&str> = sheet.lines().iter().map(|l| l.name.as_str()).collect();
@@ -371,7 +371,7 @@ mod tests {
         press(&mut app, KeyCode::Char('4'));
         // Row 1 is Vacation 2027, the only goal the prefill asks anything of.
         let before = app.savings.rows()[1].current;
-        press(&mut app, KeyCode::Char('A'));
+        press(&mut app, KeyCode::Char('P'));
         press(&mut app, KeyCode::Enter);
 
         assert!(app.modal.is_none());
@@ -390,7 +390,7 @@ mod tests {
         press(&mut app, KeyCode::Char('4'));
         // Row 1 is Vacation 2027, the only goal the prefill asks anything of.
         let funded = app.savings.rows()[1].goal_id;
-        press(&mut app, KeyCode::Char('A'));
+        press(&mut app, KeyCode::Char('P'));
         press(&mut app, KeyCode::Enter);
 
         let written = goal::allocations(&app.db, funded).unwrap();
@@ -439,7 +439,7 @@ mod tests {
     fn a_slash_then_a_digit_divides_and_a_slash_then_a_letter_filters() {
         let mut app = app();
         press(&mut app, KeyCode::Char('4'));
-        press(&mut app, KeyCode::Char('A'));
+        press(&mut app, KeyCode::Char('P'));
         // Tab twice: Amount -> Date -> Lines.
         press(&mut app, KeyCode::Tab);
         press(&mut app, KeyCode::Tab);
@@ -473,7 +473,7 @@ mod tests {
     fn a_two_digit_divisor_divides_and_esc_finishes_it_without_closing_the_sheet() {
         let mut app = app();
         press(&mut app, KeyCode::Char('4'));
-        press(&mut app, KeyCode::Char('A'));
+        press(&mut app, KeyCode::Char('P'));
         press(&mut app, KeyCode::Tab);
         press(&mut app, KeyCode::Tab);
         press(&mut app, KeyCode::Char('*'));
@@ -494,7 +494,7 @@ mod tests {
     fn opening_help_finishes_a_divisor() {
         let mut app = app();
         press(&mut app, KeyCode::Char('4'));
-        press(&mut app, KeyCode::Char('A'));
+        press(&mut app, KeyCode::Char('P'));
         press(&mut app, KeyCode::Tab);
         press(&mut app, KeyCode::Tab);
         press(&mut app, KeyCode::Char('*'));
@@ -513,7 +513,7 @@ mod tests {
     fn the_operator_keys_type_into_the_date_field_rather_than_acting_on_lines() {
         let mut app = app();
         press(&mut app, KeyCode::Char('4'));
-        press(&mut app, KeyCode::Char('A'));
+        press(&mut app, KeyCode::Char('P'));
         press(&mut app, KeyCode::Tab);
         let before: Vec<Cents> = worksheet(&app).lines().iter().map(|l| l.amount).collect();
 
@@ -532,7 +532,7 @@ mod tests {
         let open_on_lines = || {
             let mut app = app();
             press(&mut app, KeyCode::Char('4'));
-            press(&mut app, KeyCode::Char('A'));
+            press(&mut app, KeyCode::Char('P'));
             press(&mut app, KeyCode::Tab);
             press(&mut app, KeyCode::Tab);
             app
@@ -554,7 +554,7 @@ mod tests {
     fn the_worksheets_date_answers_the_editing_keys() {
         let mut app = app();
         press(&mut app, KeyCode::Char('4'));
-        press(&mut app, KeyCode::Char('A'));
+        press(&mut app, KeyCode::Char('P'));
         press(&mut app, KeyCode::Tab);
         ctrl_press(&mut app, 'u');
         type_str(&mut app, "2026-09-01");
@@ -569,7 +569,7 @@ mod tests {
     fn a_ctrl_key_does_not_reach_the_worksheets_operators() {
         let mut app = app();
         press(&mut app, KeyCode::Char('4'));
-        press(&mut app, KeyCode::Char('A'));
+        press(&mut app, KeyCode::Char('P'));
         let before: Vec<Cents> = worksheet(&app).lines().iter().map(|l| l.amount).collect();
 
         ctrl_press(&mut app, 'z');
@@ -583,7 +583,7 @@ mod tests {
     fn payday_app() -> App {
         let mut app = app();
         press(&mut app, KeyCode::Char('4'));
-        press(&mut app, KeyCode::Char('A'));
+        press(&mut app, KeyCode::Char('P'));
         assert_eq!(worksheet(&app).focus(), worksheet_screen::Focus::Amount);
         assert_eq!(worksheet(&app).amount(), Cents(50_000));
         assert_eq!(line_amounts(&app), [Cents::ZERO, Cents(50_000)]);
@@ -689,7 +689,7 @@ mod tests {
     fn committing_an_over_allocated_worksheet_reports_it_and_keeps_the_form() {
         let mut app = app();
         press(&mut app, KeyCode::Char('4'));
-        press(&mut app, KeyCode::Char('A'));
+        press(&mut app, KeyCode::Char('P'));
         press(&mut app, KeyCode::Char('1'));
         press(&mut app, KeyCode::Enter);
 
@@ -903,7 +903,7 @@ mod tests {
         press(&mut app, KeyCode::Char('4'));
         // Row 1 is Vacation 2027, the only goal the prefill moves.
         let before = app.savings.rows()[1].current;
-        press(&mut app, KeyCode::Char('A'));
+        press(&mut app, KeyCode::Char('P'));
         press(&mut app, KeyCode::Enter);
         assert_ne!(app.savings.rows()[1].current, before);
 
@@ -923,7 +923,7 @@ mod tests {
         press(&mut app, KeyCode::Char('4'));
         // Row 1 is Vacation 2027, the only goal the prefill moves.
         let funded = app.savings.rows()[1].goal_id;
-        press(&mut app, KeyCode::Char('A'));
+        press(&mut app, KeyCode::Char('P'));
         press(&mut app, KeyCode::Enter);
         let balance = goal::balance(&app.db, funded).unwrap();
         // The bare close, because an ending is a batch of its own and `U`
@@ -966,7 +966,7 @@ mod tests {
     fn capital_u_then_any_other_key_cancels_and_the_batch_survives() {
         let mut app = app();
         press(&mut app, KeyCode::Char('4'));
-        press(&mut app, KeyCode::Char('A'));
+        press(&mut app, KeyCode::Char('P'));
         press(&mut app, KeyCode::Enter);
         let after_payday = app.savings.rows()[0].current;
 
@@ -1024,7 +1024,7 @@ mod tests {
     fn esc_with_a_kept_filter_clears_it_rather_than_cancelling_the_worksheet() {
         let mut app = app();
         press(&mut app, KeyCode::Char('4'));
-        press(&mut app, KeyCode::Char('A'));
+        press(&mut app, KeyCode::Char('P'));
         press(&mut app, KeyCode::Char('/'));
         type_str(&mut app, "couch");
         press(&mut app, KeyCode::Enter);
@@ -1045,7 +1045,7 @@ mod tests {
     fn the_scroll_keys_work_inside_the_worksheet() {
         let mut app = app();
         press(&mut app, KeyCode::Char('4'));
-        press(&mut app, KeyCode::Char('A'));
+        press(&mut app, KeyCode::Char('P'));
         // The line list is the third focus; the amount and the date come first.
         press(&mut app, KeyCode::Tab);
         press(&mut app, KeyCode::Tab);

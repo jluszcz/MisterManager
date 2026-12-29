@@ -903,7 +903,7 @@ mod tests {
         assert!(names(&savings).is_empty());
     }
 
-    /// A selection left past the end would make `a`, `c` and `e` operate on
+    /// A selection left past the end would make `p`, `c` and `e` operate on
     /// nothing -- or, worse, on whatever later lands at that index.
     #[test]
     fn a_shrinking_filter_moves_the_selection_into_bounds() {

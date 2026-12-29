@@ -694,8 +694,8 @@ impl AccountForm {
             fields.push(AccountField::Interest);
             fields.push(AccountField::Savings);
             // Cash only, because both forms this sets a default for take
-            // their `From` from the cash accounts alone: `t` moves money out
-            // of an account the owner holds, and `p` is cash settling a card.
+            // their `From` from the cash accounts alone: a transfer moves money out
+            // of an account the owner holds, and a payment is cash settling a card.
             // A card offered the field would be storing an id neither form's
             // `From` list could ever land on.
             fields.push(AccountField::Default);

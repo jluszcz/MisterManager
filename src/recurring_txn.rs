@@ -33,7 +33,7 @@ pub struct Regenerated {
 
 /// The four counts as a status line reads them, in the order regeneration
 /// does them. On the type rather than beside a screen, so the three keys that
-/// report a regeneration -- `g`, `G` and `x` -- cannot come to count the same
+/// report a regeneration -- `g`, `G` and `X` -- cannot come to count the same
 /// work in three wordings.
 impl fmt::Display for Regenerated {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -82,7 +82,7 @@ const MAX_HORIZON_MONTHS: i64 = 120;
 /// the recurring transaction's own end.
 ///
 /// The two dates on the row pull in opposite directions and neither can
-/// stand in for the other. `generate_through` is a **floor**: `x` asks for
+/// stand in for the other. `generate_through` is a **floor**: `X` asks for
 /// rows the rolling window does not reach, and an extension the window has
 /// since overtaken is spent rather than pulling generation back in.
 /// `horizon` is a **cap**: the recurring transaction ends there, and no
@@ -136,7 +136,7 @@ fn add_months(date: NaiveDate, months: i64) -> Result<NaiveDate> {
         .context("the recurring transaction horizon ran off the end of the calendar")
 }
 
-/// What one `x` did, across every recurring transaction.
+/// What one `X` did, across every recurring transaction.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct Extended {
     /// How many were regenerated out to the date asked for -- or to their
@@ -150,7 +150,7 @@ pub struct Extended {
     pub report: Regenerated,
 }
 
-/// What the `x` form opens on: one rolling window past the furthest any
+/// What the `X` form opens on: one rolling window past the furthest any
 /// recurring transaction already reaches, so `Enter` alone is one window's
 /// stride, the same unit `g` writes. Capped at the ten-year ceiling.
 pub fn extend_default(db: &Db, today: NaiveDate) -> Result<NaiveDate> {
@@ -181,7 +181,7 @@ pub fn has_ended(recurring_txn: &RecurringTxn, today: NaiveDate) -> Result<bool>
 ///
 /// `until` is written as each one's `generate_through` floor uncapped by its
 /// own end, so moving that end out later reaches further without a second
-/// `x`. A floor already past `until` is left where it is -- an extension
+/// `X`. A floor already past `until` is left where it is -- an extension
 /// never pulls generation back in -- but the rows are regenerated all the
 /// same, since a floor is a promise about how far the rows may reach and not
 /// a record of how far they do.
@@ -1158,7 +1158,7 @@ mod tests {
         assert_eq!(dates.last(), Some(&day(2036, 8, 1)));
     }
 
-    /// The extension is a floor on the rolling horizon: the point of `x` is
+    /// The extension is a floor on the rolling horizon: the point of `X` is
     /// to write out rows the three-month window does not reach.
     #[test]
     fn an_extension_past_the_rolling_horizon_generates_out_to_it() {
@@ -1250,7 +1250,7 @@ mod tests {
         assert_eq!(dates.last(), Some(&day(2027, 2, 1)));
     }
 
-    /// One `x` reaches every recurring transaction, not just the selected one.
+    /// One `X` reaches every recurring transaction, not just the selected one.
     #[test]
     fn extending_reaches_every_recurring_transaction() {
         let db = db::open_in_memory().unwrap();
@@ -1298,7 +1298,7 @@ mod tests {
 
     /// The rolling window moves with today, but rows are only written when
     /// something regenerates: rows last written months ago stop well short of
-    /// where the window now reaches. An `x` to a date inside the window must
+    /// where the window now reaches. An `X` to a date inside the window must
     /// still write them out to it rather than reading the window as done.
     #[test]
     fn extending_writes_out_rows_the_window_reaches_but_nothing_has_written() {

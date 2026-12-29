@@ -73,7 +73,7 @@ pub(super) enum Modal {
     /// active profile gives it.
     Split(SplitForm),
     RecurringTxn(RecurringTxnForm),
-    /// `x` on Recurring Transactions: the date every one still running is
+    /// `X` on Recurring Transactions: the date every one still running is
     /// written out to.
     ExtendRecurringTxns(ExtendForm),
     /// `e` on a Planning destination row: the goals this line could be
@@ -161,6 +161,7 @@ impl Modal {
                 Topic::WorksheetSearch
             }
             Modal::Worksheet(_) => Topic::Worksheet,
+            Modal::Picker(picker) if picker.is_searching() => Topic::PickerSearch,
             Modal::Picker(_) => Topic::Picker,
             Modal::Destination(chooser) if chooser.is_searching() => Topic::DestinationSearch,
             Modal::Destination(_) => Topic::Destination,
