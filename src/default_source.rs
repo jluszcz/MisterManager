@@ -24,9 +24,11 @@ use crate::db::setting::Key;
 
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub enum Source {
-    /// `t` on the cash ledger: the account a transfer leaves.
+    /// The Cash ledger's money form, under `t` or `p`: the account a transfer
+    /// leaves.
     Transfer,
-    /// `p` on the credit ledger: the account a card is paid from.
+    /// The Credit ledger's money form, under `t` or `p`: the account a card is
+    /// paid from.
     Payment,
 }
 

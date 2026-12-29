@@ -21,7 +21,7 @@ item and named here, never restated.
 | Key | Means |
 |---|---|
 | `a` / `e` / `d` | add, edit, delete — the selected row, or the thing the screen is about |
-| `t` | move money from one place to another: between accounts on the ledgers and on Planning, between two goals of one container on Savings |
+| `t` | move money from one place to another: between accounts on Cash and on Planning (on Credit, a card payment, the same as `p`), between two goals of one container on Savings |
 | `p` | pay: a card on Credit, into the selected goal on Savings. Unrelatedly, pin a plan on Planning and mark the paycheck on Recurring Txns |
 | `P` | open a whole payday on Savings, unpin a plan on Planning |
 | `f` | the owner's own mark on the selected row: a favorite on Savings, a biweekly expense on Planning |
@@ -53,7 +53,7 @@ holds the split up. The divergences so far:
 - **`t` and `p` open one form on each ledger** — a transfer on Cash, a payment on Credit — so neither
   key is dead on either, and `App::idle_keys` has each footer name the one that says which. The cost
   is that a card is paid from Credit alone: Cash's form is `txn::insert_transfer`, which spends
-  nothing from the Bill Payments goal.
+  nothing from the Bill Payments goal, and its title says so while `To` is a card.
 - **`l` links a recurring-goal entry to an existing goal** — no relative elsewhere.
 - **`i` on Funds overrides the Fund source's amount** — *investment*; `e` is the selected holding's,
   and `i` on Savings (interest) is an unrelated action on another screen.

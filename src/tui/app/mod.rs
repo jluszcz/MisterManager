@@ -874,6 +874,7 @@ impl App {
             Screen::RecurringTxns => {
                 let row = self.recurring_txn.selected();
                 vec![
+                    ("Esc", !self.recurring_txn.search().is_empty()),
                     ("e", row.is_some()),
                     ("d", row.is_some()),
                     ("g", row.is_some()),
@@ -2801,7 +2802,7 @@ mod tests {
         );
         assert_eq!(
             footer_of(&mut app, '9'),
-            "Esc clear · / search · a add · G all · X extend"
+            "/ search · a add · G all · X extend"
         );
     }
 
@@ -2945,6 +2946,23 @@ mod tests {
         goal::move_value(&app.db, couch, None, today()).unwrap();
         app.reload().unwrap();
         assert!(footer(&app).contains("p/P/i money"), "{}", footer(&app));
+    }
+
+    /// `Esc` there clears a search and nothing else.
+    #[test]
+    fn the_recurring_footer_offers_esc_only_while_a_search_is_kept() {
+        let mut app = app();
+        press(&mut app, KeyCode::Char('9'));
+        assert!(!footer(&app).contains("Esc"), "{}", footer(&app));
+
+        press(&mut app, KeyCode::Char('/'));
+        type_str(&mut app, "gym");
+        press(&mut app, KeyCode::Enter);
+        assert!(
+            footer(&app).starts_with("Esc clear · / search"),
+            "{}",
+            footer(&app)
+        );
     }
 
     #[test]
