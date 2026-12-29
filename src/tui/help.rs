@@ -36,6 +36,7 @@
 //! [`Topic`] fills the left. Their guard is
 //! `app::tests::the_app_wide_keys_work_from_every_screen`.
 
+use super::GUTTER;
 use super::cursor::Viewport;
 use super::widget;
 pub(super) use jluszcz_finance_utils::tui::help::{Entry, Label};
@@ -1345,7 +1346,7 @@ pub(super) fn chrome() -> String {
 
 /// How wide the panel is drawn, or the terminal less a margin when that is
 /// narrower.
-const WIDTH: u16 = 66;
+const WIDTH: u16 = 67;
 
 /// The key column. Wide enough for `Backspace`, the longest key any table
 /// names, plus the two spaces that separate it from the detail.
@@ -1466,19 +1467,23 @@ fn wrap_words(text: &str, width: usize) -> Vec<String> {
 pub(super) fn render(frame: &mut Frame, help: &Help) -> (u16, u16) {
     let full = frame.area();
     let width = WIDTH.min(full.width.saturating_sub(4));
-    let lines = wrap(help.topic().keys(), width.saturating_sub(2));
+    let lines = wrap(help.topic().keys(), width.saturating_sub(2 + GUTTER));
     // Taken before the Vec moves into the Paragraph.
     let count = lines.len() as u16;
     let height = (count + 2).min(full.height.saturating_sub(2));
     let area = widget::centered(full, width, height);
     let page = height.saturating_sub(2);
-    let hint = match count > page {
+    let scrolls = page > 0 && count > page;
+    // Clamped here as well as in `set_extent`, which knew only the frame
+    // before: a terminal that has just grown has less to scroll.
+    let offset = help.offset().min(count.saturating_sub(page));
+    let hint = match scrolls {
         true => "↑/↓ scroll · Esc close",
         false => "Esc close",
     };
     frame.render_widget(Clear, area);
     frame.render_widget(
-        Paragraph::new(lines).scroll((help.offset(), 0)).block(
+        Paragraph::new(lines).scroll((offset, 0)).block(
             Block::bordered()
                 .title(format!("Help · {}", help.topic().title()))
                 .title_bottom(hint),
@@ -1491,7 +1496,7 @@ pub(super) fn render(frame: &mut Frame, help: &Help) -> (u16, u16) {
         usize::from(count),
         Viewport {
             height: usize::from(page),
-            offset: usize::from(help.offset()),
+            offset: usize::from(offset),
         },
     );
     (count, page)
@@ -2050,20 +2055,47 @@ mod tests {
     /// and the thumb say there is more.
     #[test]
     fn the_panel_offers_to_scroll_only_when_some_of_it_is_cut_off() {
-        use jluszcz_finance_utils::tui::testing::draw_buffer;
-
-        let help = Help::new(Topic::Savings);
-        let lines = wrap(Topic::Savings.keys(), WIDTH - 2).len() as u16;
+        let mut help = Help::new(Topic::Savings);
+        let lines = wrap(Topic::Savings.keys(), WIDTH - 2 - GUTTER).len() as u16;
         // The panel's own border, and the row it leaves above and below.
         let whole = lines + 4;
-        for (height, scrolls) in [(whole, false), (whole - 1, true)] {
-            let buffer = draw_buffer(MIN_WIDTH, height, |frame| {
-                render(frame, &help);
-            });
-            let text: String = buffer.content.iter().map(|cell| cell.symbol()).collect();
+        // At four rows the border takes both the panel has, leaving no text to
+        // scroll and nowhere to draw a thumb.
+        for (height, scrolls) in [(whole, false), (whole - 1, true), (4, false)] {
+            let text = drawn(&mut help, MIN_WIDTH, height);
             assert!(text.contains("Esc close"), "{height} rows");
             assert_eq!(text.contains("↑/↓ scroll"), scrolls, "{height} rows");
             assert_eq!(text.contains('█'), scrolls, "{height} rows");
+        }
+    }
+
+    /// The scroll position was clamped to the frame before, so a terminal that
+    /// has just grown is drawn from the new end rather than past it.
+    #[test]
+    fn a_taller_terminal_draws_the_end_of_the_panel_in_its_first_frame() {
+        let mut help = Help::new(Topic::Savings);
+        drawn(&mut help, MIN_WIDTH, 24);
+        help.bottom();
+        let resized = drawn(&mut help, MIN_WIDTH, 40);
+        assert_eq!(resized, drawn(&mut help, MIN_WIDTH, 40));
+    }
+
+    /// The thumb is drawn over the border, so no line of text may end in the
+    /// column beside it.
+    #[test]
+    fn the_text_is_held_off_the_scroll_thumb() {
+        let mut help = Help::new(Topic::Savings);
+        drawn(&mut help, MIN_WIDTH, 24);
+        for _ in 0..=help.limit() {
+            let cells: Vec<char> = drawn(&mut help, MIN_WIDTH, 24).chars().collect();
+            let beside: Vec<char> = cells
+                .windows(2)
+                .filter(|pair| pair[1] == '█')
+                .map(|pair| pair[0])
+                .collect();
+            assert!(!beside.is_empty(), "no thumb was drawn");
+            assert!(beside.iter().all(|c| *c == ' '), "{beside:?}");
+            help.scroll(1);
         }
     }
 
@@ -2080,7 +2112,7 @@ mod tests {
     fn no_panel_entry_runs_longer_than_a_glance() {
         for topic in ALL {
             for entry in topic.keys() {
-                let lines = wrap(std::slice::from_ref(entry), WIDTH - 2).len();
+                let lines = wrap(std::slice::from_ref(entry), WIDTH - 2 - GUTTER).len();
                 assert!(lines <= 8, "{topic:?} {} takes {lines} lines", entry.key);
             }
         }
