@@ -426,6 +426,19 @@ mod tests {
         assert_eq!(app.accounts.selected().unwrap().account.id(), moved);
     }
 
+    #[test]
+    fn moving_an_investment_account_moves_its_holdings_on_funds() {
+        let mut app = app_with_holdings();
+        let second = ids(&app, Kind::Investment)[1];
+        press(&mut app, KeyCode::Char('0'));
+        app.accounts.select_account(second);
+        shift_press(&mut app, KeyCode::Up);
+
+        let rows = app.funds.rows();
+        assert_eq!(rows[0].account_id, second);
+        assert_eq!(rows[0].ticker, "ISM");
+    }
+
     /// A kind is its own block: the last cash account sits directly above
     /// the first card on screen, and moving it down must not carry it across.
     #[test]
