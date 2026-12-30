@@ -417,6 +417,7 @@ pub(super) fn view(r: &Retirement, history: Option<&Charts>, acc: &mut Accounts)
     let mut blocks = vec![
         Block::Heading {
             text: Cell::Text(title(r)),
+            value: None,
         },
         standing_block(r),
     ];

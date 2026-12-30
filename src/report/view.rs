@@ -47,9 +47,19 @@ pub struct Row {
 #[derive(Debug, Serialize)]
 #[serde(tag = "t")]
 pub enum Block {
-    /// An `h3`; an account's heading is [`Cell::Account`].
+    /// An `h3`; an account's heading is [`Cell::Account`]. `value` is the
+    /// figure for what is under it, set at the row's far end.
     Heading {
         text: Cell,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        value: Option<Cell>,
+    },
+    /// A heading and its value over blocks that stay hidden until it is
+    /// opened. Every load starts closed.
+    Fold {
+        text: Cell,
+        value: Cell,
+        blocks: Vec<Block>,
     },
     /// An `h4`.
     Subheading {

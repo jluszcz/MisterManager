@@ -6,8 +6,8 @@
 //! [`crate::allocation`]'s, the same list the screen draws; what is decided
 //! here is only what this medium has to decide -- a bar of colors where the
 //! screen spends glyphs, the swatch on each summary row that keys it,
-//! and the accounts stacked rather than cycled, a page having no `Tab` to
-//! offer.
+//! and the accounts stacked and folded shut rather than cycled, a page having
+//! no `Tab` to offer.
 //!
 //! **The bar is widths, settled here.** A charting library is the one thing
 //! on a page read offline that could fail to arrive, so every segment's share
@@ -17,9 +17,12 @@
 
 use crate::allocation::{self, Class};
 use crate::db::fund_mix::Slice;
+use crate::money::Cents;
+use crate::palette::Sense;
 use crate::rate::BasisPoints;
-use crate::report::view::{Accounts, Block, Cell, Row, TabView, whole};
+use crate::report::view::{Accounts, Block, Cell, Row, TabView, money, whole};
 use crate::report::{Allocation, Holding};
+use jluszcz_finance_utils::money::dollar_sign;
 
 /// The summary's own header, in the Funds screen's column order and wording
 /// -- and three of its seven columns short. The screen's tax columns
@@ -195,7 +198,22 @@ fn as_of_foot(allocation: &Allocation, blocks: &mut Vec<Block>) {
     }
 }
 
-/// The portfolio, then one stacked section per investment account.
+/// What these holdings come to. Every one counts, priced or not: a balance is
+/// known whether or not the fund's composition is, so this can be more than
+/// the summary beside it covers, which is what the coverage note says. The
+/// `$` is because a heading has no column of figures to say what it is.
+///
+/// The cents are dropped once, off the exact sum, as the Funds screen's title
+/// drops them. Each row below drops its own, so the rows can add up to a few
+/// dollars less than this.
+fn total<'a>(holdings: impl IntoIterator<Item = &'a Holding>) -> Cell {
+    let cents: Cents = holdings.into_iter().map(|h| h.balance).sum();
+    let truncated = cents.trunc_to_dollar();
+    let text = dollar_sign(&truncated.to_whole_dollars());
+    money(Sense::Natural, text, truncated)
+}
+
+/// The portfolio, then one fold per investment account.
 ///
 /// Each account carries both halves, because `Tab` on the screen narrows both
 /// together; its summary is absent where it has no composition at all, a
@@ -210,28 +228,32 @@ pub(super) fn view(allocation: &Allocation, acc: &mut Accounts) -> TabView {
             text: NO_HOLDINGS.to_string(),
         });
     } else {
+        blocks.push(Block::Heading {
+            text: Cell::Text("Allocation".to_string()),
+            value: Some(total(allocation.accounts.iter().flat_map(|a| &a.holdings))),
+        });
         if allocation.summary.is_empty() {
             blocks.push(Block::Note {
                 text: NO_COMPOSITION.to_string(),
             });
         } else {
-            blocks.push(Block::Heading {
-                text: Cell::Text("Allocation".to_string()),
-            });
             coverage_note(&allocation.lookthrough, &mut blocks);
             blocks.push(summary_block(&allocation.summary));
             blocks.push(bar_block(&allocation.lookthrough.slices));
         }
         for a in &allocation.accounts {
-            blocks.push(Block::Heading {
-                text: acc.cell(&a.account),
-            });
+            let mut inside = Vec::new();
             if !a.summary.is_empty() {
-                coverage_note(&a.lookthrough, &mut blocks);
-                blocks.push(summary_block(&a.summary));
-                blocks.push(bar_block(&a.lookthrough.slices));
+                coverage_note(&a.lookthrough, &mut inside);
+                inside.push(summary_block(&a.summary));
+                inside.push(bar_block(&a.lookthrough.slices));
             }
-            blocks.push(holdings_block(&a.holdings));
+            inside.push(holdings_block(&a.holdings));
+            blocks.push(Block::Fold {
+                text: acc.cell(&a.account),
+                value: total(&a.holdings),
+                blocks: inside,
+            });
         }
         as_of_foot(allocation, &mut blocks);
     }
@@ -270,15 +292,19 @@ mod tests {
         a.summary.clear();
         a.lookthrough = allocation::Allocation::default();
         let drawn = blocks(&a);
-        assert_eq!(drawn[0], json!({"t": "Note", "text": NO_COMPOSITION}));
-        assert_eq!(drawn[1]["t"], "Heading", "the accounts still list");
+        assert_eq!(drawn[0]["value"], "$11,000", "the total needs no filing");
+        assert_eq!(drawn[1], json!({"t": "Note", "text": NO_COMPOSITION}));
+        assert_eq!(drawn[2]["t"], "Fold", "the accounts still list");
     }
 
     #[test]
-    fn the_portfolio_is_a_heading_a_summary_a_bar_then_each_account() {
+    fn the_portfolio_is_a_heading_a_summary_a_bar_then_a_fold_per_account() {
         let a = snapshot(vec![], 1_000).allocation;
         let drawn = blocks(&a);
-        assert_eq!(drawn[0], json!({"t": "Heading", "text": "Allocation"}));
+        assert_eq!(
+            drawn[0],
+            json!({"t": "Heading", "text": "Allocation", "value": "$11,000"})
+        );
         let at = |i: usize| drawn[i]["t"].as_str().unwrap().to_string();
         let from = if drawn[1]["t"] == "Note" { 2 } else { 1 };
         assert_eq!((at(from), at(from + 1)), ("Table".into(), "Bar".into()));
@@ -287,11 +313,30 @@ mod tests {
             drawn[from]["head"],
             json!(["Class", "Target", "Actual", "\u{394}"])
         );
-        let fh = drawn
+        let folds = &drawn[from + 2..drawn.len() - 1];
+        assert_eq!(folds.len(), a.accounts.len());
+        for fold in folds {
+            assert_eq!(fold["t"], "Fold", "an account drawn outside its fold");
+            let inside = fold["blocks"].as_array().unwrap();
+            assert!(inside.iter().any(|b| b["class"] == "fs"), "{fold}");
+            assert!(inside.iter().any(|b| b["t"] == "Bar"), "{fold}");
+            let fh = inside.last().unwrap();
+            assert_eq!(fh["class"], "fh");
+            assert_eq!(fh["head"], json!(["Ticker", "Balance"]));
+        }
+    }
+
+    /// The first account's $9,000 includes the fund with no filing, which its
+    /// summary leaves out.
+    #[test]
+    fn a_folded_account_still_states_what_it_holds() {
+        let drawn = blocks(&snapshot(vec![], 1_000).allocation);
+        let values: Vec<_> = drawn
             .iter()
-            .find(|b| b["class"] == "fh")
-            .expect("no holdings table");
-        assert_eq!(fh["head"], json!(["Ticker", "Balance"]));
+            .filter(|b| b["t"] == "Fold")
+            .map(|b| b["value"].clone())
+            .collect();
+        assert_eq!(values, vec![json!("$9,000"), json!("$2,000")]);
     }
 
     #[test]
@@ -310,7 +355,7 @@ mod tests {
             h.as_of = None;
         }
         let drawn = blocks(&a);
-        assert_eq!(drawn.last().unwrap()["class"], "fh", "{drawn:?}");
+        assert_eq!(drawn.last().unwrap()["t"], "Fold", "{drawn:?}");
     }
 
     #[test]

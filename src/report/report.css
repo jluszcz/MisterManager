@@ -9,6 +9,17 @@
 main{max-width:72rem;margin:0 auto}
 h3{font-size:1.05rem;margin:1.2rem 0 .3rem}
 h4{font-size:.95rem;margin:1rem 0 .3rem}
+.valued{display:flex;align-items:baseline;gap:10px}
+.valued h3{flex:1;min-width:0;overflow-wrap:break-word}
+.value{font-size:1.05rem;font-weight:600;font-variant-numeric:tabular-nums;white-space:nowrap}
+.fold:not([open]){border-bottom:1px solid var(--rule)}
+.fold>summary{align-items:center;min-height:40px;cursor:pointer;list-style:none}
+.fold>summary::-webkit-details-marker{display:none}
+.fold>summary::before{content:"";flex:none;width:.4rem;height:.4rem;margin:0 .15rem;border:solid var(--mut);border-width:0 2px 2px 0;transform:rotate(-45deg)}
+.fold[open]>summary::before{transform:rotate(45deg)}
+.fold>summary:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+.fold h3{margin:0}
+@media (hover:hover){.fold>summary:hover{background:var(--soft)}}
 p.note{color:var(--mut);font-size:.88rem;margin:.5rem 0}
 p.foot{margin-top:1.5rem}
 .tbl{margin:0 0 1rem}
@@ -201,7 +212,7 @@ nav.tabs,footer{padding-left:max(16px,env(safe-area-inset-left),calc(50% - 36rem
 @media (pointer:coarse){
 .row{min-height:44px}
 .row.hd{min-height:0}
-select{min-height:44px}
+select,.fold>summary{min-height:44px}
 }
 @media (pointer:coarse) and (max-width:47.999rem){
 .ov:not(.hd),.lg,.sv:not(.hd),.rm:not(.hd),.rs:not(.hd),.ra:not(.hd){min-height:48px}

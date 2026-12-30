@@ -332,10 +332,29 @@
     return wrap;
   }
 
+  // A heading with the figure for what is under it at the far end.
+  function valued(tag, b) {
+    var line = el(tag, "valued");
+    line.appendChild(fill(el("h3"), b.text));
+    line.appendChild(fill(el("span", "value"), b.value));
+    return line;
+  }
+
+  function fold(b) {
+    var wrap = el("details", "fold");
+    wrap.appendChild(valued("summary", b));
+    b.blocks.forEach(function (inside) {
+      wrap.appendChild(block(inside));
+    });
+    return wrap;
+  }
+
   function block(b) {
     switch (b.t) {
       case "Heading":
-        return fill(el("h3"), b.text);
+        return b.value == null ? fill(el("h3"), b.text) : valued("div", b);
+      case "Fold":
+        return fold(b);
       case "Subheading":
         return el("h4", null, b.text);
       case "Note":
@@ -372,6 +391,8 @@
       if (b.t === "Heading") {
         into = el("div", "group");
         groups.appendChild(into);
+      } else if (b.t === "Fold") {
+        into = groups;
       }
       if (b.t !== "Chart") {
         charts = null;

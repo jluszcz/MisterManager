@@ -592,7 +592,9 @@ page is one file with its data and a small script inside it, so it works on a
 phone with no network and nothing to load. On a phone the tabs fold into a
 menu at the top and each row folds onto two lines; on a wider screen the tabs
 run along the top and every row is one line. Each container's goals sit under
-its own heading, and tapping a goal opens its history. The Planning tab shows
+its own heading, and tapping a goal opens its history. Funds gives the
+portfolio's value beside its allocation, then each account's value; tapping an
+account opens its own allocation and tickers. The Planning tab shows
 the transfers and the biweekly expenses over the waterfall that produced them,
 and the footer says when the page was written. A goal's `%` is colored the way
 the Savings screen colors it — red at nothing saved, yellow at halfway, green
