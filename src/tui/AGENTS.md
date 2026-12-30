@@ -91,7 +91,9 @@ visible rows: the fields it edits are the ones the screen filters by.
 
 `help` owns both, so a key cannot be called one thing in a footer and another in the panel. The
 scroll keys are in neither: `cursor::scroll_key` answers them identically on every list, and
-`the_scroll_keys_work_on_every_list_in_the_app` is what keeps that promise.
+`the_scroll_keys_work_on_every_list_in_the_app` is what keeps that promise. The help panel's own
+border is the exception, naming `↑/↓` beside the scrollbar while some of it is cut off: it has no
+cursor to say the arrows move anything, and it is where an owner looks for a key.
 
 - **The app-wide chrome (`0-9 screens · q quit`) is one string drawn against the right edge**, so the
   half ratatui truncates on a narrow terminal is the screen's own keys, never `q quit`. It is shown
