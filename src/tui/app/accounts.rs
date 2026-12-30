@@ -206,7 +206,7 @@ impl App {
     /// `App::move_goal`'s shape without its refusals: every account has a
     /// hand-kept place and the screen has no search to hide part of a kind.
     /// The block is the kind as `account::reorder` renumbers it, and the
-    /// reload is the whole app's, since the Overview and both ledgers stack
+    /// reload is the whole app's, since the Overview, both ledgers and Funds stack
     /// accounts in this order too.
     fn move_account(&mut self, direction: Move) -> Result<()> {
         let Some(row) = self.accounts.selected() else {
