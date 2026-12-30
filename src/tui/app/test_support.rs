@@ -204,7 +204,7 @@ open_modal!(
     "Fund source list"
 );
 
-/// The goal form that is open, whether `n` put it up alone or `e` opened the
+/// The goal form that is open, whether `a` put it up alone or `e` opened the
 /// panel on it.
 pub(super) fn open_goal_form(app: &App) -> &GoalForm {
     match &app.modal {

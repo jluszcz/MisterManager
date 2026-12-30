@@ -66,10 +66,15 @@ missed row shows up while the rows are still being entered. Which side is which 
 Credit, where a balance above the statement is more debt than it says rather than more money.
 Nothing is written: quitting forgets every target.
 
+Each ledger has one form that moves money, and `t` and `p` both open it. On Cash it is a transfer to
+any other account; on Credit it is a card payment. A payment is what spends from the Bill Payments
+goal and opens on the card's next due day, so pay a card from Credit: a transfer to one from Cash
+does neither.
+
 ### `4` Savings
 
 Every open goal with the container it belongs to. `Tab` filters by container, `[` and `]` by goal
-date, `a` allocates against the selected goal, `e` edits it in its panel (below), `t` moves part of its value to another
+date, `a` opens a blank goal, `p` pays into the selected one, `e` edits it in its panel (below), `t` moves part of its value to another
 goal in the same container — typing on its `To` field narrows the goals offered, and an
 optional note is recorded on both goals' histories; turning on `Lower target` says the money was
 spent towards the goal, so its target falls with its balance (a taxed goal's by the pre-tax part),
@@ -97,15 +102,14 @@ panel already editing the fields, and saving returns to the list. A figure enter
 rewritten in place rather than offset by a second row, and any row is editable whether a payday, an
 interest posting or the import wrote it. What a row cannot change is the goal it belongs to: moving
 one across containers would move a goal's value with no cash moved between the accounts. A
-misdirected allocation is deleted here and re-entered with `a` on the right goal.
+misdirected allocation is deleted here and re-entered with `p` on the right goal.
 
-`A` opens the allocation worksheet for the container — one amount, a line per goal, and a live
+`P` opens the payday worksheet for the container — one amount, a line per goal, and a live
 remaining counter, committed as a single batch that `U` takes back whole, unless a goal it moved
 money for has closed since. `/N` there sets the
 selected lines to a fraction of the amount, dividing again as each digit lands, and `Esc` finishes
 the divisor. `i` posts interest from
-the container's unallocated remainder, and `n` opens a blank goal (`n`, not `a`, which this screen
-spends on the allocation it is mostly used for).
+the container's unallocated remainder.
 
 ### `5` Planning
 
@@ -195,7 +199,8 @@ with one more paycheck to come, then the rest in proportion to what they ask.
 
 The table each round of goals is created from. `s` opens the picker, where `Space` toggles an entry
 and `Enter` creates every ticked one as a goal in the container the Savings screen's `Tab` names,
-all in one transaction.
+all in one transaction. `/` searches the picker, and an entry ticked stays ticked when a later search
+hides it.
 
 Whatever the month filter is showing opens already ticked and sorted to the top, since a tick alone
 is easy to miss in a list dozens long. Every entry is still listed below, so the filter is a
@@ -208,7 +213,7 @@ this year — is dated March 2028. A biennial entry that already has a goal date
 years instead, skipping the year between rather than filling it.
 
 `l` links the selected entry to an open goal that was not created from it — an imported goal, or
-one typed with `n` on Savings — so it counts in `Open`. Every container's unlinked goals are
+one typed with `a` on Savings — so it counts in `Open`. Every container's unlinked goals are
 offered with their month and year, those named like the entry and dated in its month first. The
 entry's existing links are listed above them, marked, and `u` unlinks one; a goal linked to another
 entry is never re-pointed.
@@ -300,9 +305,9 @@ screen gives up for the charts.
 
 ### `9` Recurring Transactions
 
-The rows whose amount and date are known in advance — the paycheck and the monthlies. `P` marks the
+The rows whose amount and date are known in advance — the paycheck and the monthlies. `p` marks the
 transaction the Paycheck-Eve column is derived from. `g` regenerates the selected one and `G` every
-one, reporting `removed / released / adopted / inserted`. `x` asks for a date and writes every one
+one, reporting `removed / released / adopted / inserted`. `X` asks for a date and writes every one
 that has not ended out to it. A payment due on a weekend end date still lands on the Monday. The
 list is ordered by `Next`, the soonest row each one has ahead of it; `Last` is the furthest.
 

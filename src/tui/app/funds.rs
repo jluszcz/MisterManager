@@ -34,7 +34,13 @@ impl App {
         match key.code {
             KeyCode::Esc => {
                 if !search::escape_kept_filter(&mut self.funds) {
+                    let typed = self.funds.amount_override().is_some();
                     self.funds.clear_filters();
+                    // Said because the amount is not a filter, and a press
+                    // meant for one can land on it.
+                    if typed && self.funds.amount_override().is_none() {
+                        self.status = self.back_to_the_line();
+                    }
                 }
             }
             KeyCode::Tab => self.funds.next_account(),
@@ -105,13 +111,19 @@ impl App {
         self.funds.set_amount_override(amount);
         self.status = match amount {
             Some(cents) => format!("investing {} this payday", crate::demo::figure(cents)),
-            None if self.funds.investment_amount().is_some() => {
-                "investing the Fund source's line".to_string()
-            }
-            None => "no planned amount to invest".to_string(),
+            None => self.back_to_the_line(),
         };
         self.close_modal();
         Ok(())
+    }
+
+    /// What is divided once no typed amount stands in for the line.
+    fn back_to_the_line(&self) -> String {
+        match self.funds.investment_amount() {
+            Some(_) => "investing the Fund source's line",
+            None => "no planned amount to invest",
+        }
+        .to_string()
     }
 
     /// Asks nothing of the investment account: which split is the source and
@@ -1211,9 +1223,14 @@ mod tests {
             app.funds.amount_override(),
             Some(Cents::from_dollars(1_234))
         );
+        assert_eq!(app.status, "", "the typed amount still stands");
 
         test_support::press(&mut app, KeyCode::Esc);
         assert_eq!(app.funds.amount_override(), None);
+        assert_eq!(app.status, "investing the Fund source's line");
+
+        test_support::press(&mut app, KeyCode::Esc);
+        assert_eq!(app.status, "", "there was no typed amount to discard");
     }
 
     /// An empty field is the form's own way back to the line, and a figure

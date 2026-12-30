@@ -29,13 +29,17 @@ impl App {
             return Ok(());
         }
         match key.code {
+            KeyCode::Esc => {
+                search::escape_kept_filter(&mut self.recurring_txn);
+            }
+            KeyCode::Char('/') => self.recurring_txn.begin_search(),
             KeyCode::Char('a') => self.open_recurring_txn_add()?,
             KeyCode::Char('e') => self.open_recurring_txn_edit()?,
             KeyCode::Char('d') => self.open_recurring_txn_delete(),
             KeyCode::Char('g') => self.regenerate_selected()?,
             KeyCode::Char('G') => self.regenerate_every()?,
-            KeyCode::Char('x') => self.open_extend()?,
-            KeyCode::Char('P') => self.make_paycheck()?,
+            KeyCode::Char('X') => self.open_extend()?,
+            KeyCode::Char('p') => self.make_paycheck()?,
             _ => {}
         }
         Ok(())
@@ -72,22 +76,29 @@ impl App {
             return Ok(());
         };
         let new = form.commit()?;
-        let verb = match form.editing {
+        let (verb, id) = match form.editing {
             Some(id) => {
                 recurring_txn::update(&self.db, id, &new)?;
-                "updated"
+                ("updated", id)
             }
-            None => {
-                recurring_txn::insert(&self.db, &new)?;
-                "added"
-            }
+            None => ("added", recurring_txn::insert(&self.db, &new)?),
         };
-        self.status = format!(
-            "{verb} {} · g generates its rows",
-            crate::demo::text(&new.description)
-        );
         self.close_modal();
-        self.reload()
+        self.reload()?;
+        // `g` acts on the row under the cursor, which is never one a kept
+        // search hides.
+        let shown = self
+            .recurring_txn
+            .rows()
+            .iter()
+            .any(|row| row.recurring_txn_id == id);
+        let next = if shown {
+            "g generates its rows"
+        } else {
+            "the search hides it · Esc clears"
+        };
+        self.status = format!("{verb} {} · {next}", crate::demo::text(&new.description));
+        Ok(())
     }
 
     /// The confirmation says what actually happens: the rows are released, not
@@ -116,7 +127,7 @@ impl App {
     /// Owned rather than borrowed because every one of those keys writes
     /// `self.status` afterwards, which the row's own borrow of
     /// `self.recurring_txn` would hold off -- and masked because the status
-    /// line is a place a figure or a name reaches a human. `g` and `P`
+    /// line is a place a figure or a name reaches a human. `g` and `p`
     /// each said that twice; the refusal itself stays at the call site, since
     /// `nothing_selected` is what every other screen's guard reads as too.
     fn selected_recurring_txn(&self) -> Option<(RecurringTxnId, String)> {
@@ -143,7 +154,7 @@ impl App {
         self.reload()
     }
 
-    /// `x`: ask how far out to write every recurring transaction, opening
+    /// `X`: ask how far out to write every recurring transaction, opening
     /// on one rolling window past the furthest any already reaches.
     fn open_extend(&mut self) -> Result<()> {
         let suggested = recurring_engine::extend_default(&self.db, self.today)?;
@@ -460,6 +471,12 @@ impl App {
     }
 
     pub(super) fn picker_key(&mut self, key: KeyEvent) -> Result<()> {
+        if let Some(Modal::Picker(picker)) = &mut self.modal
+            && picker.is_searching()
+        {
+            search::search_key(picker, key);
+            return Ok(());
+        }
         if key.code == KeyCode::Enter {
             return self.commit_picker();
         }
@@ -470,7 +487,12 @@ impl App {
             return Ok(());
         }
         match key.code {
-            KeyCode::Esc => self.close_modal(),
+            KeyCode::Esc => {
+                if !search::escape_kept_filter(picker) {
+                    self.close_modal();
+                }
+            }
+            KeyCode::Char('/') => picker.begin_search(),
             KeyCode::Char(' ') => picker.toggle(),
             _ => {}
         }
@@ -544,12 +566,13 @@ mod tests {
     use crate::db::txn::{Filter, NewTxn};
     use crate::db::{Db, goal, recurring_goal, recurring_txn, txn};
     use crate::money::Cents;
-    use crate::test_support::day;
+    use crate::test_support::{day, walk_until};
     use crate::tui::app::Screen;
     use crate::tui::app::test_support::*;
     use crate::tui::cursor::Scroll;
     use crate::tui::modal::{Confirm, Modal};
     use crate::tui::planning::Target;
+    use crate::tui::recurring_txn::RecurringTxnField;
     use crate::{db, goal as goal_engine};
     use chrono::NaiveDate;
     use jluszcz_finance_utils::tui::app::App as _;
@@ -1016,7 +1039,7 @@ mod tests {
         assert_eq!(app.recurring_txn.rows()[0].owned, 3);
     }
 
-    /// Push the mortgage's end out of the way, so `x` is what binds.
+    /// Push the mortgage's end out of the way, so `X` is what binds.
     fn endless_mortgage(app: &mut App) -> RecurringTxnId {
         let id = app.recurring_txn.rows()[0].recurring_txn_id;
         let found = recurring_txn::get(&app.db, id).unwrap();
@@ -1046,14 +1069,14 @@ mod tests {
         .unwrap();
     }
 
-    /// `x` opens on one window past the furthest reach: from 2026-08-15 the
+    /// `X` opens on one window past the furthest reach: from 2026-08-15 the
     /// three-month window ends 2026-11-15, so the form offers 2027-02-15.
     #[test]
-    fn x_opens_a_date_form_on_one_window_past_the_furthest_reach() {
+    fn capital_x_opens_a_date_form_on_one_window_past_the_furthest_reach() {
         let mut app = recurring_txns_app();
         add_mortgage_rule(&mut app);
 
-        press(&mut app, KeyCode::Char('x'));
+        press(&mut app, KeyCode::Char('X'));
 
         let Some(Modal::ExtendRecurringTxns(form)) = &app.modal else {
             panic!("x opened no extend form: {}", app.status);
@@ -1064,7 +1087,7 @@ mod tests {
     /// `Enter` on the form writes the rows out to the date it holds, and the
     /// screen's date column follows.
     #[test]
-    fn x_then_enter_extends_and_the_last_date_follows() {
+    fn capital_x_then_enter_extends_and_the_last_date_follows() {
         let mut app = recurring_txns_app();
         add_mortgage_rule(&mut app);
         endless_mortgage(&mut app);
@@ -1075,7 +1098,7 @@ mod tests {
             Some(day(2026, 11, 2))
         );
 
-        press(&mut app, KeyCode::Char('x'));
+        press(&mut app, KeyCode::Char('X'));
         press(&mut app, KeyCode::Enter);
 
         assert!(app.modal.is_none(), "{}", app.status);
@@ -1090,12 +1113,12 @@ mod tests {
     /// The date is typed, not just accepted: whatever the field holds is
     /// where the rows run to.
     #[test]
-    fn x_extends_to_the_date_typed() {
+    fn capital_x_extends_to_the_date_typed() {
         let mut app = recurring_txns_app();
         add_mortgage_rule(&mut app);
         let id = endless_mortgage(&mut app);
 
-        press(&mut app, KeyCode::Char('x'));
+        press(&mut app, KeyCode::Char('X'));
         for _ in 0..10 {
             press(&mut app, KeyCode::Backspace);
         }
@@ -1115,11 +1138,11 @@ mod tests {
     /// The extension is durable, or the next `g` would sweep the extra rows
     /// straight back out again.
     #[test]
-    fn a_g_after_an_x_keeps_the_extended_rows() {
+    fn a_g_after_a_capital_x_keeps_the_extended_rows() {
         let mut app = recurring_txns_app();
         add_mortgage_rule(&mut app);
         endless_mortgage(&mut app);
-        press(&mut app, KeyCode::Char('x'));
+        press(&mut app, KeyCode::Char('X'));
         press(&mut app, KeyCode::Enter);
         let extended = txn::count(&app.db).unwrap();
 
@@ -1135,14 +1158,14 @@ mod tests {
     /// A recurring transaction whose end has passed is not extended, and the
     /// status line counts it so an extension of nothing explains itself.
     #[test]
-    fn x_skips_a_rule_whose_end_has_passed_and_says_so() {
+    fn capital_x_skips_a_rule_whose_end_has_passed_and_says_so() {
         let mut app = recurring_txns_app();
         add_mortgage_rule(&mut app);
         let id = app.recurring_txn.rows()[0].recurring_txn_id;
         let found = recurring_txn::get(&app.db, id).unwrap();
         set_end(&mut app, id, &found, Some(day(2026, 8, 1)));
 
-        press(&mut app, KeyCode::Char('x'));
+        press(&mut app, KeyCode::Char('X'));
         press(&mut app, KeyCode::Enter);
 
         assert!(app.status.contains("extended 0"), "{}", app.status);
@@ -1160,7 +1183,7 @@ mod tests {
         let mut app = recurring_txns_app();
         add_mortgage_rule(&mut app);
 
-        press(&mut app, KeyCode::Char('x'));
+        press(&mut app, KeyCode::Char('X'));
         for _ in 0..10 {
             press(&mut app, KeyCode::Backspace);
         }
@@ -1200,7 +1223,7 @@ mod tests {
 
     /// The whole point of the flag: Paycheck-Eve stops being today.
     #[test]
-    fn capital_p_names_the_paycheck_rule_and_the_overview_column_follows_it() {
+    fn p_names_the_paycheck_rule_and_the_overview_column_follows_it() {
         let mut app = recurring_txns_app();
         assert_eq!(app.dates.adhoc, today(), "no paycheck transaction yet");
 
@@ -1223,7 +1246,7 @@ mod tests {
         type_str(&mut app, "2026-08-28");
         press(&mut app, KeyCode::Enter);
 
-        press(&mut app, KeyCode::Char('P'));
+        press(&mut app, KeyCode::Char('p'));
 
         assert!(app.recurring_txn.rows()[0].is_paycheck);
         assert_eq!(
@@ -1244,7 +1267,7 @@ mod tests {
     /// this scrubs first, so only carrying the *offset* across the moved
     /// baseline can make it pass.
     #[test]
-    fn capital_p_moves_the_baseline_and_carries_a_nonzero_scrub_across_it() {
+    fn p_moves_the_baseline_and_carries_a_nonzero_scrub_across_it() {
         let mut app = recurring_txns_app();
         press(&mut app, KeyCode::Char('1'));
         press(&mut app, KeyCode::Right);
@@ -1270,7 +1293,7 @@ mod tests {
         type_str(&mut app, "2026-08-28");
         press(&mut app, KeyCode::Enter);
 
-        press(&mut app, KeyCode::Char('P'));
+        press(&mut app, KeyCode::Char('p'));
 
         assert_eq!(app.dates.adhoc, day(2026, 8, 27), "the baseline moved");
         assert_eq!(
@@ -1320,8 +1343,7 @@ mod tests {
         match &app.modal {
             Some(Modal::RecurringTxn(form)) => {
                 assert_eq!(
-                    form.display(crate::tui::recurring_txn::RecurringTxnField::Description)
-                        .plain_text(),
+                    form.display(RecurringTxnField::Description).plain_text(),
                     "Mortgage"
                 );
                 assert_eq!(
@@ -1996,5 +2018,136 @@ mod tests {
             );
             recurring_txn::delete(&app.db, id).unwrap();
         }
+    }
+
+    /// A needle narrows by description or amount, and the row keys act on what
+    /// is left; `G` still reaches every recurring transaction.
+    #[test]
+    fn slash_narrows_the_recurring_transactions_and_esc_restores_them() {
+        let mut app = recurring_txns_app();
+        add_mortgage_rule(&mut app);
+        let checking = account::list(&app.db).unwrap()[0].id;
+        crate::db::recurring_txn::insert(
+            &app.db,
+            &crate::db::recurring_txn::NewRecurringTxn {
+                account_id: checking,
+                to_account_id: None,
+                cents: Cents::from_dollars(-55),
+                description: "Gym".to_string(),
+                cadence: crate::db::recurring_txn::Cadence::Monthly,
+                anchor_date: day(2026, 9, 15),
+                horizon: None,
+            },
+        )
+        .unwrap();
+        app.reload().unwrap();
+        let shown = |app: &App| -> Vec<String> {
+            let rows = app.recurring_txn.rows();
+            rows.iter().map(|r| r.description.clone()).collect()
+        };
+        assert_eq!(shown(&app).len(), 2);
+
+        press(&mut app, KeyCode::Char('/'));
+        type_str(&mut app, "gYm");
+        assert_eq!(shown(&app), ["Gym"]);
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.recurring_txn.selected().unwrap().description, "Gym");
+        assert!(drawn(&mut app).contains("/gYm"));
+
+        press(&mut app, KeyCode::Char('G'));
+        assert_eq!(shown(&app), ["Gym"], "a reload dropped the kept search");
+        assert!(
+            crate::db::recurring_txn::owned_counts(&app.db)
+                .unwrap()
+                .len()
+                == 2,
+            "G stopped at the rows on screen"
+        );
+
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(shown(&app).len(), 2);
+
+        press(&mut app, KeyCode::Char('/'));
+        type_str(&mut app, "1200");
+        assert_eq!(shown(&app), ["Mortgage"]);
+    }
+
+    /// An edit can take a row out of the search that found it, and `g` then
+    /// acts on whichever row the cursor fell to.
+    #[test]
+    fn an_edit_the_search_then_hides_is_not_told_that_g_generates_its_rows() {
+        let mut app = recurring_txns_app();
+        add_mortgage_rule(&mut app);
+        press(&mut app, KeyCode::Char('/'));
+        type_str(&mut app, "mortgage");
+        press(&mut app, KeyCode::Enter);
+
+        press(&mut app, KeyCode::Char('e'));
+        walk_until!(
+            matches!(&app.modal, Some(Modal::RecurringTxn(f))
+                if f.focus == RecurringTxnField::Description),
+            press(&mut app, KeyCode::Tab),
+        );
+        ctrl_press(&mut app, 'u');
+        type_str(&mut app, "House");
+        press(&mut app, KeyCode::Enter);
+
+        assert!(app.modal.is_none(), "{}", app.status);
+        assert!(app.recurring_txn.rows().is_empty());
+        assert_eq!(
+            app.status,
+            "updated House · the search hides it · Esc clears"
+        );
+    }
+
+    /// Ticks belong to entries rather than to places on screen, so a search
+    /// neither moves one nor drops one it hides.
+    #[test]
+    fn a_picker_search_keeps_the_ticks_it_hides_and_space_ticks_the_row_shown() {
+        let mut app = app_with_recurring_goals();
+        open_september_picker(&mut app);
+        assert_eq!(chosen(&app), ["Lego"]);
+
+        press(&mut app, KeyCode::Char('/'));
+        type_str(&mut app, "rolex");
+        assert_eq!(entries(&app), ["Rolex"]);
+        assert!(drawn(&mut app).contains("/rolex"));
+        press(&mut app, KeyCode::Enter);
+        assert!(app.modal.is_some(), "Enter in the box created the goals");
+
+        press(&mut app, KeyCode::Char(' '));
+        assert_eq!(chosen(&app), ["Lego", "Rolex"]);
+
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(entries(&app).len(), 3, "Esc must clear the search first");
+        press(&mut app, KeyCode::Esc);
+        assert!(app.modal.is_none());
+    }
+
+    #[test]
+    fn enter_creates_a_ticked_entry_the_picker_search_hides() {
+        let mut app = app_with_recurring_goals();
+        open_september_picker(&mut app);
+        press(&mut app, KeyCode::Char('/'));
+        type_str(&mut app, "rolex");
+        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::Char(' '));
+        press(&mut app, KeyCode::Enter);
+
+        assert_eq!(app.status, "created 2 goals");
+    }
+
+    /// The count and the container stay on the border at the minimum width
+    /// whatever the search is doing.
+    #[test]
+    fn the_picker_title_is_drawn_whole_in_every_search_state() {
+        let mut app = app_with_recurring_goals();
+        open_september_picker(&mut app);
+        assert!(drawn(&mut app).contains("in Rainy Day · Esc cancel"));
+        press(&mut app, KeyCode::Char('/'));
+        type_str(&mut app, "rolex");
+        assert!(drawn(&mut app).contains("Enter to keep · Esc to clear"));
+        press(&mut app, KeyCode::Enter);
+        assert!(drawn(&mut app).contains("in Rainy Day · Esc clear"));
     }
 }

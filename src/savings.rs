@@ -106,7 +106,7 @@ pub fn unallocated(excess: Cents) -> Cents {
 /// The one place a goal is unpacked into [`crate::calc::per_paycheck`]'s
 /// arguments. Three callers want the same number and would otherwise each
 /// unpack it themselves: the Savings screen's `$/Pay` column, the payday
-/// worksheet `A` prefills, and the one Planning's `t` prefills. A figure the
+/// worksheet `P` prefills, and the one Planning's `t` prefills. A figure the
 /// screen shows and a figure the prefill writes must be the same figure, and
 /// three copies of the unpacking is how they stop being.
 ///

@@ -410,7 +410,7 @@ impl App {
     }
 
     /// What `$/Pay` counts a runway in, read per reload for the reason the
-    /// count above is: `P`, `e` and `d` on the recurring transactions move the
+    /// count above is: `p`, `e` and `d` on the recurring transactions move the
     /// paycheck, and all three reload.
     pub(super) fn paydays(&self) -> Result<crate::calc::Paydays> {
         crate::recurring_txn::paydays(&self.db, self.today, self.periods_per_year()?)
@@ -577,6 +577,10 @@ impl App {
                 search::search_key(&mut self.funds, key);
                 return Ok(());
             }
+            Screen::RecurringTxns if self.recurring_txn.is_searching() => {
+                search::search_key(&mut self.recurring_txn, key);
+                return Ok(());
+            }
             _ => {}
         }
         match key.code {
@@ -668,7 +672,7 @@ impl App {
 
     /// Re-query everything after a write, a filter change, or a scrub.
     fn reload(&mut self) -> Result<()> {
-        // Derived from the paycheck recurring transaction, so `P`, `e` and `d`
+        // Derived from the paycheck recurring transaction, so `p`, `e` and `d`
         // all move it. The scrub is an offset from the baseline, so it moves
         // with it rather than being silently reinterpreted against a new one.
         let previous = self.dates.adhoc;
@@ -787,6 +791,9 @@ impl App {
             Screen::RecurringGoals if self.recurring_goal.is_searching() => {
                 search_footer(&self.recurring_goal)
             }
+            Screen::RecurringTxns if self.recurring_txn.is_searching() => {
+                search_footer(&self.recurring_txn)
+            }
             Screen::Overview
             | Screen::Cash
             | Screen::Credit
@@ -816,10 +823,11 @@ impl App {
                 ("e", self.ledger().selected().is_some()),
                 ("d", self.ledger().selected().is_some()),
                 ("t", self.screen == Screen::Cash),
+                ("p", self.screen == Screen::Credit),
                 ("r", self.ledger().selected_account().is_some()),
             ],
             Screen::Savings => vec![
-                ("a", self.savings.selected().is_some()),
+                ("p", self.savings.selected().is_some()),
                 ("e", self.savings.selected().is_some()),
                 ("c", self.savings.selected().is_some()),
                 ("f", self.savings.selected().is_some()),
@@ -866,11 +874,12 @@ impl App {
             Screen::RecurringTxns => {
                 let row = self.recurring_txn.selected();
                 vec![
+                    ("Esc", !self.recurring_txn.search().is_empty()),
                     ("e", row.is_some()),
                     ("d", row.is_some()),
                     ("g", row.is_some()),
                     (
-                        "P",
+                        "p",
                         row.is_some_and(|row| row.to.is_none() && !row.is_paycheck),
                     ),
                 ]
@@ -958,6 +967,9 @@ impl App {
             Screen::Planning => Topic::Planning,
             Screen::Funds if self.funds.is_searching() => Topic::FundsSearch,
             Screen::Funds => Topic::Funds,
+            Screen::RecurringTxns if self.recurring_txn.is_searching() => {
+                Topic::RecurringTxnsSearch
+            }
             Screen::RecurringTxns => Topic::RecurringTxns,
             Screen::RecurringGoals if self.recurring_goal.is_searching() => {
                 Topic::RecurringGoalsSearch
@@ -1465,7 +1477,7 @@ mod tests {
     fn a_message_under_an_open_modal_does_not_fade() {
         let mut app = app();
         press(&mut app, KeyCode::Char('4'));
-        press(&mut app, KeyCode::Char('a'));
+        press(&mut app, KeyCode::Char('p'));
         type_str(&mut app, "/0");
         press(&mut app, KeyCode::Enter);
         assert!(app.modal.is_some(), "the form must stay open");
@@ -2339,7 +2351,7 @@ mod tests {
     /// moves, and the pickers and lists are catalogs by name.
     ///
     /// Four are left out because they open blank or on dates alone: a new
-    /// account, a new split profile, `x` on Recurring Transactions and `w` on
+    /// account, a new split profile, `X` on Recurring Transactions and `w` on
     /// Retirement.
     #[cfg(feature = "demo")]
     #[rustfmt::skip]
@@ -2368,12 +2380,12 @@ mod tests {
             m((Planning, '2', onto_one_account, Char('r')), "reconcile", &["Everyday"], &[]),
             m((Planning, '2', onto_an_account_with_a_target, Char('r')), "reconcile", &["Everyday"], &["1,200"]),
             m((Planning, '2', stay, Char('t')), "transfer", &["Everyday", "Rainy Day"], &[]),
-            m((EveryList, '2', stay, Char('p')), "transfer", &["Everyday", "Card One"], &[]),
+            m((EveryList, '3', stay, Char('p')), "transfer", &["Everyday", "Card One"], &[]),
             m((Planning, '4', stay, Char('e')), "goal panel, editing the goal", &["Bill Payments"], &["1,000"]),
-            m((Planning, '4', stay, Char('a')), "allocation", &["Bill Payments", "Rainy Day"], &["1,000"]),
-            m((EveryList, '4', stay, Char('A')), "worksheet", &["Rainy Day", "Couch", "Vacation 2027"], &["500.00"]),
+            m((Planning, '4', stay, Char('p')), "allocation", &["Bill Payments", "Rainy Day"], &["1,000"]),
+            m((EveryList, '4', stay, Char('P')), "worksheet", &["Rainy Day", "Couch", "Vacation 2027"], &["500.00"]),
             m((EveryList, '4', after_interest_lands, Char('i')), "worksheet", &["Rainy Day", "Couch"], &["950.00"]),
-            m((Planning, '4', stay, Char('n')), "goal", &["Rainy Day"], &[]),
+            m((Planning, '4', stay, Char('a')), "goal", &["Rainy Day"], &[]),
             m((EveryList, '4', stay, Char('c')), "close out", &["Couch"], &["250.00"]),
             m((EveryList, '4', stay, Char('t')), "goal transfer", &["Couch", "Vacation 2027"], &["250.00"]),
             m((Planning, '4', onto_a_funded_goal, Enter), "goal panel", &["Roth IRA"], &["1,000"]),
@@ -2619,7 +2631,7 @@ mod tests {
     fn no_modal_shows_the_app_wide_keys() {
         let mut app = app();
         press(&mut app, KeyCode::Char('4'));
-        press(&mut app, KeyCode::Char('A'));
+        press(&mut app, KeyCode::Char('P'));
         assert!(app.modal.is_some());
         assert_eq!(app.footer_chrome(), "");
         assert!(!footer_row(&mut app).contains("0-9 screens"));
@@ -2633,7 +2645,7 @@ mod tests {
     fn a_modal_hosted_search_box_shows_no_app_wide_keys() {
         let mut app = app();
         press(&mut app, KeyCode::Char('4'));
-        press(&mut app, KeyCode::Char('A'));
+        press(&mut app, KeyCode::Char('P'));
         press(&mut app, KeyCode::Tab);
         press(&mut app, KeyCode::Tab);
         press(&mut app, KeyCode::Char('/'));
@@ -2707,18 +2719,17 @@ mod tests {
     }
 
     /// The ledger footer is the second widest of the eight -- Savings is the
-    /// one closest to the edge -- and grouping `a/t/p` under one word is what
-    /// bought it room for the app-wide keys. Cash is the state that gets
-    /// measured: it is the Credit footer plus `t`, which is one key inside
-    /// that group.
+    /// one closest to the edge -- and grouping the money keys under one word is what
+    /// bought it room for the app-wide keys. Cash stands for both:
+    /// the Credit footer differs by one letter inside that group.
     #[test]
     fn the_ledger_footers_key_hints_fit_the_minimum_width() {
         let mut app = app();
         press(&mut app, KeyCode::Char('2'));
-        // An account filter is what `r target` needs, and the widest line.
+        // An account filter is what `r reconcile` needs, and the widest line.
         press(&mut app, KeyCode::Tab);
         let footer = footer_line(&app);
-        assert!(footer.contains("r target"), "{footer}");
+        assert!(footer.contains("r reconcile"), "{footer}");
         assert!(
             footer.chars().count() <= usize::from(MIN_WIDTH),
             "{} ({})",
@@ -2767,7 +2778,7 @@ mod tests {
         assert_eq!(footer_of(&mut app, '1'), "←/→ scrub · ⇧←→ week");
         assert_eq!(
             footer_of(&mut app, '2'),
-            "Tab acct · [ ] month · Esc clear · / search · a/t/p money · e edit · d delete"
+            "Tab acct · [ ] month · Esc clear · / search · a/t money · e edit · d delete"
         );
         assert_eq!(
             footer_of(&mut app, '3'),
@@ -2775,7 +2786,7 @@ mod tests {
         );
         assert_eq!(
             footer_of(&mut app, '4'),
-            "Tab acct · [ ] month · Esc clear · / search · a/A/i/t money · U undo · n/e/c/f/F/Enter/⇧↑↓ goal"
+            "Tab acct · [ ] month · Esc clear · / search · p/P/i/t money · U undo · a/e/c/f/F/Enter/⇧↑↓ goal"
         );
         assert_eq!(
             footer_of(&mut app, '5'),
@@ -2789,7 +2800,10 @@ mod tests {
             footer_of(&mut app, '6'),
             "[ ] month · Esc clear · / search · a add · s savings"
         );
-        assert_eq!(footer_of(&mut app, '9'), "a add · G all · x extend");
+        assert_eq!(
+            footer_of(&mut app, '9'),
+            "/ search · a add · G all · X extend"
+        );
     }
 
     /// `Esc` clears a scrub, so the footer names it only while there is one to
@@ -2887,12 +2901,12 @@ mod tests {
     }
 
     #[test]
-    fn the_ledger_footer_offers_a_target_only_under_an_account_filter() {
+    fn the_ledger_footer_offers_to_reconcile_only_under_an_account_filter() {
         let mut app = app();
         press(&mut app, KeyCode::Char('2'));
-        assert!(!footer(&app).contains("r target"));
+        assert!(!footer(&app).contains("r reconcile"));
         press(&mut app, KeyCode::Tab);
-        assert!(footer(&app).ends_with(" · r target"));
+        assert!(footer(&app).ends_with(" · r reconcile"));
     }
 
     #[test]
@@ -2920,7 +2934,7 @@ mod tests {
     fn the_savings_footer_offers_a_transfer_only_beside_another_open_goal() {
         let mut app = app();
         press(&mut app, KeyCode::Char('4'));
-        assert!(footer(&app).contains("a/A/i/t money"));
+        assert!(footer(&app).contains("p/P/i/t money"));
 
         let couch = app
             .savings
@@ -2931,7 +2945,24 @@ mod tests {
             .goal_id;
         goal::move_value(&app.db, couch, None, today()).unwrap();
         app.reload().unwrap();
-        assert!(footer(&app).contains("a/A/i money"), "{}", footer(&app));
+        assert!(footer(&app).contains("p/P/i money"), "{}", footer(&app));
+    }
+
+    /// `Esc` there clears a search and nothing else.
+    #[test]
+    fn the_recurring_footer_offers_esc_only_while_a_search_is_kept() {
+        let mut app = app();
+        press(&mut app, KeyCode::Char('9'));
+        assert!(!footer(&app).contains("Esc"), "{}", footer(&app));
+
+        press(&mut app, KeyCode::Char('/'));
+        type_str(&mut app, "gym");
+        press(&mut app, KeyCode::Enter);
+        assert!(
+            footer(&app).starts_with("Esc clear · / search"),
+            "{}",
+            footer(&app)
+        );
     }
 
     #[test]
@@ -2962,7 +2993,7 @@ mod tests {
             .unwrap();
             app.reload().unwrap();
             press(&mut app, KeyCode::Char('9'));
-            assert_eq!(footer(&app).contains("P paycheck"), offered);
+            assert_eq!(footer(&app).contains("p paycheck"), offered);
             recurring_txn::delete(&app.db, id).unwrap();
         }
     }
@@ -2990,7 +3021,7 @@ mod tests {
         recurring_txn::set_paycheck(&app.db, id).unwrap();
         app.reload().unwrap();
         press(&mut app, KeyCode::Char('9'));
-        assert!(!footer(&app).contains("P paycheck"), "{}", footer(&app));
+        assert!(!footer(&app).contains("p paycheck"), "{}", footer(&app));
     }
 
     #[test]
@@ -3004,7 +3035,7 @@ mod tests {
         press(&mut app, KeyCode::Enter);
         assert!(app.savings.selected().is_none());
         assert!(
-            footer(&app).ends_with("A/i money · U undo · n/F goal"),
+            footer(&app).ends_with("P/i money · U undo · a/F goal"),
             "{}",
             footer(&app)
         );
@@ -3243,7 +3274,7 @@ mod tests {
             "Ctrl+F marked a goal"
         );
 
-        for c in ['a', 'e', 'c', 'n', 'i', 'A', 'U'] {
+        for c in ['a', 'e', 'c', 'p', 'i', 'P', 'U'] {
             ctrl_press(&mut app, c);
             assert!(app.modal.is_none(), "Ctrl+{c} opened a modal");
         }
@@ -3403,7 +3434,7 @@ mod tests {
         for tabs in 0..3 {
             let mut app = app();
             press(&mut app, KeyCode::Char('4'));
-            press(&mut app, KeyCode::Char('A'));
+            press(&mut app, KeyCode::Char('P'));
             assert!(
                 matches!(app.modal, Some(Modal::Worksheet(_))),
                 "no worksheet opened"
@@ -3423,7 +3454,7 @@ mod tests {
     fn a_worksheet_waiting_on_a_slash_types_the_question_mark_into_a_filter() {
         let mut app = app();
         press(&mut app, KeyCode::Char('4'));
-        press(&mut app, KeyCode::Char('A'));
+        press(&mut app, KeyCode::Char('P'));
         // `/` is the slash operator only with the line list focused. On Amount
         // it is a typed character that is not a digit, and so dropped; on Date
         // it lands in the date.
@@ -3479,7 +3510,7 @@ mod tests {
     fn the_panel_describes_the_modal_not_the_screen_behind_it() {
         let mut app = app();
         press(&mut app, KeyCode::Char('4'));
-        press(&mut app, KeyCode::Char('a'));
+        press(&mut app, KeyCode::Char('p'));
         press(&mut app, KeyCode::F(1));
 
         assert!(open_on(&app, Topic::Form));
@@ -3516,12 +3547,13 @@ mod tests {
                     "Esc",
                     "/",
                     "a",
-                    "A",
+                    "p",
+                    "P",
                     "i",
                     "t",
                     "e",
                     "c",
-                    "n",
+                    "d",
                     "⇧↑↓",
                     "f",
                     "F",
@@ -3539,12 +3571,15 @@ mod tests {
                     "Tab", "BackTab", "Esc", "/", "a", "e", "d", "g", "G", "s", "i",
                 ],
             ),
-            (Topic::RecurringTxns, &["a", "e", "d", "g", "G", "x", "P"]),
+            (
+                Topic::RecurringTxns,
+                &["Esc", "/", "a", "e", "d", "g", "G", "X", "p"],
+            ),
             (
                 Topic::RecurringGoals,
                 &["[ ]", "Esc", "/", "a", "e", "d", "s", "l"],
             ),
-            (Topic::Accounts, &["a", "e", "c", "⇧↑↓"]),
+            (Topic::Accounts, &["a", "e", "c", "d", "⇧↑↓"]),
             (Topic::Retirement, &["[ ]", "{ }", "w", "Esc", "←/→", "e"]),
         ];
         assert_documented(&handlers);
@@ -3629,7 +3664,7 @@ mod tests {
     ///   cancels.
     #[test]
     fn every_key_a_modal_handler_matches_appears_in_its_table() {
-        let handlers: [(Topic, &[&str]); 16] = [
+        let handlers: [(Topic, &[&str]); 18] = [
             (
                 Topic::Worksheet,
                 &[
@@ -3650,12 +3685,20 @@ mod tests {
                     "Esc",
                 ],
             ),
-            (Topic::Picker, &["Space", "Enter", "Esc"]),
+            (Topic::Picker, &["/", "Space", "Enter", "Esc"]),
             (Topic::Destination, &["/", "Enter", "Esc", "e"]),
             (Topic::Link, &["/", "Enter", "Esc", "u"]),
             (Topic::FundSource, &["Enter", "Esc"]),
             (
                 Topic::LinkSearch,
+                &["Ctrl+A/E/B/F/W/U/K/D", "Enter", "Esc", "Backspace", "F1"],
+            ),
+            (
+                Topic::PickerSearch,
+                &["Ctrl+A/E/B/F/W/U/K/D", "Enter", "Esc", "Backspace", "F1"],
+            ),
+            (
+                Topic::RecurringTxnsSearch,
                 &["Ctrl+A/E/B/F/W/U/K/D", "Enter", "Esc", "Backspace", "F1"],
             ),
             (
@@ -3885,7 +3928,7 @@ mod tests {
     fn the_arrow_keys_step_the_worksheet_date_by_a_day() {
         let mut app = app();
         press(&mut app, KeyCode::Char('4'));
-        press(&mut app, KeyCode::Char('A'));
+        press(&mut app, KeyCode::Char('P'));
         press(&mut app, KeyCode::Tab);
 
         press(&mut app, KeyCode::Right);
@@ -3970,7 +4013,7 @@ mod tests {
     fn shift_and_an_arrow_step_the_worksheet_date_a_week() {
         let mut app = app();
         press(&mut app, KeyCode::Char('4'));
-        press(&mut app, KeyCode::Char('A'));
+        press(&mut app, KeyCode::Char('P'));
         press(&mut app, KeyCode::Tab);
 
         shift_press(&mut app, KeyCode::Right);

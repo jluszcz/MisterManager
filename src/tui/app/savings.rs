@@ -53,13 +53,16 @@ impl App {
                 }
             }
             KeyCode::Char('/') => self.savings.begin_search(),
-            KeyCode::Char('a') => self.open_allocate()?,
-            KeyCode::Char('A') => self.open_payday()?,
+            KeyCode::Char('a') => self.open_new_goal()?,
+            KeyCode::Char('p') => self.open_allocate()?,
+            KeyCode::Char('P') => self.open_payday()?,
             KeyCode::Char('i') => self.open_interest()?,
             KeyCode::Char('t') => self.open_goal_transfer()?,
             KeyCode::Char('e') => self.open_goal_edit()?,
             KeyCode::Char('c') => self.open_close_out()?,
-            KeyCode::Char('n') => self.open_new_goal()?,
+            KeyCode::Char('d') => {
+                self.status = "a goal is ended, not deleted · c ends it".to_string()
+            }
             KeyCode::Char('f') => self.toggle_favorite()?,
             KeyCode::Char('F') => self.savings.toggle_favorites_only(),
             KeyCode::Char('U') => self.open_undo()?,
@@ -130,7 +133,7 @@ impl App {
         self.reload()
     }
 
-    /// `n`: a goal typed from scratch, in the container the screen defaults
+    /// `a`: a goal typed from scratch, in the container the screen defaults
     /// to. The container is checked here rather than only at commit, so the
     /// form never opens over a container it invented.
     fn open_new_goal(&mut self) -> Result<()> {
@@ -147,7 +150,7 @@ impl App {
         Ok(())
     }
 
-    /// `e` and `n` share a form, so they share a commit: an id means the goal
+    /// `e` and `a` share a form, so they share a commit: an id means the goal
     /// exists and is being edited, and none means it is being created in the
     /// container the screen defaults to.
     pub(super) fn commit_goal(&mut self) -> Result<()> {
@@ -304,7 +307,7 @@ impl App {
     /// Where the destinations come from is [`App::selected_goal_with_siblings`]'s
     /// to say. What is this opener's own is the refusal: a container holding
     /// nothing else open gets a status line rather than a form over an empty
-    /// selector, since returning value to unallocated is `a` with a negative
+    /// selector, since returning value to unallocated is `p` with a negative
     /// amount and ending the goal is `c`.
     fn open_goal_transfer(&mut self) -> Result<()> {
         let Some(goal) = self.selected_goal_with_siblings()? else {
@@ -324,8 +327,8 @@ impl App {
         Ok(())
     }
 
-    /// Unlike `a` and `c`, `U` really does undo this one: the two rows are
-    /// one batch -- the same promise `A` and `i` make -- so the status line
+    /// Unlike `p` and `c`, `U` really does undo this one: the two rows are
+    /// one batch -- the same promise `P` and `i` make -- so the status line
     /// says so rather than saying what `U` will not reach.
     pub(super) fn commit_goal_transfer(&mut self) -> Result<()> {
         let Some(Modal::GoalTransfer(form)) = &self.modal else {
@@ -744,7 +747,7 @@ mod tests {
     fn the_goal_modal_names_the_job_it_is_doing() {
         let mut app = app();
         press(&mut app, KeyCode::Char('4'));
-        press(&mut app, KeyCode::Char('n'));
+        press(&mut app, KeyCode::Char('a'));
         assert!(drawn(&mut app).contains("New goal"));
 
         press(&mut app, KeyCode::Esc);
@@ -754,7 +757,7 @@ mod tests {
 
     /// A goal's container is fixed at creation, and under the `Tab` filter's
     /// All the screen's own title says only "Savings · All" -- so without this
-    /// the border is silent about which container `n` is about to create in,
+    /// the border is silent about which container `a` is about to create in,
     /// the way `Picker` and `Worksheet` never are about theirs.
     #[test]
     fn the_new_goal_modal_names_the_container_it_will_create_in() {
@@ -765,7 +768,7 @@ mod tests {
             "the fixture must open on All for this to be worth asserting"
         );
 
-        press(&mut app, KeyCode::Char('n'));
+        press(&mut app, KeyCode::Char('a'));
 
         assert!(drawn(&mut app).contains("New goal in Rainy Day"));
     }
@@ -825,7 +828,7 @@ mod tests {
     /// The written allocation must be on screen without another keystroke,
     /// and the container's unallocated remainder must move with it.
     #[test]
-    fn a_on_the_savings_screen_writes_an_allocation_against_the_selected_goal() {
+    fn p_on_the_savings_screen_writes_an_allocation_against_the_selected_goal() {
         let mut app = app();
         press(&mut app, KeyCode::Char('4'));
         // Down once: the undated Couch heads the list, and this is the goal
@@ -834,7 +837,7 @@ mod tests {
         assert_eq!(app.savings.selected().unwrap().name, "Vacation 2027");
         let before = app.savings.excess()[0].1;
 
-        press(&mut app, KeyCode::Char('a'));
+        press(&mut app, KeyCode::Char('p'));
         type_str(&mut app, "454");
         press(&mut app, KeyCode::Enter);
 
@@ -858,7 +861,7 @@ mod tests {
         assert_eq!(app.savings.excess()[0].1, Cents(250_001));
         let before = app.savings.rows()[0].current;
 
-        press(&mut app, KeyCode::Char('a'));
+        press(&mut app, KeyCode::Char('p'));
         type_str(&mut app, "/2");
         press(&mut app, KeyCode::Enter);
 
@@ -877,7 +880,7 @@ mod tests {
         write(&app.db, savings, day(2026, 8, 15), 1_255_000, "Interest");
         app.reload().unwrap();
 
-        press(&mut app, KeyCode::Char('a'));
+        press(&mut app, KeyCode::Char('p'));
         type_str(&mut app, "/12");
 
         let screen = drawn(&mut app);
@@ -895,7 +898,7 @@ mod tests {
         write(&app.db, savings, day(2026, 8, 15), 1_255_000, "Interest");
         app.reload().unwrap();
 
-        press(&mut app, KeyCode::Char('a'));
+        press(&mut app, KeyCode::Char('p'));
 
         let screen = drawn(&mut app);
         assert!(
@@ -905,13 +908,13 @@ mod tests {
     }
 
     #[test]
-    fn a_on_the_savings_screen_with_nothing_selected_says_so() {
+    fn p_on_the_savings_screen_with_nothing_selected_says_so() {
         let mut app = app();
         press(&mut app, KeyCode::Char('4'));
         press(&mut app, KeyCode::Char('/'));
         type_str(&mut app, "zzz");
         press(&mut app, KeyCode::Enter);
-        press(&mut app, KeyCode::Char('a'));
+        press(&mut app, KeyCode::Char('p'));
 
         assert!(app.modal.is_none());
         assert_eq!(app.status, "nothing selected");
@@ -979,7 +982,7 @@ mod tests {
         assert_eq!(app.savings.excess()[0].1, before);
     }
 
-    /// The money is owed rather than freed, so the remainder `A` and `i`
+    /// The money is owed rather than freed, so the remainder `P` and `i`
     /// divide does not rise by it.
     #[test]
     fn c_back_to_checking_closes_the_goal_and_leaves_the_remainder_alone() {
@@ -1374,7 +1377,7 @@ mod tests {
     }
 
     /// There is nowhere for the value to go, so the form does not open over a
-    /// selector with nothing in it. Returning value to unallocated is `a`
+    /// selector with nothing in it. Returning value to unallocated is `p`
     /// with a negative amount, and ending the goal is `c`.
     #[test]
     fn t_refuses_a_container_whose_only_open_goal_is_the_selected_one() {
@@ -1522,14 +1525,14 @@ mod tests {
         assert_eq!(app.savings.rows().len(), 2);
     }
 
-    /// `n` is a free-form goal: a name, a target and a date, in the container
+    /// `a` is a free-form goal: a name, a target and a date, in the container
     /// the `Tab` filter names. Creating goals *from* recurring goal entries is
     /// `s` on screen 6, over on the table those entries live in.
     #[test]
-    fn n_on_savings_opens_a_blank_goal_form() {
+    fn a_on_savings_opens_a_blank_goal_form() {
         let mut app = app();
         press(&mut app, KeyCode::Char('4'));
-        press(&mut app, KeyCode::Char('n'));
+        press(&mut app, KeyCode::Char('a'));
 
         let Some(Modal::Goal(form)) = &app.modal else {
             panic!("no goal form is open");
@@ -1546,7 +1549,7 @@ mod tests {
     fn committing_a_blank_goal_form_creates_the_goal_in_the_tab_container() {
         let mut app = app();
         press(&mut app, KeyCode::Char('4'));
-        press(&mut app, KeyCode::Char('n'));
+        press(&mut app, KeyCode::Char('a'));
         type_str(&mut app, "Bike");
         press(&mut app, KeyCode::Tab);
         type_str(&mut app, "1200");
@@ -1574,7 +1577,7 @@ mod tests {
         );
     }
 
-    /// `n` and `e` share a form, so they must share every field of it. The
+    /// `a` and `e` share a form, so they must share every field of it. The
     /// flag is the one that decides what the goal's target *is*, so a create
     /// path dropping it would make a floating goal creatable only by making
     /// one and then editing it.
@@ -1582,7 +1585,7 @@ mod tests {
     fn a_goal_created_floating_arrives_floating_and_reads_full() {
         let mut app = app();
         press(&mut app, KeyCode::Char('4'));
-        press(&mut app, KeyCode::Char('n'));
+        press(&mut app, KeyCode::Char('a'));
         type_str(&mut app, "Brokerage");
         walk_until!(
             open_goal_form(&app).focus == goal_form::GoalField::Floating,
@@ -1602,14 +1605,14 @@ mod tests {
         assert_eq!(row.goal, Cents::ZERO, "a goal nothing has been put in yet");
     }
 
-    /// `n` and `e` share a form, so they share every field of it -- and the
+    /// `a` and `e` share a form, so they share every field of it -- and the
     /// note is the one field nothing else in the database records, so a create
     /// path dropping it loses prose the owner cannot retype off any screen.
     #[test]
     fn a_goal_created_with_a_note_arrives_carrying_it() {
         let mut app = app();
         press(&mut app, KeyCode::Char('4'));
-        press(&mut app, KeyCode::Char('n'));
+        press(&mut app, KeyCode::Char('a'));
         type_str(&mut app, "Bike");
         walk_until!(
             open_goal_form(&app).focus == goal_form::GoalField::Target,
@@ -1632,18 +1635,27 @@ mod tests {
         assert_eq!(row.note.as_deref(), Some("the blue one"));
     }
 
-    /// The same guard `A` and `i` have: with no container there is nowhere for
+    /// The same guard `P` and `i` have: with no container there is nowhere for
     /// a goal to go, and the form must not open over a container it invented.
     #[test]
-    fn n_on_savings_with_no_container_says_so() {
+    fn a_on_savings_with_no_container_says_so() {
         let db = db::open_in_memory().unwrap();
         let checking = account::insert(&db, "CHK", "Everyday", Kind::Cash, 0, None).unwrap();
         account::set_group(&db, checking, Group::Checking).unwrap();
         let mut app = App::new(db, today(), None).unwrap();
         press(&mut app, KeyCode::Char('4'));
-        press(&mut app, KeyCode::Char('n'));
+        press(&mut app, KeyCode::Char('a'));
 
         assert!(app.modal.is_none());
         assert_eq!(app.status, "no container holds goals yet");
+    }
+
+    #[test]
+    fn d_points_at_the_key_that_ends_a_goal() {
+        let mut app = app();
+        press(&mut app, KeyCode::Char('4'));
+        press(&mut app, KeyCode::Char('d'));
+        assert!(app.modal.is_none());
+        assert_eq!(app.status, "a goal is ended, not deleted · c ends it");
     }
 }

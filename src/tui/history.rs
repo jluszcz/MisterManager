@@ -3,7 +3,7 @@
 //!
 //! Nothing else on the screens reads an allocation back individually; the
 //! report's Savings tab draws the same rows, read-only. They are
-//! written by `a` on Savings, by every worksheet commit and by the import. The
+//! written by `p` on Savings, by every worksheet commit and by the import. The
 //! only other way to reach one again is `U`, which deletes a whole batch and
 //! only ever the most recent. Without this panel, a figure typed wrongly into a
 //! payday four batches ago could only be offset by a second allocation, which
@@ -54,7 +54,7 @@ pub(super) enum Mode {
     List,
     /// `e` on the goal: its fields, edited where the panel draws them.
     EditingGoal { form: GoalForm, from: Origin },
-    /// `e` on an allocation: the row under the cursor, in the same form `a` on Savings writes
+    /// `e` on an allocation: the row under the cursor, in the same form `p` on Savings writes
     /// with. Which row it writes back to is [`AllocationForm::target`]'s to
     /// say, read off the same field the border is.
     Editing(AllocationForm),
@@ -71,7 +71,7 @@ pub struct History {
     /// The name of the container the goal sits in -- carried so `e` can build
     /// its form without going back to the Savings screen. The pot that form
     /// divides is *not* carried: it is read fresh when the form opens, the way
-    /// `a`'s is.
+    /// `p`'s is.
     container_name: String,
     /// The sales tax rate and the day, for the goal form.
     rate: Option<BasisPoints>,
@@ -315,11 +315,11 @@ pub(super) fn render(frame: &mut Frame, history: &mut History) -> Viewport {
             rows_area,
             history,
             Chrome::bare(),
-            // `a` is named because it is the key that fills this list, and it
+            // `p` is named because it is the key that fills this list, and it
             // is deliberately not bound here.
             &[Constraint::Min(20)],
             vec![Row::new(vec![Cell::from(
-                "  no allocations yet · a on Savings adds one",
+                "  no allocations yet · p on Savings adds one",
             )])],
             // Not a row the cursor may travel over, the way the Accounts
             // screen's placeholder is not.

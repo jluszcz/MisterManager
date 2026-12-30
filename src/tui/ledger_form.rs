@@ -420,13 +420,13 @@ pub struct TransferForm {
 }
 
 impl TransferForm {
-    /// `t`: cash to any other account, prefilled `Transfer`.
+    /// The Cash ledger's: cash to any other account, prefilled `Transfer`.
     ///
     /// The source is restricted to cash even though `insert_transfer` signs
     /// each leg from its own account's kind. Money moving *out* of a
     /// card is a cash advance or a balance transfer — real things, but ones
     /// the owner records as such rather than stumbling into from the general
-    /// transfer key. Keeping the source cash-only means every `t` reads the
+    /// transfer key. Keeping the source cash-only means every transfer reads the
     /// same way: something left an account you hold and arrived somewhere
     /// else.
     ///
@@ -477,12 +477,12 @@ impl TransferForm {
         })
     }
 
-    /// `p`: cash to a card, prefilled `<CODE> Payment`.
+    /// The Credit ledger's: cash to a card, prefilled `<CODE> Payment`.
     ///
     /// The destination is restricted to credit accounts and the source to
     /// cash: a "payment" means cash settling a card, and a card-to-card move
     /// is a balance transfer, which is a different thing the owner should not
-    /// reach by pressing `p`.
+    /// reach from the payment form.
     ///
     /// `default_from` is [`crate::default_source::Source::Payment`]'s
     /// account, and `default_to` the card the Credit ledger is filtered to.
@@ -531,14 +531,21 @@ impl TransferForm {
         Ok(form)
     }
 
-    /// What the form's title bar calls it, which is the key that opened it.
+    /// What the form's title bar calls it.
     ///
-    /// One form backs `t` and `p`, and the two write different things: a
-    /// payment is cash settling a card, and a modal titled `Transfer` over a
-    /// `<CODE> Payment` description tells the owner they pressed the wrong
-    /// key.
+    /// One form backs both ledgers' money keys, and the two write different
+    /// things: a payment is cash settling a card, which may spend from the
+    /// Bill Payments goal. A transfer to a card never does, and nothing else
+    /// on screen would say so before `Enter` writes it.
     pub fn title(&self) -> &'static str {
+        let to_card = self
+            .to_accounts
+            .get(self.to)
+            .is_some_and(|account| account.kind == Kind::Credit);
         match self.kind {
+            TransferKind::Transfer if to_card => {
+                "Transfer, not a payment (3 Credit) — Enter save · Esc cancel"
+            }
             TransferKind::Transfer => {
                 "Transfer — Tab field · ←/→ account · Enter save · Esc cancel"
             }
@@ -580,9 +587,9 @@ impl TransferForm {
         self.description.value()
     }
 
-    /// Whether `p` opened the form, which is what decides that committing it
-    /// may spend from the Bill Payments goal: `t` moves money, and a `t` to
-    /// a card is the owner choosing not to call it a payment.
+    /// Whether this is the payment form, which is what decides that committing
+    /// it may spend from the Bill Payments goal: a transfer to a card is the
+    /// owner choosing not to call it a payment.
     pub fn is_payment(&self) -> bool {
         self.kind == TransferKind::Payment
     }
@@ -1501,6 +1508,26 @@ mod tests {
         let err =
             TransferForm::transfer(cards, DateField::today(day(2026, 8, 31)), None).unwrap_err();
         assert!(err.to_string().contains("cash"), "{err}");
+    }
+
+    /// A transfer to a card spends nothing from the Bill Payments goal, so the
+    /// form says it is no payment while one is the destination.
+    #[test]
+    fn a_transfer_landing_on_a_card_says_it_is_not_a_payment() {
+        let mut form =
+            TransferForm::transfer(all_accounts(), DateField::today(today()), None).unwrap();
+        assert!(!form.title().contains("payment"), "{}", form.title());
+        walk_until!(form.focus == TransferField::To, form.next_field());
+        walk_until!(
+            form.to_accounts[form.to].kind == Kind::Credit,
+            form.choice(Step::NEXT)
+        );
+        assert!(
+            form.title().starts_with("Transfer, not a payment"),
+            "{}",
+            form.title()
+        );
+        assert!(form.title().chars().count() <= usize::from(crate::tui::widget::FORM_WIDTH) - 2);
     }
 
     /// Paying a card from another card writes a negative on both legs,

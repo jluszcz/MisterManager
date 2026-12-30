@@ -605,7 +605,7 @@ fn is_share(raw: &str) -> bool {
 /// [`crate::reading::Reading`] is one parameter over the goal readers: the two
 /// readings differ in nothing but the thing they name.
 ///
-/// [`Precision::WholeDollars`] is what `a` on Savings writes, for the reason
+/// [`Precision::WholeDollars`] is what `p` on Savings writes, for the reason
 /// [`parse_whole_amount`] gives. [`Precision::Cents`] is what a *correction*
 /// reads by: an allocation the import or an interest posting wrote already
 /// holds cents, and a history that refused to save the row it just prefilled
@@ -649,7 +649,7 @@ pub(super) fn parse_divisor(text: &str) -> Result<i64> {
 
 /// An amount field that also takes `/N`, a fraction of `pot`.
 ///
-/// One type for the two forms that offer it -- `a`'s allocation and `t`'s
+/// One type for the two forms that offer it -- `p`'s allocation and `t`'s
 /// goal transfer -- so the reading, the on-screen resolution and the masking
 /// rule are stated once. They differ only in the pot: the container's
 /// unallocated remainder for one, the source goal's balance for the other.

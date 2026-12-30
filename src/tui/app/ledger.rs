@@ -89,11 +89,14 @@ impl App {
             KeyCode::Char('/') => self.ledger_mut().begin_search(),
             KeyCode::Char('r') => self.open_reconcile(),
             KeyCode::Char('a') => self.open_add()?,
-            // Cash-only: a transfer leaves an account you hold, so there is
-            // nothing on the Credit ledger for it to start from. `p` is the
-            // move that belongs to a card -- cash settling it.
-            KeyCode::Char('t') if self.screen == Screen::Cash => self.open_transfer()?,
-            KeyCode::Char('p') => self.open_payment()?,
+            // One money form per ledger, under either key: a transfer leaves
+            // an account the owner holds, so Cash opens that one, and what
+            // moves on a card is cash settling it. `idle_keys` is where each
+            // footer names the key that says which.
+            KeyCode::Char('t' | 'p') => match self.screen {
+                Screen::Credit => self.open_payment()?,
+                _ => self.open_transfer()?,
+            },
             KeyCode::Char('e') => self.open_edit()?,
             KeyCode::Char('d') => self.open_delete(),
             _ => {}
@@ -211,15 +214,11 @@ impl App {
 
     /// Opens on the card's next due day, a month after its last payment, and
     /// on [`App::entry_date`] for a card never paid, for the reason
-    /// [`App::open_transfer`] gives. On the Credit ledger it pays the card it
-    /// is filtered to, for the reason [`App::open_add`] opens on it. The Cash
-    /// ledger's filter names a cash account, which is no card to pay.
+    /// [`App::open_transfer`] gives. It pays the card the Credit ledger is
+    /// filtered to, for the reason [`App::open_add`] opens on it.
     fn open_payment(&mut self) -> Result<()> {
         let accounts = account::list_ledger(&self.db)?;
-        let card = match self.screen {
-            Screen::Credit => self.ledger().selected_account(),
-            _ => None,
-        };
+        let card = self.credit.selected_account();
         self.modal = Some(Modal::Transfer(TransferForm::payment(
             accounts,
             self.entry_field(),
@@ -494,6 +493,7 @@ mod tests {
         assert_eq!(transfer_date(&app), "2026-08-20");
         press(&mut app, KeyCode::Esc);
 
+        press(&mut app, KeyCode::Char('3'));
         press(&mut app, KeyCode::Char('p'));
         assert_eq!(transfer_date(&app), "2026-08-20");
     }
@@ -738,30 +738,25 @@ mod tests {
         );
     }
 
+    /// Each ledger has one money form, and either key opens it: what differs
+    /// is only which key the footer names.
     #[test]
-    fn t_opens_a_transfer_form_on_the_cash_ledger() {
-        let mut app = app();
-        press(&mut app, KeyCode::Char('2'));
-        press(&mut app, KeyCode::Char('t'));
-        assert!(matches!(app.modal, Some(Modal::Transfer(_))));
-    }
-
-    /// A transfer leaves an account you hold, so the key has nothing to start
-    /// from on the Credit ledger. `p` is the move that belongs to a card.
-    #[test]
-    fn t_opens_nothing_on_the_credit_ledger() {
-        let mut app = app();
-        press(&mut app, KeyCode::Char('3'));
-        press(&mut app, KeyCode::Char('t'));
-        assert!(app.modal.is_none());
-    }
-
-    #[test]
-    fn p_still_opens_a_payment_form_on_the_credit_ledger() {
-        let mut app = app();
-        press(&mut app, KeyCode::Char('3'));
-        press(&mut app, KeyCode::Char('p'));
-        assert!(matches!(app.modal, Some(Modal::Transfer(_))));
+    fn t_and_p_open_the_same_money_form_on_each_ledger() {
+        for (screen, title) in [('2', "Transfer"), ('3', "Payment")] {
+            for key in ['t', 'p'] {
+                let mut app = app();
+                press(&mut app, KeyCode::Char(screen));
+                press(&mut app, KeyCode::Char(key));
+                let Some(Modal::Transfer(form)) = &app.modal else {
+                    panic!("{key} opened no form on screen {screen}");
+                };
+                assert!(
+                    form.title().starts_with(title),
+                    "{key} on screen {screen}: {}",
+                    form.title()
+                );
+            }
+        }
     }
 
     /// The account the form's `From` opens on, and the one its `To` does --

@@ -1,4 +1,4 @@
-//! The forms that act on one goal: `a` allocate, `e` edit, `n` create, `c`
+//! The forms that act on one goal: `p` allocate, `e` edit, `a` create, `c`
 //! close out.
 //!
 //! Same shape as `form.rs`'s two — plain state machines driven through
@@ -44,14 +44,14 @@ impl AllocField {
 /// would. The same construction [`GoalTarget`] makes for the goal form.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum AllocTarget {
-    /// `a` on Savings: a row that does not exist yet, against the form's own
+    /// `p` on Savings: a row that does not exist yet, against the form's own
     /// `goal_id`.
     Insert,
     /// `e` in a goal's history: the row it opened on.
     Update(AllocationId),
 }
 
-/// One allocation against one goal. Backs `a` on Savings and `e` in a goal's
+/// One allocation against one goal. Backs `p` on Savings and `e` in a goal's
 /// allocation history.
 ///
 /// The amount is **signed**: a negative is a spend against the goal, which is
@@ -285,13 +285,13 @@ enum Subject {
 }
 
 /// A goal's name, target, goal date, and whether an interest posting weights
-/// it. Backs `e`, and `n` for a goal that does not exist yet.
+/// it. Backs `e`, and `a` for a goal that does not exist yet.
 ///
 /// A goal's container and its recurring goal entry are not editable: those are
 /// what the goal *is*, and changing a container without moving cash would
 /// break the reconciliation. Creation is therefore the only time a container
 /// is chosen, which is why `New` names it in the border -- under the Savings
-/// screen's All filter nothing else on screen says which one `n` defaulted to,
+/// screen's All filter nothing else on screen says which one `a` defaulted to,
 /// the way `Picker` and `Worksheet` always name theirs.
 ///
 /// The two flags are `bool`s rather than `Field`s: they are selectors, so a
@@ -724,7 +724,7 @@ pub struct CloseOut {
 /// typing, the way `t`'s is -- rather than a text field, so a goal that does
 /// not exist is unrepresentable. The amount is
 /// the goal's whole balance and is deliberately absent: a partial move is two
-/// `a` allocations, and calling that a close-out would leave a goal closed
+/// `p` allocations, and calling that a close-out would leave a goal closed
 /// with money in it.
 #[derive(Debug)]
 pub struct CloseForm {
@@ -885,7 +885,7 @@ pub struct GoalTransfer {
 /// A close-out that ends nothing, so it differs from [`CloseForm`] in exactly
 /// the two ways the ending does: the amount is typed rather than being the
 /// whole balance, and the destination is a goal rather than a goal *or*
-/// unallocated. Returning value to unallocated is `a` with a negative amount;
+/// unallocated. Returning value to unallocated is `p` with a negative amount;
 /// a second spelling of it here would be a second spelling of an ending.
 ///
 /// The amount is a [`ShareField`], as the allocation form's is. What `/N`
@@ -1024,7 +1024,7 @@ use ratatui::layout::{Constraint, Layout, Margin, Rect};
 use ratatui::text::{Line as TextLine, Span};
 use ratatui::widgets::{Block, Clear, Paragraph};
 
-/// Draws the allocate-against-a-goal modal: `a`'s form.
+/// Draws the allocate-against-a-goal modal: `p`'s form.
 ///
 /// One line taller than the other two forms here, for the pot `/N` divides.
 pub fn render_allocation(frame: &mut Frame, form: &mut AllocationForm) {
@@ -1042,7 +1042,7 @@ pub fn render_allocation(frame: &mut Frame, form: &mut AllocationForm) {
     render_fields(frame, form.title(), lines);
 }
 
-/// How wide the goal panel is drawn, and `n`'s form with it: the same fields
+/// How wide the goal panel is drawn, and `a`'s form with it: the same fields
 /// in the same places, whether or not the goal exists yet.
 pub(super) const PANEL_WIDTH: u16 = 76;
 
@@ -1053,7 +1053,7 @@ pub(super) const GOAL_FIELD_LINES: u16 = 4;
 /// column the caret sits in past it, and two holding it off the left one.
 const FLAGS_WIDTH: u16 = 16;
 
-/// Draws the new-goal modal: `n`'s form.
+/// Draws the new-goal modal: `a`'s form.
 pub fn render_goal(frame: &mut Frame, form: &mut GoalForm) {
     let area = centered(frame.area(), PANEL_WIDTH, GOAL_FIELD_LINES + 2);
     frame.render_widget(Clear, area);
@@ -1190,7 +1190,7 @@ mod tests {
     }
 
     /// The date is prefilled and the amount is what the row is being written
-    /// to say, so a run of `a` costs no `Tab` before the first digit. A
+    /// to say, so a run of `p` costs no `Tab` before the first digit. A
     /// correction opens there too: every field of it is prefilled, and the
     /// amount is what a correction is about.
     #[test]
@@ -1673,7 +1673,7 @@ mod tests {
 
     /// A new goal's container is named in the border in the same color the
     /// Account column would give it, since under the Savings screen's All
-    /// filter this is the only place on screen that says which container `n`
+    /// filter this is the only place on screen that says which container `a`
     /// defaulted to.
     #[test]
     fn the_new_goal_title_names_its_container_as_an_account() {
@@ -2077,7 +2077,7 @@ mod tests {
     /// The one unparseable Target a floating goal can reach: a goal typed
     /// from scratch, where nothing has been typed into a field the form no
     /// longer offers. Zero is what an empty field means, and refusing the
-    /// commit over it would make the flag unusable on `n`.
+    /// commit over it would make the flag unusable on `a`.
     #[test]
     fn a_floating_goal_typed_from_scratch_commits_a_zero_base() {
         let mut form = GoalForm::add(
@@ -2514,7 +2514,7 @@ mod tests {
         assert_eq!(transfer().focus, GoalTransferField::Amount);
     }
 
-    /// Whole dollars, the reading `a` takes: this is an amount typed by hand,
+    /// Whole dollars, the reading `p` takes: this is an amount typed by hand,
     /// and cents typed into it are a typo rather than arithmetic.
     #[test]
     fn a_goal_transfer_reads_its_amount_in_whole_dollars() {
@@ -2620,7 +2620,7 @@ mod tests {
     }
 
     /// A transfer needs somewhere for the value to land, so the selector
-    /// holds only goals -- returning value to unallocated is what `a` with a
+    /// holds only goals -- returning value to unallocated is what `p` with a
     /// negative amount is for, and offering it here would be a second way to
     /// spell an ending.
     #[test]
