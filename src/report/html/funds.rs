@@ -202,6 +202,10 @@ fn as_of_foot(allocation: &Allocation, blocks: &mut Vec<Block>) {
 /// known whether or not the fund's composition is, so this can be more than
 /// the summary beside it covers, which is what the coverage note says. The
 /// `$` is because a heading has no column of figures to say what it is.
+///
+/// The cents are dropped once, off the exact sum, as the Funds screen's title
+/// drops them. Each row below drops its own, so the rows can add up to a few
+/// dollars less than this.
 fn total<'a>(holdings: impl IntoIterator<Item = &'a Holding>) -> Cell {
     let cents: Cents = holdings.into_iter().map(|h| h.balance).sum();
     let truncated = cents.trunc_to_dollar();
