@@ -67,7 +67,7 @@ about a figure, one of them is wrong.
 - **Funds and Retirement are spellings of their screens.** Funds' class order is `Class::ALL`, which
   is the order of `palette::CLASSES` and so of the `--c{n}` tokens; the summary's rows carry a
   swatch, and are the bar's only key, where the screen tints its labels instead. The accounts are stacked sections, since a page
-  has no `Tab`. The Retirement charts span the whole history (no key to move a window), and the
+  has no `Tab`, and each is folded shut on every load, so its heading carries its value. The Retirement charts span the whole history (no key to move a window), and the
   hover readout is the payload's figures snapped to the nearest month — the script places, it does
   not compute.
 - **Columns dropped for a phone are ones the screen still answers**: Funds' tax columns and

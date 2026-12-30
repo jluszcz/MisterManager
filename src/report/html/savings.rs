@@ -127,6 +127,7 @@ pub(super) fn view(
     for container in containers {
         blocks.push(Block::Heading {
             text: acc.cell(&container.account),
+            value: None,
         });
         let blank = || Cell::Text(String::new());
         let mut rows = vec![ViewRow {
