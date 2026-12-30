@@ -169,9 +169,21 @@ impl Funds {
 
     /// Take every holding across every investment account, already priced
     /// against whatever `fund_mix` rows are on record.
+    ///
+    /// The cursor stays on its holding rather than its index: moving an
+    /// account on Accounts moves the rows under it. A holding that is gone
+    /// leaves the cursor where it was, clamped into the list.
     pub fn set_rows(&mut self, rows: Vec<Row>) {
+        let selected = self.selected().map(|row| row.id);
         self.rows = rows;
         self.refilter();
+        if let Some(index) = self
+            .visible
+            .iter()
+            .position(|i| Some(self.rows[*i].id) == selected)
+        {
+            self.cursor.select(index);
+        }
         self.recompute_recommendation();
     }
 

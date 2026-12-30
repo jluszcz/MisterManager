@@ -119,11 +119,17 @@ pub fn get(db: &Db, id: HoldingId) -> Result<Holding> {
         .with_context(|| format!("no holding with id {id}"))
 }
 
-/// Every holding, across every account.
+/// Every holding, across every account: the accounts in the order
+/// [`account::list_by_kind`] gives them, and each one's holdings as entered.
+///
+/// The account's columns are read through subqueries because a join would
+/// make the `id` and `sort` that `select_holding!` names ambiguous.
 pub fn list(db: &Db) -> Result<Vec<Holding>> {
-    let mut stmt = db
-        .conn
-        .prepare(select_holding!("ORDER BY account_id, sort, id"))?;
+    let mut stmt = db.conn.prepare(select_holding!(
+        "ORDER BY (SELECT a.sort FROM account a WHERE a.id = holding.account_id), \
+         (SELECT a.code FROM account a WHERE a.id = holding.account_id), \
+         holding.sort, holding.id"
+    ))?;
     let rows = stmt.query_map([], from_row)?;
     super::collect_rows(rows)
 }
@@ -683,5 +689,49 @@ mod tests {
         ] {
             assert!(err.to_string().contains("Long Haul is archived"), "{err}");
         }
+    }
+
+    fn brokerage(db: &Db, sort: i64) -> crate::db::AccountId {
+        account::insert(
+            db,
+            "BRK",
+            "Holdings",
+            Kind::Investment,
+            sort,
+            Some(TaxTreatment::Taxable),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn holdings_are_listed_in_their_accounts_order_and_then_as_entered() {
+        let db = crate::db::open_in_memory().unwrap();
+        let ret = account(&db);
+        let brk = brokerage(&db, 1);
+        insert(&db, ret, "USM", Cents(100_000)).unwrap();
+        insert(&db, ret, "USB", Cents(200_000)).unwrap();
+        insert(&db, brk, "ISM", Cents(300_000)).unwrap();
+
+        account::reorder(&db, brk, 0).unwrap();
+
+        let listed = list(&db).unwrap();
+        let tickers: Vec<&str> = listed.iter().map(|h| h.ticker.as_str()).collect();
+        assert_eq!(tickers, ["ISM", "USM", "USB"]);
+    }
+
+    /// Nothing makes `account.sort` unique, and a tie broken by the holding's
+    /// own `sort` would interleave the two accounts.
+    #[test]
+    fn accounts_tied_for_a_place_keep_their_holdings_apart_in_code_order() {
+        let db = crate::db::open_in_memory().unwrap();
+        let ret = account(&db);
+        let brk = brokerage(&db, 0);
+        insert(&db, ret, "USM", Cents(100_000)).unwrap();
+        insert(&db, brk, "ISM", Cents(200_000)).unwrap();
+        insert(&db, ret, "USB", Cents(300_000)).unwrap();
+        insert(&db, brk, "USM", Cents(400_000)).unwrap();
+
+        let owners: Vec<_> = list(&db).unwrap().iter().map(|h| h.account_id).collect();
+        assert_eq!(owners, [brk, brk, ret, ret]);
     }
 }

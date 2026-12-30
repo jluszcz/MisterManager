@@ -510,7 +510,7 @@ const ACCOUNTS: [Entry; 5] = [
     Entry {
         key: "⇧↑↓",
         label: Label::Own("move"),
-        detail: "Move the selected account one place among the accounts of its kind -- the order the Overview and the ledgers list them in.",
+        detail: "Move the selected account one place among the accounts of its kind -- the order the Overview, the ledgers and Funds list them in.",
     },
 ];
 

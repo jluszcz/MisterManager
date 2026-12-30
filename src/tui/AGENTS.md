@@ -69,8 +69,8 @@ holds the split up. The divergences so far:
   value has to go somewhere; deleting an account would orphan every row pointing at it, and the next
   import would put a sheet's account straight back. `c` archives instead, the letter that closes a
   goal, and the same press brings the account back.
-- **No move key on Funds**: a fund's place in the list is entry order, not an arrangement worth
-  making.
+- **No move key on Funds**: a fund's place within its account is entry order, not an arrangement
+  worth making, and the accounts follow the order set on Accounts.
 
 **A `detail` quotes a single-character key it names** — `'a'`, `'s'` — because a bare one reads as
 the word it also is ("opening on the same date a does"). Nothing can enforce this.

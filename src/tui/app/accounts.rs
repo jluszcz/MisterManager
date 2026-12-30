@@ -206,7 +206,7 @@ impl App {
     /// `App::move_goal`'s shape without its refusals: every account has a
     /// hand-kept place and the screen has no search to hide part of a kind.
     /// The block is the kind as `account::reorder` renumbers it, and the
-    /// reload is the whole app's, since the Overview and both ledgers stack
+    /// reload is the whole app's, since the Overview, both ledgers and Funds stack
     /// accounts in this order too.
     fn move_account(&mut self, direction: Move) -> Result<()> {
         let Some(row) = self.accounts.selected() else {
@@ -424,6 +424,36 @@ mod tests {
         );
         // The rows moved under the cursor, so it is put back by id.
         assert_eq!(app.accounts.selected().unwrap().account.id(), moved);
+    }
+
+    #[test]
+    fn moving_an_investment_account_moves_its_holdings_on_funds() {
+        let mut app = app_with_holdings();
+        let second = ids(&app, Kind::Investment)[1];
+        press(&mut app, KeyCode::Char('0'));
+        app.accounts.select_account(second);
+        shift_press(&mut app, KeyCode::Up);
+
+        let rows = app.funds.rows();
+        assert_eq!(rows[0].account_id, second);
+        assert_eq!(rows[0].ticker, "ISM");
+    }
+
+    #[test]
+    fn moving_an_investment_account_leaves_the_funds_cursor_on_its_holding() {
+        let mut app = app_with_holdings();
+        press(&mut app, KeyCode::Char('7'));
+        press(&mut app, KeyCode::End);
+        let held = app.funds.selected().unwrap().id;
+        assert_eq!(app.funds.selected().unwrap().ticker, "ISM");
+
+        let second = ids(&app, Kind::Investment)[1];
+        press(&mut app, KeyCode::Char('0'));
+        app.accounts.select_account(second);
+        shift_press(&mut app, KeyCode::Up);
+
+        press(&mut app, KeyCode::Char('7'));
+        assert_eq!(app.funds.selected().unwrap().id, held);
     }
 
     /// A kind is its own block: the last cash account sits directly above
