@@ -439,6 +439,23 @@ mod tests {
         assert_eq!(rows[0].ticker, "ISM");
     }
 
+    #[test]
+    fn moving_an_investment_account_leaves_the_funds_cursor_on_its_holding() {
+        let mut app = app_with_holdings();
+        press(&mut app, KeyCode::Char('7'));
+        press(&mut app, KeyCode::End);
+        let held = app.funds.selected().unwrap().id;
+        assert_eq!(app.funds.selected().unwrap().ticker, "ISM");
+
+        let second = ids(&app, Kind::Investment)[1];
+        press(&mut app, KeyCode::Char('0'));
+        app.accounts.select_account(second);
+        shift_press(&mut app, KeyCode::Up);
+
+        press(&mut app, KeyCode::Char('7'));
+        assert_eq!(app.funds.selected().unwrap().id, held);
+    }
+
     /// A kind is its own block: the last cash account sits directly above
     /// the first card on screen, and moving it down must not carry it across.
     #[test]
