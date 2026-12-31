@@ -394,8 +394,8 @@ pub struct Input<'a> {
     /// figure below it wrong, so the failure is a block's content rather than
     /// the list's.
     pub transfers: Result<&'a [Transfer], &'a str>,
-    /// What the goals the plug spreads over ask of this paycheck, summed --
-    /// `transfer::spread_asks`, read on its own by each sink and never
+    /// What the goals the plug spreads over ask of the payday the plan covers,
+    /// summed -- `plan::measured_asks`, read on its own by each sink and never
     /// chained to the transfers above.
     pub spread_ask_total: Cents,
     /// What the same goals cost a paycheck at a level rate --

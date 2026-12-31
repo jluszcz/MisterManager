@@ -404,8 +404,9 @@ the code. The same rule governs each module `AGENTS.md` against the code beneath
   the screen it would be undone from. `split_profile::insert_active` is exempt, since a copy of the
   active profile plans exactly as it did.
 - **A pin freezes the asks too** (`key::PINNED_ASKS`), in every profile, because allocating the
-  payday it covers lowers them. Only the plan reads the frozen total; the worksheet divides by the
-  live asks. `plan::pin` alone sets it; `plan::unpin` and an imported pin clear it, so
+  payday it covers lowers them. The plan reads the frozen total, and so does `Unmet Asks`
+  (`plan::measured_asks`), which measures that plan's Goals line; the worksheet divides by the live
+  asks. `plan::pin` alone sets it; `plan::unpin` and an imported pin clear it, so
   that pin reads live.
 - **The Biweekly Expenses figure reads the waterfall and nothing reads it back.** It moves no money
   and gates nothing. A bill carries its mark as a column and a constant as a key owned by

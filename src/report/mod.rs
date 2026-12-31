@@ -169,9 +169,9 @@ pub struct PlanView {
     /// waterfall above: a dangling destination key stops the money moving
     /// without making any figure above it wrong.
     pub transfers: Result<Vec<plan_rows::Transfer>, String>,
-    /// What the goals the plug spreads over ask of this paycheck, summed.
-    /// The figure the Goals line is measured against, and the same one the
-    /// Planning screen measures it against.
+    /// What the goals the plug spreads over ask of the payday the plan covers,
+    /// summed -- `plan::measured_asks`. The figure the Goals line is measured
+    /// against, and the same one the Planning screen measures it against.
     pub spread_ask_total: Cents,
     /// What the same goals cost a paycheck at a level rate --
     /// `transfer::Asks::level`, or `None` when the asks could not be read.
@@ -410,10 +410,7 @@ fn plan_view(db: &Db, today: NaiveDate, adhoc: NaiveDate) -> Result<PlanView> {
     // over nothing and leaves `plan` to fail on its own terms.
     let asks = crate::recurring_txn::paydays(db, today, periods)
         .and_then(|paydays| transfer::spread_asks(db, today, paydays));
-    let spread_ask_total = asks
-        .as_ref()
-        .map(transfer::Asks::total)
-        .unwrap_or(Cents::ZERO);
+    let spread_ask_total = plan::measured_asks(db, asks.as_ref().ok())?;
     // Kept apart from zero, unlike the total above: this feeds a sum that is
     // drawn either way, so a failed read has to be said on it.
     let goals_level = asks.as_ref().ok().map(transfer::Asks::level);
@@ -967,6 +964,44 @@ mod tests {
             transfer::unmet_asks(view.plan.lines.goals, view.spread_ask_total),
             Some(Cents::from_dollars(-1_000))
         );
+    }
+
+    /// A goal added after the pin asks nothing of the payday the pin covers,
+    /// so the tab measures the plug against what the pin froze.
+    #[test]
+    fn a_goal_added_under_a_pin_leaves_the_tabs_asks_where_the_pin_froze_them() {
+        let db = seeded();
+        let checking = account::list(&db).unwrap()[0].id;
+        account::set_group(&db, checking, account::Group::Checking).unwrap();
+        let container =
+            account::insert(&db, "SAV", "Rainy Day", account::Kind::Cash, 1, None).unwrap();
+        let add = |name: &str, dollars: i64| {
+            crate::db::goal::insert(
+                &db,
+                &crate::db::goal::NewGoal {
+                    name: name.to_string(),
+                    container_account_id: container,
+                    base_cents: Cents::from_dollars(dollars),
+                    goal_date: Some(today() + chrono::Duration::days(14)),
+                    recurring_goal_id: None,
+                    interest_eligible: true,
+                    sort: 0,
+                    taxed: false,
+                    floating: false,
+                    note: None,
+                },
+            )
+            .unwrap();
+        };
+        add("Couch", 1_000);
+        plan::pin(&db, Cents::ZERO, today()).unwrap();
+        add("Lamp", 300);
+
+        let asked = || plan_view(&db, today(), today()).unwrap().spread_ask_total;
+        assert_eq!(asked(), Cents::from_dollars(1_000));
+
+        plan::unpin(&db, today()).unwrap();
+        assert_eq!(asked(), Cents::from_dollars(1_300));
     }
 
     /// The mask is process-global and still installed when `main` regains

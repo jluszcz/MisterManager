@@ -409,8 +409,9 @@ impl App {
     ///
     /// The two dates the figure depends on are `App`'s, which is the whole of
     /// what this adds to [`transfer::spread_asks`]: the set and its pricing
-    /// are that function's, so the Planning screen's coverage check and the
-    /// prefill `t` writes cannot come to disagree about either.
+    /// are that function's, so the Planning screen's unpinned coverage check
+    /// and the prefill `t` writes cannot come to disagree about either. Under
+    /// a pin the check reads what [`plan::measured_asks`] does instead.
     pub(super) fn spread_asks(&self) -> Result<transfer::Asks> {
         transfer::spread_asks(&self.db, self.today, self.paydays()?)
     }
@@ -888,10 +889,7 @@ impl App {
         // -- and only where the plug is nonzero, which is the only place it
         // wants the set at all.
         let asks = self.spread_asks();
-        let spread_ask_total = asks
-            .as_ref()
-            .map(transfer::Asks::total)
-            .unwrap_or(Cents::ZERO);
+        let spread_ask_total = plan::measured_asks(&self.db, asks.as_ref().ok())?;
         // Kept apart from zero, unlike the total above: this feeds a sum that is
         // drawn either way, so a failed read has to be said on it.
         let goals_level = asks.as_ref().ok().map(transfer::Asks::level);
@@ -3751,6 +3749,50 @@ mod tests {
         let plan = computed_plan(&app, app.adhoc);
         let gap = plan.lines.goals - Cents::from_dollars(500_000);
         assert_eq!(footer.extra, format!("\u{394} {}", gap.to_whole_dollars()));
+    }
+
+    /// A goal added after the pin asks nothing of the payday the pin covers.
+    #[test]
+    fn a_goal_added_under_a_pin_draws_no_unmet_asks_until_it_is_unpinned() {
+        let mut app = goals_first_beside_default();
+        select_split(&mut app, Target::SplitProfile);
+        press(&mut app, KeyCode::Right);
+        press(&mut app, KeyCode::Char('p'));
+        assert!(app.planning.is_pinned());
+        let unmet = |app: &App| {
+            app.planning
+                .rows()
+                .iter()
+                .any(|r| r.label.trim() == "Unmet Asks")
+        };
+        assert!(!unmet(&app));
+
+        let brokerage = account::by_code(&app.db, "BKR", Kind::Cash)
+            .unwrap()
+            .unwrap()
+            .id;
+        goal::insert(
+            &app.db,
+            &goal::NewGoal {
+                name: "Roof".to_string(),
+                container_account_id: brokerage,
+                base_cents: Cents::from_dollars(500_000),
+                goal_date: Some(app.today + chrono::Duration::days(14)),
+                recurring_goal_id: None,
+                interest_eligible: true,
+                sort: 0,
+                taxed: false,
+                floating: false,
+                note: None,
+            },
+        )
+        .unwrap();
+        app.reload().unwrap();
+        assert!(!unmet(&app));
+
+        press(&mut app, KeyCode::Char('P'));
+        assert!(!app.planning.is_pinned());
+        assert!(unmet(&app));
     }
 
     /// The payday `Unmet Asks` exists for is the one where every line is

@@ -297,12 +297,32 @@ pub fn unpin(db: &Db, today: NaiveDate) -> Result<()> {
 /// What a goals-first plan gives Goals before its overhead: the asks the pin
 /// froze, or the live ones when there is no pin or it froze none.
 pub fn goals_asks(db: &Db, today: NaiveDate) -> Result<Cents> {
-    if setting::get(db, key::PINNED_EXCESS)?.is_some()
-        && let Some(asks) = setting::get(db, key::PINNED_ASKS)?
-    {
-        return Ok(asks);
+    match frozen_asks(db)? {
+        Some(asks) => Ok(asks),
+        None => live_asks(db, today),
     }
-    live_asks(db, today)
+}
+
+/// What [`transfer::unmet_asks`] measures the Goals line against: the asks the
+/// pin froze, or `live` when there is no pin or it froze none.
+///
+/// The frozen ones because the line is the pinned payday's. The live asks move
+/// on to the next paycheck once that payday is written, and take in goals added
+/// since, neither of which it was ever meant to cover.
+///
+/// `live` is `None` where the asks could not be read, which measures as
+/// nothing: the gap is an annotation, and zero draws no row.
+pub fn measured_asks(db: &Db, live: Option<&transfer::Asks>) -> Result<Cents> {
+    Ok(frozen_asks(db)?
+        .or(live.map(transfer::Asks::total))
+        .unwrap_or(Cents::ZERO))
+}
+
+fn frozen_asks(db: &Db) -> Result<Option<Cents>> {
+    match setting::get(db, key::PINNED_EXCESS)? {
+        Some(_) => setting::get(db, key::PINNED_ASKS),
+        None => Ok(None),
+    }
 }
 
 /// Refuse to make a profile with this `overhead` the active one while its plan
