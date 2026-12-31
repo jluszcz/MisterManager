@@ -409,9 +409,9 @@ impl App {
     ///
     /// The two dates the figure depends on are `App`'s, which is the whole of
     /// what this adds to [`transfer::spread_asks`]: the set and its pricing
-    /// are that function's, so the Planning screen's unpinned coverage check
-    /// and the prefill `t` writes cannot come to disagree about either. Under
-    /// a pin the check reads what [`plan::measured_asks`] does instead.
+    /// are that function's, so the Planning screen's coverage check
+    /// and the prefill `t` writes cannot come to disagree about either. What
+    /// the check reads under a pin is [`plan::measured_asks`]'s to say.
     pub(super) fn spread_asks(&self) -> Result<transfer::Asks> {
         transfer::spread_asks(&self.db, self.today, self.paydays()?)
     }
@@ -878,18 +878,20 @@ impl App {
         // `NOTHING_TO_TRANSFER` -- a read sharing its failure would go silent
         // on the one state it was put outside the block's `match` to reach.
         //
-        // A failure of *this* read is its own answer, and is why it is not
+        // A failure of the asks read is its own answer, and is why it is not
         // propagated: the strict target reader is what a taxed goal with no
         // rate on record trips, and it would take the whole screen down over
         // an annotation the screen can simply omit. Zero draws no row, which
-        // is what a gap nothing can measure should look like.
+        // is what a gap nothing can measure should look like. The settings
+        // `measured_asks` reads are propagated: one that will not parse is a
+        // corrupt database.
         // The same read `transfer::plan` resolves the plug's container from,
         // handed over rather than made twice. A read that failed hands over
         // nothing, which leaves `plan` to make it and fail on its own terms
         // -- and only where the plug is nonzero, which is the only place it
         // wants the set at all.
         let asks = self.spread_asks();
-        let spread_ask_total = plan::measured_asks(&self.db, asks.as_ref().ok())?;
+        let spread_ask_total = plan::measured_asks(&self.db, self.today, asks.as_ref().ok())?;
         // Kept apart from zero, unlike the total above: this feeds a sum that is
         // drawn either way, so a failed read has to be said on it.
         let goals_level = asks.as_ref().ok().map(transfer::Asks::level);
@@ -3751,9 +3753,10 @@ mod tests {
         assert_eq!(footer.extra, format!("\u{394} {}", gap.to_whole_dollars()));
     }
 
-    /// A goal added after the pin asks nothing of the payday the pin covers.
+    /// `t` divides the line by the live asks until the payday is written, and
+    /// a goal added after that asks nothing of it.
     #[test]
-    fn a_goal_added_under_a_pin_draws_no_unmet_asks_until_it_is_unpinned() {
+    fn a_goal_added_under_a_pin_draws_unmet_asks_only_until_the_payday_is_written() {
         let mut app = goals_first_beside_default();
         select_split(&mut app, Target::SplitProfile);
         press(&mut app, KeyCode::Right);
@@ -3787,6 +3790,10 @@ mod tests {
             },
         )
         .unwrap();
+        app.reload().unwrap();
+        assert!(unmet(&app));
+
+        goal::insert_batch(&app.db, goal::BatchKind::Paycheck, app.today).unwrap();
         app.reload().unwrap();
         assert!(!unmet(&app));
 

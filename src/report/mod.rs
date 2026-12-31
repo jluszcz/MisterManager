@@ -400,7 +400,7 @@ fn plan_view(db: &Db, today: NaiveDate, adhoc: NaiveDate) -> Result<PlanView> {
     // refuses outright, so asks chained to that call would go silent on the
     // one state they are drawn outside the block to reach.
     //
-    // Not propagated, because a failure here is an annotation that cannot be
+    // Not propagated, because a failure of that read is an annotation that cannot be
     // made rather than a tab that cannot be drawn: a taxed goal with no rate
     // on record trips the strict target reader and would take the whole tab
     // down -- and it is reachable, since `plan` never touches that reader
@@ -408,9 +408,12 @@ fn plan_view(db: &Db, today: NaiveDate, adhoc: NaiveDate) -> Result<PlanView> {
     // The read just made, handed on rather than made again: `plan` resolves
     // the plug's container off exactly these goals. A read that failed hands
     // over nothing and leaves `plan` to fail on its own terms.
+    //
+    // The settings `measured_asks` reads are propagated: one that will not
+    // parse is a corrupt database.
     let asks = crate::recurring_txn::paydays(db, today, periods)
         .and_then(|paydays| transfer::spread_asks(db, today, paydays));
-    let spread_ask_total = plan::measured_asks(db, asks.as_ref().ok())?;
+    let spread_ask_total = plan::measured_asks(db, today, asks.as_ref().ok())?;
     // Kept apart from zero, unlike the total above: this feeds a sum that is
     // drawn either way, so a failed read has to be said on it.
     let goals_level = asks.as_ref().ok().map(transfer::Asks::level);
@@ -966,10 +969,10 @@ mod tests {
         );
     }
 
-    /// A goal added after the pin asks nothing of the payday the pin covers,
-    /// so the tab measures the plug against what the pin froze.
+    /// A goal added once the pinned payday is written asks nothing of it, so
+    /// the tab measures the plug against what the pin froze.
     #[test]
-    fn a_goal_added_under_a_pin_leaves_the_tabs_asks_where_the_pin_froze_them() {
+    fn a_goal_added_after_a_pinned_payday_is_written_does_not_move_the_tabs_asks() {
         let db = seeded();
         let checking = account::list(&db).unwrap()[0].id;
         account::set_group(&db, checking, account::Group::Checking).unwrap();
@@ -998,6 +1001,10 @@ mod tests {
         add("Lamp", 300);
 
         let asked = || plan_view(&db, today(), today()).unwrap().spread_ask_total;
+        assert_eq!(asked(), Cents::from_dollars(1_300));
+
+        let paycheck = crate::db::goal::BatchKind::Paycheck;
+        crate::db::goal::insert_batch(&db, paycheck, today()).unwrap();
         assert_eq!(asked(), Cents::from_dollars(1_000));
 
         plan::unpin(&db, today()).unwrap();

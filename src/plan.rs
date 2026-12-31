@@ -1,4 +1,5 @@
 use crate::calc::planning::{self, GATES, GateState, PlanInputs, PlanSettings};
+use crate::calc::{Paydays, period_days};
 use crate::db::account;
 use crate::db::setting::key;
 use crate::db::{Db, bill, goal, setting, split, split_profile, txn};
@@ -303,19 +304,46 @@ pub fn goals_asks(db: &Db, today: NaiveDate) -> Result<Cents> {
     }
 }
 
-/// What [`transfer::unmet_asks`] measures the Goals line against: the asks the
-/// pin froze, or `live` when there is no pin or it froze none.
+/// What [`transfer::unmet_asks`] measures the Goals line against: `live`, or
+/// the asks the pin froze while [`pinned_payday_stands`].
 ///
-/// The frozen ones because the line is the pinned payday's. The live asks move
-/// on to the next paycheck once that payday is written, and take in goals added
-/// since, neither of which it was ever meant to cover.
+/// Until the pinned payday is written, the worksheet is still to divide the
+/// line by the live asks, so those are what it can fall short of. Once it is,
+/// they belong to the next paycheck and take in goals added since, neither of
+/// which the line was meant to cover.
 ///
 /// `live` is `None` where the asks could not be read, which measures as
 /// nothing: the gap is an annotation, and zero draws no row.
-pub fn measured_asks(db: &Db, live: Option<&transfer::Asks>) -> Result<Cents> {
-    Ok(frozen_asks(db)?
-        .or(live.map(transfer::Asks::total))
-        .unwrap_or(Cents::ZERO))
+pub fn measured_asks(db: &Db, today: NaiveDate, live: Option<&transfer::Asks>) -> Result<Cents> {
+    if let Some(asks) = frozen_asks(db)?
+        && pinned_payday_stands(db, today)?
+    {
+        return Ok(asks);
+    }
+    Ok(live.map_or(Cents::ZERO, transfer::Asks::total))
+}
+
+/// Whether a payday has been written under the pin and the next paycheck has
+/// yet to land.
+///
+/// The second half is what keeps a forgotten pin from answering for every
+/// payday after its own. One blind spot: a payday planned ahead of its
+/// paycheck, under the last one's pin, is still taken for the last one.
+fn pinned_payday_stands(db: &Db, today: NaiveDate) -> Result<bool> {
+    let Some(pinned_at) = setting::get(db, key::PINNED_AT)? else {
+        return Ok(false);
+    };
+    // A payday is dated days ahead at most, so a year reaches any of them.
+    let until = crate::calc::year_ahead(today);
+    let written = goal::batch_dates(db, goal::BatchKind::Paycheck, pinned_at, until)?;
+    let Some(last) = written.last() else {
+        return Ok(false);
+    };
+    let periods = setting::get_or(db, key::PAY_PERIODS_PER_YEAR, 26)?;
+    Ok(match crate::recurring_txn::paydays(db, today, periods)? {
+        Paydays::Scheduled { from, .. } => today < from,
+        Paydays::Cadence(periods) => (today - *last).num_days() < period_days(periods),
+    })
 }
 
 fn frozen_asks(db: &Db) -> Result<Option<Cents>> {
@@ -1356,6 +1384,64 @@ mod tests {
         unpin(&db, today).unwrap();
         assert_eq!(setting::get(&db, key::PINNED_ASKS).unwrap(), None);
         assert_eq!(computed(&db, today).goals_asks, Cents::ZERO);
+    }
+
+    /// What both sinks measure the Goals line against, off the live read each
+    /// hands over.
+    fn measured(db: &Db, today: NaiveDate) -> Cents {
+        let paydays = crate::recurring_txn::paydays(db, today, 26).unwrap();
+        let live = transfer::spread_asks(db, today, paydays).unwrap();
+        measured_asks(db, today, Some(&live)).unwrap()
+    }
+
+    #[test]
+    fn the_goals_line_is_measured_live_until_the_pinned_payday_is_written() {
+        let d = Cents::from_dollars;
+        let (db, today, goal) = goals_first_db();
+        // The payday before the pin is not the one it covers.
+        goal::insert_batch(&db, goal::BatchKind::Paycheck, day(2026, 8, 3)).unwrap();
+        pin(&db, d(3_000), today).unwrap();
+        allocate(&db, goal, today);
+        assert_eq!(measured(&db, today), Cents::ZERO);
+
+        goal::insert_batch(&db, goal::BatchKind::Paycheck, day(2026, 8, 14)).unwrap();
+        assert_eq!(measured(&db, today), d(900));
+    }
+
+    /// With and without a paycheck rule to say when the next one lands.
+    #[test]
+    fn a_pin_left_in_place_stops_measuring_once_the_next_paycheck_lands() {
+        let d = Cents::from_dollars;
+        for ruled in [true, false] {
+            let (db, today, goal) = goals_first_db();
+            if ruled {
+                let checking = account::checking(&db).unwrap().id;
+                let pay = crate::db::recurring_txn::insert(
+                    &db,
+                    &crate::db::recurring_txn::NewRecurringTxn {
+                        description: "Salary".to_string(),
+                        cents: d(5_000),
+                        account_id: checking,
+                        to_account_id: None,
+                        cadence: crate::db::recurring_txn::Cadence::Biweekly,
+                        anchor_date: today,
+                        horizon: None,
+                    },
+                )
+                .unwrap();
+                crate::db::recurring_txn::set_paycheck(&db, pay).unwrap();
+            }
+            pin(&db, d(3_000), today).unwrap();
+            goal::insert_batch(&db, goal::BatchKind::Paycheck, today).unwrap();
+            allocate(&db, goal, today);
+
+            assert_eq!(measured(&db, day(2026, 8, 25)), d(900), "ruled: {ruled}");
+            assert_eq!(
+                measured(&db, day(2026, 8, 26)),
+                Cents::ZERO,
+                "ruled: {ruled}"
+            );
+        }
     }
 
     #[test]
