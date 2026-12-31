@@ -374,9 +374,8 @@ pub struct View {
     pub wiring: Vec<Wiring>,
     /// The rows `t` would write, already grouped and summed.
     pub transfers: Vec<transfer::Row>,
-    /// What the goals the plug spreads over ask of this paycheck, summed --
-    /// `transfer::spread_asks`, which is the same set and the same pricing
-    /// `t`'s own prefill divides the Goals line by.
+    /// What the goals the plug spreads over ask of the payday the plan covers,
+    /// summed -- `plan::measured_asks`.
     pub spread_ask_total: Cents,
     /// What the same goals cost a paycheck at a level rate --
     /// `transfer::Asks::level`, or `None` when the asks could not be read.
