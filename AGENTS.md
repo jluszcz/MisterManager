@@ -292,6 +292,9 @@ the code. The same rule governs each module `AGENTS.md` against the code beneath
 - **`account.retirement` is the whole of what "retirement savings" means.** `crate::retirement`
   counts the holdings under marked accounts and nothing else. Passed milestones are not drawn: fund
   history starts at the first snapshot, so there is no saying whether one was met *at* that age.
+- **A stored retirement plan is in `as_of_year`'s dollars, not today's.** `retirement::load` raises it
+  (`spending_plan::in_year`), and everything else reads `Retirement::plan`: a form opened on
+  `retirement_plan::get` would save old amounts stamped with a new year, and lose the years between.
 - **Sign conventions differ per ledger.** Cash rows are signed naturally; credit rows as debt
   (positive is a charge). Balances are always `SUM(cents) WHERE date <= X`, with future-dated rows
   pre-entered — that is what makes projection and to-date the same query.

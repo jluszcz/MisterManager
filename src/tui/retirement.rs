@@ -729,6 +729,9 @@ pub struct RetirementForm {
     birth: DateField,
     /// In [`Assumption::ALL`]'s order.
     plan: [Field; Assumption::ALL.len()],
+    /// The year whose dollars a save's amounts are in: today's, or the opened
+    /// plan's where `--today` is before it and nothing was raised.
+    as_of_year: i64,
     today: NaiveDate,
 }
 
@@ -744,10 +747,12 @@ impl RetirementForm {
                 Figure::Whole(n) => n.to_string(),
             }
         };
+        let this_year = i64::from(today.year());
         RetirementForm {
             focus: RetirementField::BirthDate,
             birth: DateField::given(today, birth),
             plan: Assumption::ALL.map(|a| Field::given(text(a))),
+            as_of_year: plan.map_or(this_year, |p| p.as_of_year.max(this_year)),
             today,
         }
     }
@@ -816,7 +821,7 @@ impl RetirementForm {
             plan_through_age: whole(Assumption::PlanThrough)?,
             target_age: whole(Assumption::TargetAge)?,
             inflation: rate(Assumption::Inflation)?,
-            as_of_year: i64::from(self.today.year()),
+            as_of_year: self.as_of_year,
         };
         Ok((birth, Some(plan)))
     }

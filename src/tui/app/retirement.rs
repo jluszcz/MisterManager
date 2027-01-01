@@ -34,7 +34,9 @@ impl App {
                 self.modal = Some(Modal::Retirement(RetirementForm::new(
                     self.today,
                     setting::get(&self.db, key::BIRTH_DATE)?,
-                    retirement_plan::get(&self.db)?.as_ref(),
+                    // Today's dollars, not the table's: a save stamps the
+                    // amounts with today's year.
+                    self.retirement.plan.as_ref(),
                 )));
             }
             (KeyCode::Char('w'), _) => {
@@ -539,6 +541,50 @@ mod tests {
                 ..crate::test_support::retirement_plan()
             })
         );
+    }
+
+    #[test]
+    fn a_save_in_a_later_year_keeps_the_adjustment_and_takes_it_once() {
+        let mut app = retirement_app();
+        let plan = retirement_plan::Plan {
+            as_of_year: 2024,
+            ..crate::test_support::retirement_plan()
+        };
+        retirement_plan::set(&app.db, &plan).unwrap();
+        app.reload().unwrap();
+        press(&mut app, KeyCode::Char('8'));
+        press(&mut app, KeyCode::Char('e'));
+        walk_until!(
+            matches!(&app.modal, Some(Modal::Retirement(form))
+                if form.focus == RetirementField::Plan(Assumption::TargetAge)),
+            press(&mut app, KeyCode::Tab)
+        );
+        ctrl_press(&mut app, 'u');
+        type_str(&mut app, "55");
+        press(&mut app, KeyCode::Enter);
+        assert!(app.modal.is_none(), "the form stayed open: {}", app.status);
+        let stored = retirement_plan::get(&app.db).unwrap().unwrap();
+        assert_eq!(stored.everyday, Cents::from_dollars(42_436));
+        assert_eq!((stored.as_of_year, stored.target_age), (2026, 55));
+        assert_eq!(app.retirement.plan, Some(stored));
+    }
+
+    /// Only `--today` gets here. Stamped with the earlier year, the amounts
+    /// would be raised again over years they already count.
+    #[test]
+    fn a_save_dated_before_the_plans_year_keeps_that_year() {
+        let mut app = retirement_app();
+        let plan = retirement_plan::Plan {
+            as_of_year: 2030,
+            ..crate::test_support::retirement_plan()
+        };
+        retirement_plan::set(&app.db, &plan).unwrap();
+        app.reload().unwrap();
+        press(&mut app, KeyCode::Char('8'));
+        press(&mut app, KeyCode::Char('e'));
+        press(&mut app, KeyCode::Enter);
+        assert!(app.modal.is_none(), "the form stayed open: {}", app.status);
+        assert_eq!(retirement_plan::get(&app.db).unwrap(), Some(plan));
     }
 
     /// The birth date beside it is valid, and is not written without it.
