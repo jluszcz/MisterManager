@@ -10,7 +10,7 @@ use super::{
 };
 use crate::db::account::{Group, Kind};
 use crate::db::setting::{self, key};
-use crate::db::{AccountId, GoalId, SplitId, account, bill, goal, split, split_profile};
+use crate::db::{AccountId, BillId, GoalId, SplitId, account, bill, goal, split, split_profile};
 use crate::gate::{self, Gate, Priority};
 use crate::money::Cents;
 use crate::plan_line::{Destination, Line, Names};
@@ -313,13 +313,14 @@ impl App {
         Ok(())
     }
 
-    /// Move the selected gate or split one place in its list.
+    /// Move the selected gate, split or bill one place in its list.
     fn move_selected(&mut self, direction: Move) -> Result<()> {
         match self.planning.selected_target() {
             Some(Target::Gate(gate)) => self.move_gate(gate, direction),
             Some(Target::Split(id)) => self.move_split(id, direction),
+            Some(Target::Bill(id)) => self.move_bill(id, direction),
             _ => {
-                self.status = "only a gate or a split has a place to move".to_string();
+                self.status = "only a bill, a gate or a split has a place to move".to_string();
                 Ok(())
             }
         }
@@ -333,6 +334,19 @@ impl App {
             return Ok(());
         };
         split::reorder(&self.db, id, to)?;
+        self.reload()
+    }
+
+    /// Within the bill's own category: crossing into the other would change
+    /// which waterfall line pays it, which is the form's to do.
+    fn move_bill(&mut self, id: BillId, direction: Move) -> Result<()> {
+        let category = bill::get(&self.db, id)?.category;
+        let bills = bill::list(&self.db, category)?;
+        let ids: Vec<BillId> = bills.into_iter().map(|b| b.id).collect();
+        let Some(to) = direction.within(&ids, id)? else {
+            return Ok(());
+        };
+        bill::reorder(&self.db, id, to)?;
         self.reload()
     }
 
@@ -3012,12 +3026,39 @@ mod tests {
     }
 
     #[test]
+    fn shift_and_an_arrow_move_a_bill_within_its_category_and_no_further() {
+        let mut app = planning_app();
+        press(&mut app, KeyCode::Char('5'));
+        let mortgage = select_first_bill(&mut app);
+        let drawn = |app: &App| -> Vec<String> {
+            let rows = app.planning.rows().iter().map(|r| r.label.trim());
+            rows.filter(|l| ["Mortgage", "HOA", "Coworking"].contains(l))
+                .map(str::to_string)
+                .collect()
+        };
+        assert_eq!(drawn(&app), ["Mortgage", "HOA", "Coworking"]);
+        for _ in 0..2 {
+            shift_press(&mut app, KeyCode::Down);
+            assert_eq!(drawn(&app), ["HOA", "Mortgage", "Coworking"]);
+            assert_eq!(
+                app.planning.selected_target(),
+                Some(Target::Bill(mortgage.id))
+            );
+        }
+        shift_press(&mut app, KeyCode::Up);
+        assert_eq!(drawn(&app), ["Mortgage", "HOA", "Coworking"]);
+    }
+
+    #[test]
     fn shift_and_an_arrow_off_the_gates_say_what_they_move() {
         let mut app = planning_app();
         press(&mut app, KeyCode::Char('5'));
         shift_press(&mut app, KeyCode::Down);
         assert_eq!(setting::get(&app.db, gate::PRIORITY).unwrap(), None);
-        assert_eq!(app.status, "only a gate or a split has a place to move");
+        assert_eq!(
+            app.status,
+            "only a bill, a gate or a split has a place to move"
+        );
     }
 
     /// The six scroll keys are documented nowhere because they work on every

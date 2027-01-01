@@ -4,7 +4,7 @@ use crate::db::BillId;
 use crate::db::bill::{self, Bill};
 use crate::tui::Label;
 use crate::tui::form::{Field, Focused, FormFields, Step, next_in, parse_amount, step_index};
-use crate::tui::widget::{field_stack, render_fields};
+use crate::tui::widget::{field_line_padded, render_fields};
 use anyhow::{Result, ensure};
 use ratatui::Frame;
 
@@ -21,7 +21,7 @@ impl BillField {
     pub fn label(self) -> &'static str {
         match self {
             BillField::Label => "Label",
-            BillField::Amount => "Monthly",
+            BillField::Amount => "Monthly Amount",
             BillField::Category => "Category",
         }
     }
@@ -115,16 +115,23 @@ impl FormFields for BillForm {
     }
 }
 
+/// As wide as the longest [`BillField::label`].
+const LABEL_WIDTH: usize = 14;
+
 pub fn render_bill(frame: &mut Frame, form: &mut BillForm) {
     let caret = form.caret();
-    let lines = field_stack(
-        &BillField::ORDER,
-        form.focus,
-        caret,
-        BillField::label,
-        |f| form.display(f),
-        &[],
-    );
+    let lines = BillField::ORDER
+        .iter()
+        .map(|&field| {
+            field_line_padded(
+                field.label(),
+                LABEL_WIDTH,
+                form.display(field),
+                (form.focus == field).then(|| caret.clone()),
+                "",
+            )
+        })
+        .collect();
     render_fields(frame, form.title(), lines);
 }
 
@@ -141,6 +148,13 @@ mod tests {
     use crate::tui::form::char_key;
 
     use crate::tui::planning::test_support::*;
+
+    #[test]
+    fn every_bill_field_label_fits_the_column_they_align_in() {
+        for field in BillField::ORDER {
+            assert!(field.label().len() <= LABEL_WIDTH, "{field:?}");
+        }
+    }
 
     #[test]
     fn a_bill_form_commits_what_was_typed() {
