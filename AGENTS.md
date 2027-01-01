@@ -182,11 +182,12 @@ under one caller-owned `transaction` (the import, a payday, a `mix::refresh` bat
 Adding a schema change means appending an arm to `db::migration::MIGRATIONS` and nothing else; read
 `db::migration` before writing one.
 
-**Work that adds a migration is always done in a git worktree, and its builds are only ever run with
-`mm --scratch`.** Opening a database migrates it, and nothing migrates it back. One run of an
-unmerged build against the real file leaves it at a version `main` refuses to open, and freezes that
-arm: it can no longer be edited, only followed by another. The worktree keeps the main checkout on
-`main`, so a `cargo run` there cannot be the unmerged build.
+**Work that adds a migration is always done in a git worktree, and its builds are only ever run
+against a copy (`mm --scratch`) or a throwaway `--db`.** Opening a database migrates it, and nothing
+migrates it back. One run of an unmerged build against the real file leaves it at a version `main`
+refuses to open, and freezes that arm: it can no longer be edited, only followed by another. The
+worktree, with its own `target/`, keeps the main checkout on `main`, so a `cargo run` there cannot be
+the unmerged build.
 
 Anything the schema constrains has a Rust type that says the same thing — the enums in `db`, and
 one id type per table in `src/db/id.rs` — so the `CHECK` is a backstop rather than the only guard.
