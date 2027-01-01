@@ -94,20 +94,28 @@ fn right(text: impl Into<String>) -> Cell<'static> {
     Cell::from(Line::from(text.into()).right_aligned())
 }
 
+/// As wide as [`spending_plan::LARGEST`] draws.
+const MONEY_WIDTH: u16 = 12;
+
 /// A figure of the plan, rounded here and nowhere before.
 fn planned(amount: f64) -> String {
     dollars(spending_plan::whole(amount))
 }
 
-/// A label with its figure at the box's far end.
-fn figures<'a>(rows: Vec<(String, Span<'static>)>) -> Table<'a> {
-    let rows = rows.into_iter().map(|(label, figure)| {
-        Row::new(vec![
-            Cell::from(label),
-            Cell::from(Line::from(figure).right_aligned()),
+/// Each label with its figure at the far end of a bordered box `width` wide.
+/// Padded row by row rather than a table, whose one figure column would take
+/// the width of `Short $…` from the longest label, which is on another row.
+fn figures(rows: Vec<(String, Span<'static>)>, width: u16) -> Paragraph<'static> {
+    let inner = usize::from(width.saturating_sub(2));
+    let lines = rows.into_iter().map(|(label, figure)| {
+        let gap = inner.saturating_sub(label.chars().count() + figure.width());
+        Line::from(vec![
+            Span::raw(label),
+            Span::raw(" ".repeat(gap.max(1))),
+            figure,
         ])
     });
-    Table::new(rows, [Constraint::Fill(1), Constraint::Length(16)])
+    Paragraph::new(lines.collect::<Vec<_>>())
 }
 
 fn render_covered(frame: &mut Frame, area: Rect, p: &Projection) {
@@ -118,10 +126,10 @@ fn render_covered(frame: &mut Frame, area: Rect, p: &Projection) {
         return;
     };
     let rows = rows.map(|(label, cents)| (label, dollars(cents).into()));
-    frame.render_widget(figures(rows.into()).block(block), area);
+    frame.render_widget(figures(rows.into(), area.width).block(block), area);
 }
 
-fn target_table<'a>(r: &Retirement, p: &Projection, target: i64) -> Table<'a> {
+fn target_figures(r: &Retirement, p: &Projection, target: i64, width: u16) -> Paragraph<'static> {
     let gap = p.gap(target, r.saved);
     let (word, status) = match gap.0 >= 0 {
         true => ("Ahead", Status::Ahead),
@@ -138,7 +146,7 @@ fn target_table<'a>(r: &Retirement, p: &Projection, target: i64) -> Table<'a> {
             Style::default().fg(style::standing_color(status)),
         ),
     ));
-    figures(rows)
+    figures(rows, width)
 }
 
 fn spending_table<'a>(p: &Projection, target: i64) -> Table<'a> {
@@ -156,9 +164,9 @@ fn spending_table<'a>(p: &Projection, target: i64) -> Table<'a> {
     Table::new(
         rows,
         [
-            Constraint::Fill(1),
-            Constraint::Length(10),
-            Constraint::Length(10),
+            Constraint::Min(12),
+            Constraint::Length(MONEY_WIDTH),
+            Constraint::Length(MONEY_WIDTH),
         ],
     )
     .header(
@@ -195,12 +203,12 @@ fn by_age_table<'a>(p: &Projection) -> Table<'a> {
     Table::new(
         rows,
         [
-            Constraint::Length(5),
-            Constraint::Length(13),
-            Constraint::Length(13),
+            Constraint::Min(5),
+            Constraint::Length(MONEY_WIDTH),
+            Constraint::Length(MONEY_WIDTH),
             Constraint::Length(9),
             Constraint::Length(20),
-            Constraint::Length(12),
+            Constraint::Length(MONEY_WIDTH),
             Constraint::Length(32),
         ],
     )
@@ -211,18 +219,19 @@ fn by_age_table<'a>(p: &Projection) -> Table<'a> {
 fn render_plan_chart(frame: &mut Frame, area: Rect, p: &Projection) {
     let years = p.charted();
     let (first, last) = (years[0].age, years[years.len() - 1].age);
+    let at = |amount: f64| spending_plan::whole(amount).0 as f64;
     let line = |of: fn(&spending_plan::Year) -> f64| -> Vec<(f64, f64)> {
-        years.iter().map(|y| (y.age as f64, of(y))).collect()
+        years.iter().map(|y| (y.age as f64, at(of(y)))).collect()
     };
     let (needed, projected) = (line(|y| y.needed), line(|y| y.projected));
-    let top = needed
+    let top = years
         .iter()
-        .chain(&projected)
-        .map(|(_, amount)| *amount)
-        .fold(1.0, f64::max);
+        .map(|y| spending_plan::whole(y.needed.max(y.projected)))
+        .fold(Cents::from_dollars(1), Cents::max);
     let crossing: Vec<(f64, f64)> = p
         .crossing()
         .filter(|(age, _)| *age <= last as f64)
+        .map(|(age, amount)| (age, at(amount)))
         .into_iter()
         .collect();
     let set = |name: String, color, data, marker, graph| {
@@ -273,8 +282,8 @@ fn render_plan_chart(frame: &mut Frame, area: Rect, p: &Projection) {
         )
         .y_axis(
             Axis::default()
-                .bounds([0.0, top])
-                .labels([0.0, top / 2.0, top].map(|n| compact(Cents((n * 100.0) as i64)))),
+                .bounds([0.0, top.0 as f64])
+                .labels([Cents::ZERO, Cents(top.0 / 2), top].map(compact)),
         )
         .legend_position(Some(LegendPosition::TopLeft))
         .hidden_legend_constraints((Constraint::Percentage(100), Constraint::Percentage(100)));
@@ -307,16 +316,17 @@ fn render_plan(frame: &mut Frame, area: Rect, r: &Retirement, target: Option<i64
     ])
     .areas(area);
     let [covered, aim, spending] = Layout::horizontal([
-        // `Savings cover the plan: Not reached` and its corners; then the
-        // longest label beside a seven-figure shortfall.
+        // `Savings cover the plan: Not reached` and its corners; then, each
+        // beside the widest money, the longest label and the `Living costs`
+        // row.
         Constraint::Length(37),
-        Constraint::Min(46),
-        Constraint::Length(37),
+        Constraint::Min(42),
+        Constraint::Length(40),
     ])
     .areas(top);
     render_covered(frame, covered, &p);
     frame.render_widget(
-        target_table(r, &p, target)
+        target_figures(r, &p, target, aim.width)
             .block(Block::bordered().title(format!("Retiring at a target age: ‹ {target} ›"))),
         aim,
     );
@@ -331,7 +341,7 @@ fn render_plan(frame: &mut Frame, area: Rect, r: &Retirement, target: Option<i64
         );
     }
     render_plan_chart(frame, chart, &p);
-    frame.render_widget(Paragraph::new(spending_plan::footnote(plan)), foot);
+    frame.render_widget(Paragraph::new(spending_plan::FOOTNOTE), foot);
 }
 
 fn tax_free_table<'a>(r: &Retirement) -> Table<'a> {
@@ -398,7 +408,7 @@ fn tax_free_ages_table<'a>(r: &Retirement) -> Table<'a> {
     Table::new(
         rows,
         [
-            Constraint::Length(10),
+            Constraint::Min(10),
             Constraint::Length(15),
             Constraint::Length(13),
         ],
@@ -805,7 +815,6 @@ impl RetirementForm {
             return_retired: rate(Assumption::ReturnRetired)?,
             plan_through_age: whole(Assumption::PlanThrough)?,
             target_age: whole(Assumption::TargetAge)?,
-            price_year: whole(Assumption::PriceYear)?,
         };
         Ok((birth, Some(plan)))
     }
@@ -854,7 +863,7 @@ pub(super) fn render_form(frame: &mut Frame, form: &mut RetirementForm) {
     }
     render_fields(
         frame,
-        "Assumptions — Tab field · Enter save · Esc cancel",
+        "Assumptions, in today's dollars — Tab field · Enter save · Esc cancel",
         lines,
     );
 }
@@ -1001,7 +1010,6 @@ mod tests {
             return_retired: BasisPoints(204),
             plan_through_age: 54,
             target_age: 53,
-            price_year: 2026,
         };
         let form = RetirementForm::new(day(2026, 8, 21), None, Some(&plan));
         assert_eq!(form.commit().unwrap(), (None, Some(plan)));
@@ -1030,7 +1038,9 @@ mod tests {
         for words in [
             "Assumptions",
             "Birth date",
-            "Amounts in the dollars of",
+            "today's dollars",
+            "Enter save",
+            "Money lasts through age",
             "└",
         ] {
             assert!(screen.contains(words), "no {words}: {screen}");

@@ -284,8 +284,8 @@ returns to the plan's own), the spending behind it, the same by age, and a chart
 projected.
 
 `e` edits the assumptions — the birth date the age comes from, and what you expect to spend, save and
-earn in a year, in one year's dollars — and `mm import --replace` keeps them. The report lists the
-same ones, worked out as of when it was written.
+earn in a year — and `mm import --replace` keeps them. The amounts are always read as today's dollars,
+so restate them as prices move. The report lists the same ones, worked out as of when it was written.
 
 The second view is the savings behind the plan: how much is tax-free against an age rule, and the
 accounts. The rule is 10% by 35, 15–20% by 45, and every other age read off straight lines through

@@ -628,6 +628,13 @@ pub(super) const MIGRATIONS: &[Migration] = &[
               DELETE FROM setting WHERE key = 'retirement.annual_salary'",
         data: None,
     },
+    Migration {
+        version: 30,
+        // A plan's amounts are read as today's dollars, so the year they were
+        // typed in has no reader.
+        sql: "ALTER TABLE retirement_plan DROP COLUMN price_year",
+        data: None,
+    },
 ];
 
 /// Arm 27's data half: the three fixed splits become the list's first three

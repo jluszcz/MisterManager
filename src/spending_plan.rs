@@ -31,17 +31,14 @@ pub const TABLE_HEAD: [&str; 7] = [
 ];
 
 /// What the figures are in, and what they leave out.
-pub fn footnote(plan: &Plan) -> String {
-    format!(
-        "In {} dollars. Returns are not guaranteed. Excludes home equity and long-term care.",
-        plan.price_year
-    )
-}
+pub const FOOTNOTE: &str =
+    "In today's dollars. Returns are not guaranteed. Excludes home equity and long-term care.";
 
-/// The most dollars a figure is drawn as, either side of zero: a rate near
-/// 100% compounds past what a [`Cents`] holds, and this leaves the axes and
-/// readouts room to round.
-const LARGEST: i64 = 1_000_000_000_000_000;
+/// The most dollars a figure is drawn as, either side of zero. A rate near
+/// 100% compounds past what a [`Cents`] holds, and past what a column does,
+/// where a figure cut short reads as a smaller one; the Retirement screen's
+/// money columns are sized for this.
+pub const LARGEST: i64 = 999_999_999;
 
 /// A dollar figure as both mediums draw it: to the nearest one, held inside
 /// [`LARGEST`].
@@ -264,7 +261,7 @@ impl Projection {
 pub enum Figure {
     Money(Cents),
     Rate(BasisPoints),
-    /// An age or a year.
+    /// An age.
     Whole(i64),
 }
 
@@ -294,12 +291,11 @@ pub enum Assumption {
     SocialSecurityAge,
     TargetAge,
     PlanThrough,
-    PriceYear,
 }
 
 impl Assumption {
     /// The order both mediums list them in.
-    pub const ALL: [Assumption; 16] = [
+    pub const ALL: [Assumption; 15] = [
         Assumption::Everyday,
         Assumption::Mortgage,
         Assumption::MortgageEnd,
@@ -315,7 +311,6 @@ impl Assumption {
         Assumption::SocialSecurityAge,
         Assumption::TargetAge,
         Assumption::PlanThrough,
-        Assumption::PriceYear,
     ];
 
     /// The heading over it, where it opens a section.
@@ -346,7 +341,6 @@ impl Assumption {
             Assumption::SocialSecurityAge => "Social Security from age",
             Assumption::TargetAge => "Age to retire at",
             Assumption::PlanThrough => "Money lasts through age",
-            Assumption::PriceYear => "Amounts in the dollars of",
         }
     }
 
@@ -366,8 +360,7 @@ impl Assumption {
             Assumption::MortgageEnd
             | Assumption::SocialSecurityAge
             | Assumption::TargetAge
-            | Assumption::PlanThrough
-            | Assumption::PriceYear => Kind::Whole,
+            | Assumption::PlanThrough => Kind::Whole,
         }
     }
 
@@ -401,7 +394,6 @@ impl Assumption {
             Assumption::SocialSecurityAge => Figure::Whole(plan.social_security_age),
             Assumption::TargetAge => Figure::Whole(plan.target_age),
             Assumption::PlanThrough => Figure::Whole(plan.plan_through_age),
-            Assumption::PriceYear => Figure::Whole(plan.price_year),
         }
     }
 }
@@ -429,7 +421,6 @@ mod tests {
             return_retired: BasisPoints(2_500),
             plan_through_age: 66,
             target_age: 65,
-            price_year: 2026,
         }
     }
 

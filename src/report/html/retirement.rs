@@ -145,6 +145,7 @@ fn path(coords: &[(f64, f64)], class: &str) -> String {
 /// The gridlines with their figures and the labels under them: what every
 /// chart draws before its first line. One label alone is centred.
 fn frame(ticks: [Cents; 3], range: (Cents, Cents), first: &str, last: &str) -> String {
+    let (first, last) = (escape(first), escape(last));
     let mut svg = String::new();
     for cents in ticks {
         let at = y(range, cents);
@@ -541,10 +542,6 @@ fn chart_block(
 /// on a phone, and over the whole history, since a page has no key to move a
 /// window.
 pub(super) fn view(r: &Retirement, history: Option<&Charts>, acc: &mut Accounts) -> TabView {
-    let footnote = r
-        .projection()
-        .and(r.plan.as_ref())
-        .map(spending_plan::footnote);
     let mut blocks = vec![heading(title(r), None)];
     blocks.extend(plan_blocks(r));
     if !r.held.is_empty() {
@@ -574,8 +571,10 @@ pub(super) fn view(r: &Retirement, history: Option<&Charts>, acc: &mut Accounts)
             }
         }
     }
-    if let Some(text) = footnote {
-        blocks.push(Block::Foot { text });
+    if r.projection().is_some() {
+        blocks.push(Block::Foot {
+            text: spending_plan::FOOTNOTE.to_string(),
+        });
     }
     TabView {
         id: "retirement",
@@ -678,7 +677,7 @@ mod tests {
         let foot = drawn.iter().find(|b| b["t"] == "Foot").unwrap();
         assert_eq!(
             foot["text"],
-            "In 2026 dollars. Returns are not guaranteed. \
+            "In today's dollars. Returns are not guaranteed. \
              Excludes home equity and long-term care."
         );
     }

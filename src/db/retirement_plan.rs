@@ -2,7 +2,8 @@
 //! earn, in one row. The report's Retirement tab works its targets out from
 //! it; the balance and the age it starts from are live, and so are not here.
 //!
-//! Every amount is annual, in [`Plan::price_year`]'s dollars.
+//! Every amount is annual and read as today's dollars, in whatever year it is
+//! read: nothing ages one, so the owner restates them as prices move.
 
 use super::Db;
 use crate::money::Cents;
@@ -36,7 +37,6 @@ pub struct Plan {
     pub plan_through_age: i64,
     /// The age the tab opens on.
     pub target_age: i64,
-    pub price_year: i64,
 }
 
 /// The oldest age any field takes, as the schema's `CHECK`s have it.
@@ -86,16 +86,10 @@ impl Plan {
             self.target_age <= self.plan_through_age,
             "the target age is past the last age planned for"
         );
-        ensure!(
-            (1900..=9999).contains(&self.price_year),
-            "the dollars' year must have four digits"
-        );
         Ok(())
     }
 }
 
-// Column order is fixed by the `SELECT` in `get` below -- keep the two in
-// sync.
 fn from_row(row: &Row<'_>) -> rusqlite::Result<Plan> {
     Ok(Plan {
         everyday: Cents(row.get(0)?),
@@ -113,23 +107,28 @@ fn from_row(row: &Row<'_>) -> rusqlite::Result<Plan> {
         return_retired: BasisPoints(row.get(12)?),
         plan_through_age: row.get(13)?,
         target_age: row.get(14)?,
-        price_year: row.get(15)?,
     })
+}
+
+/// A `SELECT` of the columns [`from_row`] reads, in the order it reads them,
+/// with `$tail` appended. See [`crate::db`] for the idiom.
+macro_rules! select_retirement_plan {
+    ($tail:literal) => {
+        concat!(
+            "SELECT everyday_cents, mortgage_cents, mortgage_end_age, health_pre65_cents, \
+             health_65plus_cents, health_growth_bp, social_security_cents, \
+             social_security_age, tax_rate_bp, savings_outside_cents, \
+             savings_401k_cents, return_working_bp, return_retired_bp, \
+             plan_through_age, target_age FROM retirement_plan ",
+            $tail
+        )
+    };
 }
 
 /// `None` until the owner enters one, which is the plan being off.
 pub fn get(db: &Db) -> Result<Option<Plan>> {
     db.conn
-        .query_row(
-            "SELECT everyday_cents, mortgage_cents, mortgage_end_age, health_pre65_cents, \
-                    health_65plus_cents, health_growth_bp, social_security_cents, \
-                    social_security_age, tax_rate_bp, savings_outside_cents, \
-                    savings_401k_cents, return_working_bp, return_retired_bp, \
-                    plan_through_age, target_age, price_year \
-             FROM retirement_plan",
-            [],
-            from_row,
-        )
+        .query_row(select_retirement_plan!(""), [], from_row)
         .optional()
         .context("reading the retirement plan")
 }
@@ -144,8 +143,8 @@ pub fn set(db: &Db, plan: &Plan) -> Result<()> {
                 health_65plus_cents, health_growth_bp, social_security_cents, \
                 social_security_age, tax_rate_bp, savings_outside_cents, \
                 savings_401k_cents, return_working_bp, return_retired_bp, \
-                plan_through_age, target_age, price_year) \
-             VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+                plan_through_age, target_age) \
+             VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
             params![
                 plan.everyday.0,
                 plan.mortgage.0,
@@ -162,7 +161,6 @@ pub fn set(db: &Db, plan: &Plan) -> Result<()> {
                 plan.return_retired.0,
                 plan.plan_through_age,
                 plan.target_age,
-                plan.price_year,
             ],
         )
         .context("writing the retirement plan")?;
@@ -203,7 +201,6 @@ mod tests {
             return_retired: BasisPoints(204),
             plan_through_age: 54,
             target_age: 53,
-            price_year: 2026,
         };
         set(&db, &plan).unwrap();
         assert_eq!(get(&db).unwrap().as_ref(), Some(&plan));

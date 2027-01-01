@@ -115,6 +115,7 @@ mod tests {
     use crate::db::retirement_plan;
     use crate::db::setting::{self, key};
     use crate::money::Cents;
+    use crate::rate::BasisPoints;
     use crate::spending_plan::Assumption;
     use crate::test_support::day;
     use crate::test_support::walk_until;
@@ -188,6 +189,42 @@ mod tests {
         let screen = drawn(&mut app);
         assert!(screen.contains("Not reached"), "{screen}");
         assert!(screen.contains("Projected savings stay"), "{screen}");
+    }
+
+    /// Cut short, a right-aligned figure loses its leading digits and reads as
+    /// a smaller one.
+    #[test]
+    fn the_plans_largest_figures_are_whole_at_the_minimum_width() {
+        let mut app = retirement_app();
+        let largest = Cents::from_dollars(crate::spending_plan::LARGEST);
+        let plan = retirement_plan::Plan {
+            everyday: largest,
+            mortgage: largest,
+            health_pre65: largest,
+            health_65plus: largest,
+            savings_outside: largest,
+            return_working: BasisPoints::ONE,
+            ..crate::test_support::retirement_plan()
+        };
+        retirement_plan::set(&app.db, &plan).unwrap();
+        app.reload().unwrap();
+        press(&mut app, KeyCode::Char('8'));
+        // Today, when nothing saved since has closed the gap.
+        for _ in 0..60 {
+            press(&mut app, KeyCode::Left);
+        }
+        let screen = drawn_at(&mut app, CHART_HEIGHT);
+        let figure = format!("${}", crate::demo::whole_figure(largest));
+        let on = |label: &str| {
+            let line = screen.lines().find(|l| l.contains(label));
+            line.unwrap_or_else(|| panic!("no {label}:\n{screen}"))
+                .matches(&figure)
+                .count()
+        };
+        assert!(screen.contains(&format!("Short {figure}")), "{screen}");
+        // One row across the covering box, the target's and the spending's.
+        assert_eq!(on("Living costs"), 4, "{screen}");
+        assert_eq!(on("│45 "), 5, "{screen}");
     }
 
     #[test]

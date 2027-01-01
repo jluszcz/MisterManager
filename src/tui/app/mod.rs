@@ -1773,10 +1773,13 @@ mod tests {
     /// the screens would print it unscrambled. One list rather than one per
     /// sweep, so a row added to that fixture is covered by both.
     #[cfg(feature = "demo")]
-    const DEMO_FIXTURE_FIGURES: [&str; 11] = [
+    const DEMO_FIXTURE_FIGURES: [&str; 13] = [
         "1,000", "1,200", "14.99", "25.99", "15,000", "10,000", "100.00", "128", "9,000",
         // Screen 8 at 37: $13,000 saved, and 11% of it asked for tax-free.
         "13,000", "1,430",
+        // Its plan: living costs, and a year's total with $12,000 of mortgage
+        // and $6,000 of healthcare.
+        "50,000", "68,000",
     ];
 
     /// Every name and description `app_with_two_rows_on_every_list` puts in the
