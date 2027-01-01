@@ -3,8 +3,8 @@
 //! rows and words both mediums draw it in.
 //!
 //! Amounts are dollars in an `f64`, because a balance compounded for decades is
-//! not a sum of cents. Nothing is rounded until [`whole`], and nothing worked
-//! out here is stored.
+//! not a sum of cents. Nothing is rounded until [`whole`], and no projection is
+//! stored; [`in_year`]'s amounts are, once the owner saves the form they fill.
 
 use crate::db::retirement_plan::Plan;
 use crate::money::Cents;
@@ -52,6 +52,32 @@ fn dollars(cents: Cents) -> f64 {
 
 fn fraction(rate: BasisPoints) -> f64 {
     rate.0 as f64 / 10_000.0
+}
+
+/// `plan` in `year`'s dollars: what it costs to live, and what is saved and
+/// drawn, raised by inflation since its own year. The mortgage is not, its
+/// principal and interest being fixed. A `year` no later than the plan's leaves
+/// it as typed, to the cent.
+pub fn in_year(plan: &Plan, year: i64) -> Plan {
+    if year <= plan.as_of_year {
+        return plan.clone();
+    }
+    let since = (year - plan.as_of_year) as i32;
+    let prices = (1.0 + fraction(plan.inflation)).powi(since);
+    // A projection grows healthcare from today's age, so what it has grown by
+    // until today belongs in the amount.
+    let health = prices * (1.0 + fraction(plan.health_growth)).powi(since);
+    let raised = |cents, by: f64| whole(dollars(cents) * by);
+    Plan {
+        everyday: raised(plan.everyday, prices),
+        health_pre65: raised(plan.health_pre65, health),
+        health_65plus: raised(plan.health_65plus, health),
+        social_security: raised(plan.social_security, prices),
+        savings_outside: raised(plan.savings_outside, prices),
+        savings_401k: raised(plan.savings_401k, prices),
+        as_of_year: year,
+        ..plan.clone()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -291,11 +317,12 @@ pub enum Assumption {
     SocialSecurityAge,
     TargetAge,
     PlanThrough,
+    Inflation,
 }
 
 impl Assumption {
     /// The order both mediums list them in.
-    pub const ALL: [Assumption; 15] = [
+    pub const ALL: [Assumption; 16] = [
         Assumption::Everyday,
         Assumption::Mortgage,
         Assumption::MortgageEnd,
@@ -311,6 +338,7 @@ impl Assumption {
         Assumption::SocialSecurityAge,
         Assumption::TargetAge,
         Assumption::PlanThrough,
+        Assumption::Inflation,
     ];
 
     /// The heading over it, where it opens a section.
@@ -341,6 +369,7 @@ impl Assumption {
             Assumption::SocialSecurityAge => "Social Security from age",
             Assumption::TargetAge => "Age to retire at",
             Assumption::PlanThrough => "Money lasts through age",
+            Assumption::Inflation => "Inflation",
         }
     }
 
@@ -356,7 +385,8 @@ impl Assumption {
             Assumption::HealthGrowth
             | Assumption::ReturnWorking
             | Assumption::ReturnRetired
-            | Assumption::TaxRate => Kind::Rate,
+            | Assumption::TaxRate
+            | Assumption::Inflation => Kind::Rate,
             Assumption::MortgageEnd
             | Assumption::SocialSecurityAge
             | Assumption::TargetAge
@@ -371,6 +401,7 @@ impl Assumption {
                 "over inflation"
             }
             Assumption::Savings401k => "a year with match",
+            Assumption::Inflation => "a year",
             _ if self.kind() == Kind::Money => "a year",
             _ => "",
         }
@@ -394,6 +425,7 @@ impl Assumption {
             Assumption::SocialSecurityAge => Figure::Whole(plan.social_security_age),
             Assumption::TargetAge => Figure::Whole(plan.target_age),
             Assumption::PlanThrough => Figure::Whole(plan.plan_through_age),
+            Assumption::Inflation => Figure::Rate(plan.inflation),
         }
     }
 }
@@ -421,6 +453,8 @@ mod tests {
             return_retired: BasisPoints(2_500),
             plan_through_age: 66,
             target_age: 65,
+            inflation: BasisPoints::ZERO,
+            as_of_year: 2026,
         }
     }
 
@@ -519,5 +553,54 @@ mod tests {
     fn an_age_outside_the_plan_reads_as_its_nearest_end() {
         let p = Projection::new(64, Cents::ZERO, &plan()).unwrap();
         assert_eq!((p.at(10).age, p.at(99).age), (64, 66));
+    }
+
+    /// Two years at 3%, by 1.0609; healthcare by 1.0201 more, for its own 1%.
+    #[test]
+    fn amounts_rise_with_inflation_and_the_mortgage_does_not() {
+        let plan = crate::test_support::retirement_plan();
+        let risen = Plan {
+            everyday: Cents::from_dollars(42_436),
+            health_pre65: Cents::from_dollars(6_493),
+            health_65plus: Cents::from_dollars(4_329),
+            social_security: Cents::from_dollars(21_218),
+            savings_outside: Cents::from_dollars(10_609),
+            savings_401k: Cents::from_dollars(21_218),
+            as_of_year: 2028,
+            ..plan.clone()
+        };
+        assert_eq!(risen.mortgage, Cents::from_dollars(12_000));
+        assert_eq!(in_year(&plan, 2028), risen);
+    }
+
+    /// A projection grows healthcare from today's age, so the years since the
+    /// plan was saved have to be in the amount it starts from.
+    #[test]
+    fn healthcare_at_an_age_costs_the_same_projected_from_a_later_year() {
+        let plan = crate::test_support::retirement_plan();
+        let then = Projection::new(37, Cents::ZERO, &plan).unwrap();
+        let later = Projection::new(39, Cents::ZERO, &in_year(&plan, 2028)).unwrap();
+        let (then, later) = (then.at(60).health * 1.0609, later.at(60).health);
+        assert!((then - later).abs() < 2.0, "{then}, then {later}");
+    }
+
+    #[test]
+    fn a_plan_read_in_its_own_year_or_before_is_as_typed() {
+        let plan = Plan {
+            everyday: Cents(4_000_029),
+            ..crate::test_support::retirement_plan()
+        };
+        assert_eq!(in_year(&plan, 2026), plan);
+        assert_eq!(in_year(&plan, 2020), plan);
+    }
+
+    #[test]
+    fn a_rate_compounded_for_a_century_stops_at_the_largest_figure() {
+        let doubling = Plan {
+            inflation: BasisPoints::ONE,
+            ..crate::test_support::retirement_plan()
+        };
+        let plan = in_year(&doubling, 2126);
+        assert_eq!(plan.everyday, Cents::from_dollars(LARGEST));
     }
 }

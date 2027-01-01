@@ -520,6 +520,8 @@ fn a_replace_keeps_the_retirement_plan() {
         return_retired: BasisPoints(200),
         plan_through_age: 90,
         target_age: 60,
+        inflation: BasisPoints(300),
+        as_of_year: 2026,
     };
     retirement_plan::set(&db, &plan).unwrap();
 

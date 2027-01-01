@@ -14,9 +14,9 @@ use crate::db::setting::{self, key};
 use crate::db::{Db, holding};
 use crate::money::Cents;
 use crate::rate::BasisPoints;
-use crate::spending_plan::Projection;
+use crate::spending_plan::{self, Projection};
 use anyhow::Result;
-use chrono::NaiveDate;
+use chrono::{Datelike, NaiveDate};
 
 #[derive(Clone, Debug)]
 pub struct Held {
@@ -68,6 +68,7 @@ pub struct Retirement {
     pub tax_free: Cents,
     pub held: Vec<Held>,
     pub rows: Vec<Row>,
+    /// In today's dollars, where the table keeps the year it was saved in.
     /// `None` until the owner enters one.
     pub plan: Option<Plan>,
 }
@@ -226,7 +227,8 @@ pub fn load(db: &Db, today: NaiveDate) -> Result<Retirement> {
         tax_free,
         held,
         rows: rows(age),
-        plan: retirement_plan::get(db)?,
+        plan: retirement_plan::get(db)?
+            .map(|plan| spending_plan::in_year(&plan, i64::from(today.year()))),
     })
 }
 
@@ -235,7 +237,6 @@ mod tests {
     use super::*;
     use crate::db::{self, AccountId, account, holding, setting};
     use crate::test_support::day;
-    use chrono::Datelike;
 
     fn today() -> NaiveDate {
         day(2026, 8, 15)
@@ -427,6 +428,19 @@ mod tests {
         let plan = crate::test_support::retirement_plan();
         retirement_plan::set(&db, &plan).unwrap();
         assert_eq!(load(&db, today()).unwrap().plan, Some(plan));
+    }
+
+    #[test]
+    fn a_plan_saved_in_an_earlier_year_loads_in_todays_dollars() {
+        let db = db::open_in_memory().unwrap();
+        let plan = Plan {
+            as_of_year: 2024,
+            ..crate::test_support::retirement_plan()
+        };
+        retirement_plan::set(&db, &plan).unwrap();
+        let loaded = load(&db, today()).unwrap().plan.unwrap();
+        assert_eq!(loaded.everyday, Cents::from_dollars(42_436));
+        assert_eq!(retirement_plan::get(&db).unwrap(), Some(plan));
     }
 
     #[test]

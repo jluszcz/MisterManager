@@ -141,7 +141,8 @@ Layered, and the layering is enforced by module privacy rather than convention.
   `src/mix/sec.rs`, `ratatui`/`crossterm` in `src/tui/`, and `serde` in `src/config.rs`, `src/mix/sec.rs` and
   `src/report/view.rs`.
 - **`Cents(i64)` is the only money type, and no stored figure is a float.** The one exception is the
-  retirement projection, in `f64` in `crate::spending_plan`, rounded as it is drawn. `Percent` (/100) and
+  retirement plan's arithmetic, in `f64` in `crate::spending_plan`: the projection is rounded as it is drawn, and the
+  amounts raised by inflation as they are loaded. `Percent` (/100) and
   `BasisPoints` (/10,000) are distinct types, and each prints itself, so two screens cannot render one share two
   ways.
 - **Anything both the TUI and the report draw is computed once, "in neither medium"** — `overview`, `savings`,
@@ -299,6 +300,9 @@ the code. The same rule governs each module `AGENTS.md` against the code beneath
 - **`account.retirement` is the whole of what "retirement savings" means.** `crate::retirement`
   counts the holdings under marked accounts and nothing else. Passed milestones are not drawn: fund
   history starts at the first snapshot, so there is no saying whether one was met *at* that age.
+- **A stored retirement plan is in `as_of_year`'s dollars, not today's.** `retirement::load` raises it
+  (`spending_plan::in_year`), and everything else reads `Retirement::plan`: a form opened on
+  `retirement_plan::get` would save old amounts stamped with a new year, and lose the years between.
 - **Sign conventions differ per ledger.** Cash rows are signed naturally; credit rows as debt
   (positive is a charge). Balances are always `SUM(cents) WHERE date <= X`, with future-dated rows
   pre-entered — that is what makes projection and to-date the same query.

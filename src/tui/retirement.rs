@@ -19,7 +19,7 @@ use crate::money::Cents;
 use crate::retirement::{Retirement, drawn_shortfall};
 use crate::spending_plan::{self, Assumption, Figure, Kind, Projection, TABLE_HEAD};
 use anyhow::{Context, Result, ensure};
-use chrono::NaiveDate;
+use chrono::{Datelike, NaiveDate};
 use jluszcz_finance_utils::money::dollar_sign;
 use jluszcz_finance_utils::tui::date::iso;
 use ratatui::Frame;
@@ -729,6 +729,9 @@ pub struct RetirementForm {
     birth: DateField,
     /// In [`Assumption::ALL`]'s order.
     plan: [Field; Assumption::ALL.len()],
+    /// The year whose dollars a save's amounts are in: today's, or the opened
+    /// plan's where `--today` is before it and nothing was raised.
+    as_of_year: i64,
     today: NaiveDate,
 }
 
@@ -744,10 +747,12 @@ impl RetirementForm {
                 Figure::Whole(n) => n.to_string(),
             }
         };
+        let this_year = i64::from(today.year());
         RetirementForm {
             focus: RetirementField::BirthDate,
             birth: DateField::given(today, birth),
             plan: Assumption::ALL.map(|a| Field::given(text(a))),
+            as_of_year: plan.map_or(this_year, |p| p.as_of_year.max(this_year)),
             today,
         }
     }
@@ -815,6 +820,8 @@ impl RetirementForm {
             return_retired: rate(Assumption::ReturnRetired)?,
             plan_through_age: whole(Assumption::PlanThrough)?,
             target_age: whole(Assumption::TargetAge)?,
+            inflation: rate(Assumption::Inflation)?,
+            as_of_year: self.as_of_year,
         };
         Ok((birth, Some(plan)))
     }
@@ -1010,6 +1017,8 @@ mod tests {
             return_retired: BasisPoints(204),
             plan_through_age: 54,
             target_age: 53,
+            inflation: BasisPoints(205),
+            as_of_year: 2026,
         };
         let form = RetirementForm::new(day(2026, 8, 21), None, Some(&plan));
         assert_eq!(form.commit().unwrap(), (None, Some(plan)));
@@ -1040,7 +1049,7 @@ mod tests {
             "Birth date",
             "today's dollars",
             "Enter save",
-            "Money lasts through age",
+            Assumption::ALL[Assumption::ALL.len() - 1].label(),
             "└",
         ] {
             assert!(screen.contains(words), "no {words}: {screen}");
