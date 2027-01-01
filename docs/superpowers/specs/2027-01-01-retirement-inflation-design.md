@@ -16,7 +16,8 @@ today's dollars years later without retyping every amount.
 
 ## Design
 
-- `retirement_plan` gains `inflation_bp` and `as_of_year`. A plan already stored takes 2.5% and 2027.
+- `retirement_plan` gains `inflation_bp` and `as_of_year`. A plan already stored takes 2.5% and the
+  year it is migrated in.
 - Living costs, both savings and Social Security rise by inflation. Healthcare rises by inflation and
   its own growth, which a projection starting at today's age would otherwise lose. The mortgage does
   not move: principal and interest are fixed.
@@ -27,7 +28,7 @@ today's dollars years later without retyping every amount.
 - The form and the page's Assumptions list `Inflation`. The year is not shown or typed.
 - An adjusted amount is rounded to the dollar. In the year it was saved, it is as typed, to the cent.
 - A day before the stamped year, which only `--today` reaches, adjusts nothing, and a save then keeps
-  the later year.
+  the later year. A day in a later year than the real one refuses the save.
 
 ## Tests
 

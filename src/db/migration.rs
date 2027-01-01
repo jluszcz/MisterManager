@@ -638,12 +638,16 @@ pub(super) const MIGRATIONS: &[Migration] = &[
     Migration {
         version: 31,
         // What a stored plan is raised by, and the year its amounts are from.
-        // A plan from before either takes the year this arm was written in,
-        // and a rate its owner can change.
+        // A plan from before either was read as today's dollars, so it takes
+        // the year this arm runs in, and a rate its owner can change. The
+        // year's default only fills the column until the `UPDATE`, since
+        // SQLite adds a column with a constant one alone.
         sql: "ALTER TABLE retirement_plan ADD COLUMN inflation_bp INTEGER NOT NULL DEFAULT 250
                 CHECK (inflation_bp BETWEEN 0 AND 10000);
-              ALTER TABLE retirement_plan ADD COLUMN as_of_year INTEGER NOT NULL DEFAULT 2027
-                CHECK (as_of_year BETWEEN 1900 AND 9999)",
+              ALTER TABLE retirement_plan ADD COLUMN as_of_year INTEGER NOT NULL DEFAULT 1900
+                CHECK (as_of_year BETWEEN 1900 AND 9999);
+              UPDATE retirement_plan
+                SET as_of_year = CAST(strftime('%Y', 'now', 'localtime') AS INTEGER)",
         data: None,
     },
 ];
@@ -857,6 +861,7 @@ pub(super) fn run(conn: &Connection) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chrono::Datelike;
 
     /// Run `chain` over `baseline` as this build would, for a test that
     /// stops the real chain partway or drives a synthetic one.
@@ -1497,7 +1502,7 @@ mod tests {
 
     /// Version 29 is where a stored plan starts, `price_year` included.
     #[test]
-    fn a_plan_already_stored_takes_an_inflation_rate_and_a_year() {
+    fn a_plan_already_stored_takes_an_inflation_rate_and_the_year_it_is_migrated_in() {
         let conn = Connection::open_in_memory().unwrap();
         let at = MIGRATIONS.iter().position(|m| m.version == 29).unwrap();
         apply(&conn, SCHEMA, &MIGRATIONS[..=at]).unwrap();
@@ -1514,7 +1519,8 @@ mod tests {
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .unwrap();
-        assert_eq!(took, (250, 2027));
+        let this_year = i64::from(chrono::Local::now().year());
+        assert_eq!(took, (250, this_year));
     }
 
     #[test]
