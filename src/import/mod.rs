@@ -549,6 +549,7 @@ mod tests {
                 .map(|&(row, col)| Cell::new((row, col), filled(row, col)))
                 .collect(),
         )
+        .unwrap()
     }
 
     /// A value naming the cell it was put in.
