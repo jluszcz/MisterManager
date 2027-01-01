@@ -3,8 +3,8 @@
 //! rows and words both mediums draw it in.
 //!
 //! Amounts are dollars in an `f64`, because a balance compounded for decades is
-//! not a sum of cents. Nothing is rounded until [`whole`], and nothing worked
-//! out here is stored.
+//! not a sum of cents. Nothing is rounded until [`whole`], and no projection is
+//! stored; [`in_year`]'s amounts are, once the owner saves the form they fill.
 
 use crate::db::retirement_plan::Plan;
 use crate::money::Cents;

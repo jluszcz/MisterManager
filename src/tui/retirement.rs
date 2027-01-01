@@ -1049,7 +1049,7 @@ mod tests {
             "Birth date",
             "today's dollars",
             "Enter save",
-            "Money lasts through age",
+            Assumption::ALL[Assumption::ALL.len() - 1].label(),
             "└",
         ] {
             assert!(screen.contains(words), "no {words}: {screen}");

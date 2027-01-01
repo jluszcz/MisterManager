@@ -141,7 +141,8 @@ Layered, and the layering is enforced by module privacy rather than convention.
   `src/mix/sec.rs`, `ratatui`/`crossterm` in `src/tui/`, and `serde` in `src/config.rs`, `src/mix/sec.rs` and
   `src/report/view.rs`.
 - **`Cents(i64)` is the only money type, and no stored figure is a float.** The one exception is the
-  retirement projection, in `f64` in `crate::spending_plan`, rounded as it is drawn. `Percent` (/100) and
+  retirement plan's arithmetic, in `f64` in `crate::spending_plan`: the projection is rounded as it is drawn, and the
+  amounts raised by inflation as they are loaded. `Percent` (/100) and
   `BasisPoints` (/10,000) are distinct types, and each prints itself, so two screens cannot render one share two
   ways.
 - **Anything both the TUI and the report draw is computed once, "in neither medium"** — `overview`, `savings`,
