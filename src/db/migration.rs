@@ -635,6 +635,17 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         sql: "ALTER TABLE retirement_plan DROP COLUMN price_year",
         data: None,
     },
+    Migration {
+        version: 31,
+        // What a stored plan is raised by, and the year its amounts are from.
+        // A plan from before either takes the year this arm was written in,
+        // and a rate its owner can change.
+        sql: "ALTER TABLE retirement_plan ADD COLUMN inflation_bp INTEGER NOT NULL DEFAULT 250
+                CHECK (inflation_bp BETWEEN 0 AND 10000);
+              ALTER TABLE retirement_plan ADD COLUMN as_of_year INTEGER NOT NULL DEFAULT 2027
+                CHECK (as_of_year BETWEEN 1900 AND 9999)",
+        data: None,
+    },
 ];
 
 /// Arm 27's data half: the three fixed splits become the list's first three
@@ -1482,6 +1493,28 @@ mod tests {
             clash.is_err(),
             "account_code_kind did not survive the rebuild"
         );
+    }
+
+    /// Version 29 is where a stored plan starts, `price_year` included.
+    #[test]
+    fn a_plan_already_stored_takes_an_inflation_rate_and_a_year() {
+        let conn = Connection::open_in_memory().unwrap();
+        let at = MIGRATIONS.iter().position(|m| m.version == 29).unwrap();
+        apply(&conn, SCHEMA, &MIGRATIONS[..=at]).unwrap();
+        conn.execute_batch(
+            "INSERT INTO retirement_plan VALUES \
+             (1, 1, 1, 60, 1, 1, 1, 1, 68, 1, 1, 1, 1, 1, 90, 60, 2026)",
+        )
+        .unwrap();
+        apply(&conn, SCHEMA, MIGRATIONS).unwrap();
+        let took: (i64, i64) = conn
+            .query_row(
+                "SELECT inflation_bp, as_of_year FROM retirement_plan",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(took, (250, 2027));
     }
 
     #[test]

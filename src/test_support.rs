@@ -40,6 +40,8 @@ pub fn retirement_plan() -> db::retirement_plan::Plan {
         return_retired: BasisPoints(200),
         plan_through_age: 90,
         target_age: 60,
+        inflation: BasisPoints(300),
+        as_of_year: 2026,
     }
 }
 

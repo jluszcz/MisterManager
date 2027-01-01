@@ -2,8 +2,8 @@
 //! earn, in one row. The report's Retirement tab works its targets out from
 //! it; the balance and the age it starts from are live, and so are not here.
 //!
-//! Every amount is annual and read as today's dollars, in whatever year it is
-//! read: nothing ages one, so the owner restates them as prices move.
+//! Every amount is annual and in `as_of_year`'s dollars. What a reader wants is
+//! today's, which [`crate::retirement::load`] raises them to.
 
 use super::Db;
 use crate::money::Cents;
@@ -21,7 +21,7 @@ pub struct Plan {
     pub mortgage_end_age: i64,
     pub health_pre65: Cents,
     pub health_65plus: Cents,
-    /// Over inflation, every other amount here being in constant dollars.
+    /// Over inflation, which a projection in constant dollars leaves out.
     pub health_growth: BasisPoints,
     pub social_security: Cents,
     pub social_security_age: i64,
@@ -37,6 +37,10 @@ pub struct Plan {
     pub plan_through_age: i64,
     /// The age the tab opens on.
     pub target_age: i64,
+    /// What prices rise by a year, after `as_of_year`.
+    pub inflation: BasisPoints,
+    /// The year whose dollars the amounts are in.
+    pub as_of_year: i64,
 }
 
 /// The oldest age any field takes, as the schema's `CHECK`s have it.
@@ -60,6 +64,7 @@ impl Plan {
             ("healthcare growth", self.health_growth),
             ("the return while working", self.return_working),
             ("the return once retired", self.return_retired),
+            ("inflation", self.inflation),
         ] {
             ensure!(
                 (BasisPoints::ZERO..=BasisPoints::ONE).contains(&rate),
@@ -86,6 +91,10 @@ impl Plan {
             self.target_age <= self.plan_through_age,
             "the target age is past the last age planned for"
         );
+        ensure!(
+            (1900..=9999).contains(&self.as_of_year),
+            "the plan's year must be from 1900 to 9999"
+        );
         Ok(())
     }
 }
@@ -107,6 +116,8 @@ fn from_row(row: &Row<'_>) -> rusqlite::Result<Plan> {
         return_retired: BasisPoints(row.get(12)?),
         plan_through_age: row.get(13)?,
         target_age: row.get(14)?,
+        inflation: BasisPoints(row.get(15)?),
+        as_of_year: row.get(16)?,
     })
 }
 
@@ -119,7 +130,8 @@ macro_rules! select_retirement_plan {
              health_65plus_cents, health_growth_bp, social_security_cents, \
              social_security_age, tax_rate_bp, savings_outside_cents, \
              savings_401k_cents, return_working_bp, return_retired_bp, \
-             plan_through_age, target_age FROM retirement_plan ",
+             plan_through_age, target_age, inflation_bp, as_of_year \
+             FROM retirement_plan ",
             $tail
         )
     };
@@ -143,8 +155,9 @@ pub fn set(db: &Db, plan: &Plan) -> Result<()> {
                 health_65plus_cents, health_growth_bp, social_security_cents, \
                 social_security_age, tax_rate_bp, savings_outside_cents, \
                 savings_401k_cents, return_working_bp, return_retired_bp, \
-                plan_through_age, target_age) \
-             VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+                plan_through_age, target_age, inflation_bp, as_of_year) \
+             VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, \
+                     ?16, ?17)",
             params![
                 plan.everyday.0,
                 plan.mortgage.0,
@@ -161,6 +174,8 @@ pub fn set(db: &Db, plan: &Plan) -> Result<()> {
                 plan.return_retired.0,
                 plan.plan_through_age,
                 plan.target_age,
+                plan.inflation.0,
+                plan.as_of_year,
             ],
         )
         .context("writing the retirement plan")?;
@@ -201,6 +216,8 @@ mod tests {
             return_retired: BasisPoints(204),
             plan_through_age: 54,
             target_age: 53,
+            inflation: BasisPoints(205),
+            as_of_year: 2031,
         };
         set(&db, &plan).unwrap();
         assert_eq!(get(&db).unwrap().as_ref(), Some(&plan));
@@ -217,11 +234,13 @@ mod tests {
         let good = retirement_plan();
         set(&db, &good).unwrap();
         type Spoil = fn(&mut Plan);
-        let bad: [(Spoil, &str); 4] = [
+        let bad: [(Spoil, &str); 6] = [
             (|p| p.tax_rate = BasisPoints::ONE, "under 100%"),
             (|p| p.everyday = Cents(-1), "cannot be negative"),
             (|p| p.plan_through_age = 121, "from 0 to 120"),
             (|p| p.target_age = p.plan_through_age + 1, "past the last"),
+            (|p| p.inflation = BasisPoints(10_001), "inflation must be"),
+            (|p| p.as_of_year = 1899, "from 1900 to 9999"),
         ];
         for (spoil, words) in bad {
             let mut plan = good.clone();

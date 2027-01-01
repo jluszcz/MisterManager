@@ -19,7 +19,7 @@ use crate::money::Cents;
 use crate::retirement::{Retirement, drawn_shortfall};
 use crate::spending_plan::{self, Assumption, Figure, Kind, Projection, TABLE_HEAD};
 use anyhow::{Context, Result, ensure};
-use chrono::NaiveDate;
+use chrono::{Datelike, NaiveDate};
 use jluszcz_finance_utils::money::dollar_sign;
 use jluszcz_finance_utils::tui::date::iso;
 use ratatui::Frame;
@@ -815,6 +815,8 @@ impl RetirementForm {
             return_retired: rate(Assumption::ReturnRetired)?,
             plan_through_age: whole(Assumption::PlanThrough)?,
             target_age: whole(Assumption::TargetAge)?,
+            inflation: rate(Assumption::Inflation)?,
+            as_of_year: i64::from(self.today.year()),
         };
         Ok((birth, Some(plan)))
     }
@@ -1010,6 +1012,8 @@ mod tests {
             return_retired: BasisPoints(204),
             plan_through_age: 54,
             target_age: 53,
+            inflation: BasisPoints(205),
+            as_of_year: 2026,
         };
         let form = RetirementForm::new(day(2026, 8, 21), None, Some(&plan));
         assert_eq!(form.commit().unwrap(), (None, Some(plan)));
