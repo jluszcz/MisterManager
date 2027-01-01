@@ -43,9 +43,8 @@ pub struct NewBill {
     pub sort: i64,
 }
 
-/// The editable half of a bill. `sort` is [`reorder`]'s to write and not an
-/// edit: a bill moved between categories keeps its number, and ties break by
-/// id.
+/// The editable half of a bill. `sort` is not a field here: [`reorder`] sets
+/// it, and [`update`] derives it for a bill that changes category.
 #[derive(Clone, Debug)]
 pub struct BillEdit {
     pub label: String,
@@ -134,10 +133,18 @@ pub fn next_sort(db: &Db, category: Category) -> Result<i64> {
     Ok(next)
 }
 
+/// A bill that changes category goes last in the new one, as an added bill
+/// does: its `sort` is a place among the bills it left.
 pub fn update(db: &Db, id: BillId, edit: &BillEdit) -> Result<()> {
+    let stored = get(db, id)?;
+    let sort = if stored.category == edit.category {
+        stored.sort
+    } else {
+        next_sort(db, edit.category)?
+    };
     let changed = db.conn.execute(
-        "UPDATE bill SET label = ?2, cents = ?3, category = ?4 WHERE id = ?1",
-        params![id, edit.label, edit.cents.0, edit.category.as_str()],
+        "UPDATE bill SET label = ?2, cents = ?3, category = ?4, sort = ?5 WHERE id = ?1",
+        params![id, edit.label, edit.cents.0, edit.category.as_str(), sort],
     )?;
     ensure!(changed == 1, "no bill with id {id}");
     Ok(())
@@ -328,7 +335,34 @@ mod tests {
         assert_eq!(found.label, "Office");
         assert_eq!(found.cents, Cents::from_dollars(900));
         assert_eq!(found.category, Category::Housing);
-        assert_eq!(found.sort, 3, "sort is not the edit's to change");
+    }
+
+    #[test]
+    fn a_bill_edited_within_its_category_keeps_its_place() {
+        let db = seeded();
+        let phone = list(&db, Category::Other).unwrap()[1].id;
+        let edit = BillEdit {
+            label: "Mobile".to_string(),
+            cents: Cents::from_dollars(70),
+            category: Category::Other,
+        };
+        update(&db, phone, &edit).unwrap();
+        assert_eq!(list(&db, Category::Other).unwrap()[1].id, phone);
+    }
+
+    #[test]
+    fn a_bill_edited_into_the_other_category_goes_last_there() {
+        let db = seeded();
+        let mortgage = list(&db, Category::Housing).unwrap()[0].id;
+        let edit = BillEdit {
+            label: "Mortgage".to_string(),
+            cents: Cents::from_dollars(1_200),
+            category: Category::Other,
+        };
+        update(&db, mortgage, &edit).unwrap();
+        let others = list(&db, Category::Other).unwrap();
+        assert_eq!(others.len(), 5);
+        assert_eq!(others[4].id, mortgage);
     }
 
     #[test]
@@ -349,8 +383,7 @@ mod tests {
         assert_eq!(labels(Category::Housing), ["Mortgage", "HOA"]);
     }
 
-    /// A bill edited into another category keeps its `sort`, so two bills
-    /// there can share one.
+    /// Nothing in the schema keeps two bills of a category off one `sort`.
     #[test]
     fn reorder_moves_a_bill_past_one_with_the_same_sort() {
         let db = db::open_in_memory().unwrap();
