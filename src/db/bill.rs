@@ -43,9 +43,8 @@ pub struct NewBill {
     pub sort: i64,
 }
 
-/// The editable half of a bill. `sort` is the sheet's own ordering and is not
-/// an edit: a bill moved between categories keeps its number, and ties break
-/// by id.
+/// The editable half of a bill. `sort` is not a field here: [`reorder`] sets
+/// it, and [`update`] derives it for a bill that changes category.
 #[derive(Clone, Debug)]
 pub struct BillEdit {
     pub label: String,
@@ -100,7 +99,7 @@ pub fn insert(db: &Db, bill: &NewBill) -> Result<BillId> {
     Ok(BillId(db.conn.last_insert_rowid()))
 }
 
-/// One category's bills, in the order the sheet lists them.
+/// One category's bills, in the owner's order, which starts as the sheet's.
 pub fn list(db: &Db, category: Category) -> Result<Vec<Bill>> {
     let mut stmt = db
         .conn
@@ -134,10 +133,18 @@ pub fn next_sort(db: &Db, category: Category) -> Result<i64> {
     Ok(next)
 }
 
+/// A bill that changes category goes last in the new one, as an added bill
+/// does: its `sort` is a place among the bills it left.
 pub fn update(db: &Db, id: BillId, edit: &BillEdit) -> Result<()> {
+    let stored = get(db, id)?;
+    let sort = if stored.category == edit.category {
+        stored.sort
+    } else {
+        next_sort(db, edit.category)?
+    };
     let changed = db.conn.execute(
-        "UPDATE bill SET label = ?2, cents = ?3, category = ?4 WHERE id = ?1",
-        params![id, edit.label, edit.cents.0, edit.category.as_str()],
+        "UPDATE bill SET label = ?2, cents = ?3, category = ?4, sort = ?5 WHERE id = ?1",
+        params![id, edit.label, edit.cents.0, edit.category.as_str(), sort],
     )?;
     ensure!(changed == 1, "no bill with id {id}");
     Ok(())
@@ -157,6 +164,16 @@ pub fn set_counts_as_expense(db: &Db, id: BillId, counts: bool) -> Result<()> {
     )?;
     ensure!(changed == 1, "no bill with id {id}");
     Ok(())
+}
+
+/// Moves a bill to `position` among its category's. [`super::renumber_sort`]
+/// says where a position past the end lands.
+pub fn reorder(db: &Db, id: BillId, position: usize) -> Result<()> {
+    let category = get(db, id)?.category;
+    db.transaction(|db| {
+        let ordered: Vec<BillId> = list(db, category)?.into_iter().map(|b| b.id).collect();
+        super::renumber_sort(db, "bill", &ordered, id, position)
+    })
 }
 
 pub fn delete(db: &Db, id: BillId) -> Result<()> {
@@ -318,7 +335,69 @@ mod tests {
         assert_eq!(found.label, "Office");
         assert_eq!(found.cents, Cents::from_dollars(900));
         assert_eq!(found.category, Category::Housing);
-        assert_eq!(found.sort, 3, "sort is not the edit's to change");
+    }
+
+    #[test]
+    fn a_bill_edited_within_its_category_keeps_its_place() {
+        let db = seeded();
+        let phone = list(&db, Category::Other).unwrap()[1].id;
+        let edit = BillEdit {
+            label: "Mobile".to_string(),
+            cents: Cents::from_dollars(70),
+            category: Category::Other,
+        };
+        update(&db, phone, &edit).unwrap();
+        assert_eq!(list(&db, Category::Other).unwrap()[1].id, phone);
+    }
+
+    #[test]
+    fn a_bill_edited_into_the_other_category_goes_last_there() {
+        let db = seeded();
+        let mortgage = list(&db, Category::Housing).unwrap()[0].id;
+        let edit = BillEdit {
+            label: "Mortgage".to_string(),
+            cents: Cents::from_dollars(1_200),
+            category: Category::Other,
+        };
+        update(&db, mortgage, &edit).unwrap();
+        let others = list(&db, Category::Other).unwrap();
+        assert_eq!(others.len(), 5);
+        assert_eq!(others[4].id, mortgage);
+    }
+
+    #[test]
+    fn reorder_moves_a_bill_within_its_category_and_leaves_the_other_alone() {
+        let db = seeded();
+        let labels = |category| -> Vec<String> {
+            let bills = list(&db, category).unwrap().into_iter();
+            bills.map(|b| b.label).collect()
+        };
+        let newspaper = list(&db, Category::Other).unwrap()[2].id;
+
+        reorder(&db, newspaper, 0).unwrap();
+
+        assert_eq!(
+            labels(Category::Other),
+            ["Newspaper", "Plumber", "Phone", "Coworking"]
+        );
+        assert_eq!(labels(Category::Housing), ["Mortgage", "HOA"]);
+    }
+
+    /// Nothing in the schema keeps two bills of a category off one `sort`.
+    #[test]
+    fn reorder_moves_a_bill_past_one_with_the_same_sort() {
+        let db = db::open_in_memory().unwrap();
+        let first = insert(&db, &other("Plumber", 90, 0)).unwrap();
+        let second = insert(&db, &other("Phone", 60, 0)).unwrap();
+
+        reorder(&db, second, 0).unwrap();
+
+        let ids: Vec<BillId> = list(&db, Category::Other)
+            .unwrap()
+            .into_iter()
+            .map(|b| b.id)
+            .collect();
+        assert_eq!(ids, [second, first]);
     }
 
     #[test]
@@ -383,6 +462,7 @@ mod tests {
     fn updating_or_deleting_a_missing_bill_is_an_error() {
         let db = db::open_in_memory().unwrap();
         assert!(delete(&db, BillId(999)).is_err());
+        assert!(reorder(&db, BillId(999), 0).is_err());
         assert!(set_counts_as_expense(&db, BillId(999), true).is_err());
         assert!(
             update(

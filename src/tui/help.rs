@@ -414,7 +414,7 @@ const PLANNING: [Entry; 10] = [
     Entry {
         key: "⇧↑↓",
         label: Label::Own("move"),
-        detail: "Move the selected gate or split one place in its list. The gates draw in the order shown, each taking what its goal still needs, and empty the first split before the second; 'e' on a gate sets its goal and name. A split's place is the same in every profile.",
+        detail: "Move the selected bill, gate or split one place in its list. A bill stays among the housing bills or the others; 'e' changes which it is. The gates draw in the order shown, each taking what its goal still needs, and empty the first split before the second; 'e' on a gate sets its goal and name. A split's place is the same in every profile.",
     },
 ];
 

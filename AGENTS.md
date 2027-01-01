@@ -258,6 +258,7 @@ the code. The same rule governs each module `AGENTS.md` against the code beneath
   three** with the goals themselves — goal names are not unique, so there is no key to re-attach
   them by. What a container owes checking goes the same way. A lost `floating` flag is the one that moves money (the goal is back in the payday plug
   and behind its gates); a lost note is the one nothing else records.
+  The order bills were arranged in goes too, back to the sheet's.
 - **A column with no form field has its own one writer.** `goal::set_favorite`,
   `recurring_txn::set_paycheck`, `set_generate_through` and `bill::set_counts_as_expense` exist
   because a form that wrote the whole row would clear a mark the owner never touched. Keep a new

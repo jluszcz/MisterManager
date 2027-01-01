@@ -120,6 +120,7 @@ line lands. `↑`/`↓` move between the editable constants and skip everything 
 split's `Goals` row, which is there to add a split from and to put Goals first. A percentage takes
 up to two decimals, so the split can be `10.5 / 20.5 / 69`.
 `e` edits the selected row; on a bill it opens the bill's whole form, label and category included.
+`Shift`+`↑`/`↓` moves a bill among the housing bills or among the others.
 
 A gate fills its goal before the split's shares reach their own lines, and takes no more than the
 goal still needs. The gates draw in the order shown: `Shift`+`↑`/`↓` moves one, and `e` chooses the

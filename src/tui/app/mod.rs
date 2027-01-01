@@ -142,7 +142,8 @@ impl Screen {
 
 /// Which way `Shift`+`↑`/`↓` move the selected row in a hand-kept order: a
 /// goal among its container's undated goals on Savings, an account among the
-/// accounts of its kind on Accounts, a gate among the gates on Planning.
+/// accounts of its kind on Accounts, and on Planning a gate, a split or a bill
+/// among its category's.
 ///
 /// A direction rather than a signed delta because the two ends are not
 /// symmetric arithmetic: the top of the block and the bottom are each a place
@@ -864,7 +865,7 @@ impl App {
                     ("←/→", in_split),
                     (
                         "⇧↑↓",
-                        matches!(
+                        bill || matches!(
                             target,
                             Some(
                                 planning_screen::Target::Gate(_)
@@ -2865,7 +2866,7 @@ mod tests {
         }
         press(&mut app, KeyCode::Home);
         select_first_bill(&mut app);
-        assert!(footer(&app).ends_with(" · p pin · d delete · f expense"));
+        assert!(footer(&app).ends_with(" · p pin · d delete · f expense · ⇧↑↓ move"));
     }
 
     #[test]
