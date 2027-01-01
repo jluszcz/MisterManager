@@ -156,8 +156,6 @@ fn import_from(
         // The Accounts screen's third such setting, carried across for the
         // same reason and with the same tolerance: a stale id reads as unset.
         let investment = setting::get(db, key::INVESTMENT_ACCOUNT)?;
-        // Carried for the same reason again: no sheet has a salary in it.
-        let salary = setting::get(db, key::ANNUAL_SALARY)?;
         // And the gates' order and names, which the sheet states nowhere.
         let priority = setting::get(db, gate::PRIORITY)?;
         let gate_names = gate::Names::load(db)?;
@@ -191,9 +189,6 @@ fn import_from(
         set_default_sources(db, &defaults)?;
         if let Some(id) = investment {
             setting::set(db, key::INVESTMENT_ACCOUNT, id)?;
-        }
-        if let Some(salary) = salary {
-            setting::set(db, key::ANNUAL_SALARY, salary)?;
         }
         gate_names.store(db)?;
         if let Some(priority) = priority {
@@ -1539,14 +1534,14 @@ mod tests {
         for block in Block::ALL {
             held.push(format!("{:?}", setting::get(db, block.key()).unwrap()));
         }
-        let salary = setting::get(db, key::ANNUAL_SALARY).unwrap();
+        let plan = db::retirement_plan::get(db).unwrap();
         let cadence = setting::get(db, key::PAY_PERIODS_PER_YEAR).unwrap();
-        held.push(format!("{salary:?} {cadence:?}"));
+        held.push(format!("{plan:?} {cadence:?}"));
         held
     }
 
     /// An imported database with a transaction and a bill the fixture workbook
-    /// would not put back, a salary, and an archived account, which an import
+    /// would not put back, a retirement plan, and an archived account, which an import
     /// opens before anything can refuse it.
     fn in_use() -> Db {
         let db = imported(&["Vacation"], &["Home Down Payment"]);
@@ -1560,7 +1555,7 @@ mod tests {
             sort: 0,
         };
         bill::insert(&db, &rent).unwrap();
-        setting::set(&db, key::ANNUAL_SALARY, Cents::from_dollars(100_000)).unwrap();
+        db::retirement_plan::set(&db, &crate::test_support::retirement_plan()).unwrap();
         let card = account::insert(&db, "CC1", "Card One", account::Kind::Credit, 0, None).unwrap();
         account::set_archived(&db, card, true).unwrap();
         db
@@ -1643,10 +1638,10 @@ mod tests {
     }
 
     #[test]
-    fn a_replace_keeps_the_salary() {
-        let salary = Cents::from_dollars(100_000);
-        for db in replaced_after(|db| setting::set(db, key::ANNUAL_SALARY, salary).unwrap()) {
-            assert_eq!(setting::get(&db, key::ANNUAL_SALARY).unwrap(), Some(salary));
+    fn a_replace_keeps_the_retirement_plan() {
+        let plan = crate::test_support::retirement_plan();
+        for db in replaced_after(|db| db::retirement_plan::set(db, &plan).unwrap()) {
+            assert_eq!(db::retirement_plan::get(&db).unwrap(), Some(plan.clone()));
         }
     }
 

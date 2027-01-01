@@ -31,6 +31,7 @@ pub mod report;
 pub mod retirement;
 pub mod savings;
 pub mod savings_block;
+pub mod spending_plan;
 pub mod transfer;
 pub mod tui;
 

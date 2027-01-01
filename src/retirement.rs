@@ -1,18 +1,20 @@
-//! Retirement savings against the age rule: what the retirement-marked
-//! accounts hold, as a multiple of salary, as a tax-free share and as a year's
-//! withdrawal, and the milestone table. In neither medium -- the Retirement
-//! screen and the report's tab both draw this, the way both draw `plan_rows`.
+//! Retirement savings: what the retirement-marked accounts hold, the share of
+//! it held tax-free against the age rule, and the owner's spending plan. In
+//! neither medium -- the Retirement screen and the report's tab both draw
+//! this, the way both draw `plan_rows`.
 
 use crate::account_label::Account;
 use crate::calc::{
     self,
-    retirement::{Band, Multiple, Status},
+    retirement::{Band, Status},
 };
 use crate::db::account::{self, TaxTreatment};
+use crate::db::retirement_plan::{self, Plan};
 use crate::db::setting::{self, key};
 use crate::db::{Db, holding};
 use crate::money::Cents;
 use crate::rate::BasisPoints;
+use crate::spending_plan::Projection;
 use anyhow::Result;
 use chrono::NaiveDate;
 
@@ -52,9 +54,6 @@ pub struct Row {
     pub age: i64,
     /// The owner's own age -- the row the standing is measured against.
     pub now: bool,
-    pub saved: Band<Multiple>,
-    /// `saved` in dollars, which needs a salary.
-    pub saved_dollars: Option<Band<Cents>>,
     pub tax_free: Band<BasisPoints>,
 }
 
@@ -63,44 +62,47 @@ pub struct Retirement {
     /// Whole years, through `calc::fund::whole_years` -- the age the Funds
     /// target uses, so the two screens agree on it.
     pub age: Option<i64>,
-    pub salary: Option<Cents>,
     pub saved: Cents,
     /// Each account's figure truncated to the cent, then summed: what is
     /// drawn, and never what a target is judged against.
     pub tax_free: Cents,
     pub held: Vec<Held>,
     pub rows: Vec<Row>,
+    /// `None` until the owner enters one.
+    pub plan: Option<Plan>,
 }
 
 impl Retirement {
-    pub fn multiple(&self) -> Option<Multiple> {
-        Multiple::between(self.saved, self.salary?)
-    }
-
     pub fn tax_free_share(&self) -> Option<BasisPoints> {
         share(self.tax_free, self.saved)
     }
 
-    /// A year's income off today's savings at `rate`: before tax, with no
-    /// growth and no contributions assumed, and tax-free money not told apart
-    /// from the rest. Truncated to the cent.
-    pub fn withdrawal(&self, rate: BasisPoints) -> Cents {
-        rate.of(self.saved)
+    /// What the plan comes to from today's age and balance: `None` with no
+    /// plan, no age, nothing marked, or a plan that has already ended.
+    pub fn projection(&self) -> Option<Projection> {
+        if self.held.is_empty() {
+            return None;
+        }
+        Projection::new(self.age?, self.saved, self.plan.as_ref()?)
+    }
+
+    /// The one thing standing between the owner and a projection.
+    pub fn missing(&self) -> Option<Missing> {
+        if self.held.is_empty() {
+            Some(Missing::Accounts)
+        } else if self.age.is_none() {
+            Some(Missing::BirthDate)
+        } else if self.plan.is_none() {
+            Some(Missing::Plan)
+        } else if self.projection().is_none() {
+            Some(Missing::Years)
+        } else {
+            None
+        }
     }
 
     pub fn now(&self) -> Option<&Row> {
         self.rows.iter().find(|r| r.now)
-    }
-
-    /// Compared in cents rather than as a floored multiple, so a balance a
-    /// fraction of a hundredth under the band is not called on track.
-    pub fn saved_status(&self) -> Option<(Status, Option<Cents>)> {
-        let now = self.now()?;
-        let status = calc::retirement::status(self.saved, now.saved_dollars?);
-        let short_by = (status == Status::Short)
-            .then(|| self.saved_short(now))
-            .flatten();
-        Some((status, short_by))
     }
 
     /// What is held tax-free with nothing rounded off, in ten-thousandths of
@@ -110,51 +112,53 @@ impl Retirement {
         self.held.iter().map(|h| h.tax_free_exact).sum()
     }
 
-    /// Judged in dollars, the way [`Retirement::saved_status`] is: what is
-    /// held tax-free against the tax-free part of today's dollar target, the
-    /// band's low share of its low end up to its high share of its high end.
-    /// So the shortfall it names is [`Retirement::tax_free_short`]'s for the
-    /// Now row, and the box and the table quote one figure. With no salary
-    /// there is no dollar target, and the share alone is judged against the
-    /// share band, with no figure to be short by.
+    /// What is held tax-free against today's band of what is actually saved.
+    /// The shortfall it names is [`Retirement::tax_free_short`]'s for the Now
+    /// row, so the box and the table quote one figure. A share of nothing is
+    /// no share to judge.
     pub fn tax_free_status(&self) -> Option<(Status, Option<Cents>)> {
         let now = self.now()?;
-        let target = match now.saved_dollars {
-            Some(dollars) => Band {
-                low: now.tax_free.low.of_exact(dollars.low),
-                high: now.tax_free.high.of_exact(dollars.high),
-            },
-            // A share of nothing is no share to judge.
-            None if self.saved.0 <= 0 => return None,
-            None => now.tax_free.map(|share| share.of_exact(self.saved)),
-        };
+        if self.saved.0 <= 0 {
+            return None;
+        }
+        let target = now.tax_free.map(|share| share.of_exact(self.saved));
         let status = calc::retirement::status(self.tax_free_exact(), target);
-        let short_by = (status == Status::Short)
-            .then(|| self.tax_free_short(now))
-            .flatten();
+        let short_by = (status == Status::Short).then(|| self.tax_free_short(now));
         Some((status, short_by))
     }
 
-    /// What today's savings fall short of `row`'s low end by, in today's
-    /// dollars: no growth and no contributions assumed, so a milestone years
-    /// off reads as the whole of what is still to be saved for it. Nothing
-    /// when it is already met, and `None` with no salary to state the target
-    /// in.
-    pub fn saved_short(&self, row: &Row) -> Option<Cents> {
-        let low = row.saved_dollars?.low;
-        Some((low - self.saved).max(Cents::ZERO))
-    }
-
-    /// What today's tax-free savings fall short of `row`'s tax-free target
-    /// by: the low end of its tax-free share, of the low end of its dollar
-    /// target -- what that milestone asks to be held tax-free, less what is
-    /// today. Rounded up to the cent once, after the subtraction, so it is
-    /// nothing exactly when the target is met. `None` with no salary to state
-    /// the dollar target in.
-    pub fn tax_free_short(&self, row: &Row) -> Option<Cents> {
-        let target = row.tax_free.low.of_exact(row.saved_dollars?.low);
+    /// What today's tax-free savings fall short of the low end of `row`'s
+    /// share by, taken of everything held today: no growth and no
+    /// contributions assumed. Rounded up to the cent once, after the
+    /// subtraction, so it is nothing exactly when the target is met.
+    pub fn tax_free_short(&self, row: &Row) -> Cents {
+        let target = row.tax_free.low.of_exact(self.saved);
         let gap = (target - self.tax_free_exact()).max(0);
-        Some(Cents(((gap + 9_999) / 10_000) as i64))
+        Cents(((gap + 9_999) / 10_000) as i64)
+    }
+}
+
+/// Why there is no [`Projection`] to draw.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Missing {
+    Accounts,
+    BirthDate,
+    Plan,
+    /// The plan's last age is already past.
+    Years,
+}
+
+impl Missing {
+    /// One wording for both mediums, so it names the screen rather than a key.
+    pub fn note(self) -> &'static str {
+        match self {
+            Missing::Accounts => "Mark investment accounts as Retirement on the Accounts screen.",
+            Missing::BirthDate => "Set a birth date on the Retirement screen.",
+            Missing::Plan => "Enter a spending plan on the Retirement screen.",
+            Missing::Years => {
+                "The spending plan ends before today. Move its last age on the Retirement screen."
+            }
+        }
     }
 }
 
@@ -173,13 +177,10 @@ fn share(part: Cents, whole: Cents) -> Option<BasisPoints> {
     (whole.0 > 0).then(|| BasisPoints(part.0 * 10_000 / whole.0))
 }
 
-fn row(age: i64, now: bool, salary: Option<Cents>) -> Row {
-    let saved = calc::retirement::saved_band(age);
+fn row(age: i64, now: bool) -> Row {
     Row {
         age,
         now,
-        saved,
-        saved_dollars: salary.map(|s| saved.map(|m| m.of(s))),
         tax_free: calc::retirement::tax_free_band(age),
     }
 }
@@ -189,20 +190,19 @@ fn row(age: i64, now: bool, salary: Option<Cents>) -> Row {
 /// was met *at* that age, and
 /// a past target says nothing about today. With no age there is no Now and
 /// nothing has passed, so every milestone is drawn.
-pub fn rows(age: Option<i64>, salary: Option<Cents>) -> Vec<Row> {
-    let mut rows: Vec<Row> = age.map(|a| row(a, true, salary)).into_iter().collect();
+pub fn rows(age: Option<i64>) -> Vec<Row> {
+    let mut rows: Vec<Row> = age.map(|a| row(a, true)).into_iter().collect();
     rows.extend(
         calc::retirement::MILESTONES
             .into_iter()
             .filter(|m| age.is_none_or(|a| *m > a))
-            .map(|m| row(m, false, salary)),
+            .map(|m| row(m, false)),
     );
     rows
 }
 
 pub fn load(db: &Db, today: NaiveDate) -> Result<Retirement> {
     let age = setting::get(db, key::BIRTH_DATE)?.map(|birth| calc::fund::whole_years(birth, today));
-    let salary = setting::get(db, key::ANNUAL_SALARY)?;
     let accounts = account::list(db)?;
     let mut held = Vec::new();
     for a in accounts.iter().filter(|a| a.retirement) {
@@ -222,11 +222,11 @@ pub fn load(db: &Db, today: NaiveDate) -> Result<Retirement> {
     let tax_free = held.iter().map(|h| h.tax_free).sum();
     Ok(Retirement {
         age,
-        salary,
         saved,
         tax_free,
         held,
-        rows: rows(age, salary),
+        rows: rows(age),
+        plan: retirement_plan::get(db)?,
     })
 }
 
@@ -260,25 +260,6 @@ mod tests {
         .unwrap();
         account::set_retirement(db, id, true).unwrap();
         id
-    }
-
-    #[test]
-    fn the_annual_withdrawal_is_the_rates_share_of_what_is_saved() {
-        let r = Retirement {
-            saved: Cents::from_dollars(330_000),
-            ..Retirement::default()
-        };
-        assert_eq!(
-            calc::retirement::WITHDRAWAL_RATES
-                .map(|rate| (rate.tenth_percent(), r.withdrawal(rate))),
-            [
-                ("3.0".to_string(), Cents::from_dollars(9_900)),
-                ("3.5".to_string(), Cents::from_dollars(11_550)),
-                ("4.0".to_string(), Cents::from_dollars(13_200)),
-                ("4.5".to_string(), Cents::from_dollars(14_850)),
-                ("5.0".to_string(), Cents::from_dollars(16_500)),
-            ]
-        );
     }
 
     #[test]
@@ -369,144 +350,88 @@ mod tests {
         assert_eq!(r.held[0].tax_label(), "20% tax-free");
     }
 
+    /// 37 asks 11.0 – 12.0% of the 400,000 held, 44,000, and 30,000 is.
     #[test]
-    fn short_of_the_tax_free_target_states_the_same_dollars_as_the_now_row() {
-        let db = db::open_in_memory().unwrap();
-        let ret = retirement_account(&db, "RET", "Long Haul", TaxTreatment::TaxDeferred);
-        let pot = retirement_account(&db, "ROTH", "Untaxed Pot", TaxTreatment::TaxFree);
-        holding::insert(&db, ret, "TDF45", Cents::from_dollars(370_000)).unwrap();
-        holding::insert(&db, pot, "USM", Cents::from_dollars(30_000)).unwrap();
-        setting::set(&db, key::BIRTH_DATE, born_37_years_ago()).unwrap();
-        setting::set(&db, key::ANNUAL_SALARY, Cents::from_dollars(100_000)).unwrap();
-        let r = load(&db, today()).unwrap();
-        // 37 asks 3.40× of 100,000, 340,000, and 11.0% of that tax-free:
-        // 37,400, of which 30,000 is held -- though 30,000 is already 7.5%
-        // of today's 400,000, which a share gap would have called nearer.
+    fn a_short_tax_free_standing_is_measured_against_what_is_held() {
+        let r = partly_tax_free(&[(0, 37_000_000), (10_000, 3_000_000)]);
+        let short = Cents::from_dollars(14_000);
         assert_eq!(r.now().unwrap().tax_free.low, BasisPoints(1_100));
-        let short = Some(Cents::from_dollars(7_400));
-        assert_eq!(r.tax_free_status(), Some((Status::Short, short)));
+        assert_eq!(r.tax_free_status(), Some((Status::Short, Some(short))));
         assert_eq!(r.tax_free_short(r.now().unwrap()), short);
+        // 45 asks 15% of the same 400,000.
+        let by_45 = r.rows.iter().find(|row| row.age == 45).unwrap();
+        assert_eq!(r.tax_free_short(by_45), Cents::from_dollars(30_000));
     }
 
-    /// Past the low end in dollars is on track even with a share under the
-    /// band, which is exactly a total ahead of its target.
-    #[test]
-    fn a_tax_free_status_is_judged_in_dollars_not_in_share() {
-        let db = db::open_in_memory().unwrap();
-        let ret = retirement_account(&db, "RET", "Long Haul", TaxTreatment::TaxDeferred);
-        let pot = retirement_account(&db, "ROTH", "Untaxed Pot", TaxTreatment::TaxFree);
-        holding::insert(&db, ret, "TDF45", Cents::from_dollars(560_000)).unwrap();
-        holding::insert(&db, pot, "USM", Cents::from_dollars(40_000)).unwrap();
-        setting::set(&db, key::BIRTH_DATE, born_37_years_ago()).unwrap();
-        setting::set(&db, key::ANNUAL_SALARY, Cents::from_dollars(100_000)).unwrap();
-        let r = load(&db, today()).unwrap();
-        // 40,000 is 6.6% of 600,000, under 11.0%, but over 11% of 340,000
-        // and under 12% of 360,000.
-        assert_eq!(r.tax_free_status(), Some((Status::OnTrack, None)));
-    }
-
-    #[test]
-    fn with_no_salary_the_tax_free_share_is_judged_alone_with_no_figure() {
-        let db = db::open_in_memory().unwrap();
-        let pot = retirement_account(&db, "ROTH", "Untaxed Pot", TaxTreatment::TaxFree);
-        let ret = retirement_account(&db, "RET", "Long Haul", TaxTreatment::TaxDeferred);
-        holding::insert(&db, ret, "TDF45", Cents::from_dollars(370_000)).unwrap();
-        holding::insert(&db, pot, "USM", Cents::from_dollars(30_000)).unwrap();
-        setting::set(&db, key::BIRTH_DATE, born_37_years_ago()).unwrap();
-        let r = load(&db, today()).unwrap();
-        assert_eq!(r.tax_free_status(), Some((Status::Short, None)));
-    }
-
-    /// Thirty-seven today, over tax-deferred accounts each holding `cents`
-    /// with `bp` of it stated tax-free: a band of 11.0 – 12.0%, and 11.0% of
-    /// 3.40× `salary` where there is one.
-    fn partly_tax_free(salary: Option<Cents>, accounts: &[(i64, i64)]) -> Retirement {
+    /// Thirty-seven today, over accounts each holding `cents` with `bp` of it
+    /// tax-free: a band of 11.0 – 12.0%.
+    fn partly_tax_free(accounts: &[(i64, i64)]) -> Retirement {
         let db = db::open_in_memory().unwrap();
         let named = [("RET", "Long Haul"), ("HSA", "Health Pot")];
         assert!(accounts.len() <= named.len());
         for ((code, name), (bp, cents)) in named.into_iter().zip(accounts) {
-            let id = retirement_account(&db, code, name, TaxTreatment::TaxDeferred);
-            let part = account::TaxFreePart::Percent(BasisPoints(*bp));
-            account::set_tax_free(&db, id, Some(part)).unwrap();
+            let treatment = match *bp {
+                10_000 => TaxTreatment::TaxFree,
+                _ => TaxTreatment::TaxDeferred,
+            };
+            let id = retirement_account(&db, code, name, treatment);
+            if (1..10_000).contains(bp) {
+                let part = account::TaxFreePart::Percent(BasisPoints(*bp));
+                account::set_tax_free(&db, id, Some(part)).unwrap();
+            }
             holding::insert(&db, id, "TDF45", Cents(*cents)).unwrap();
         }
         setting::set(&db, key::BIRTH_DATE, born_37_years_ago()).unwrap();
-        if let Some(salary) = salary {
-            setting::set(&db, key::ANNUAL_SALARY, salary).unwrap();
-        }
         load(&db, today()).unwrap()
     }
 
     /// 11% of 100,000.01 is 11,000.0011, which no whole cent states.
     #[test]
-    fn a_tax_free_share_exactly_on_an_edge_of_the_band_meets_it_with_no_salary() {
-        let low = partly_tax_free(None, &[(1_100, 10_000_001)]);
+    fn a_tax_free_share_exactly_on_an_edge_of_the_band_meets_it() {
+        let low = partly_tax_free(&[(1_100, 10_000_001)]);
         assert_eq!(low.tax_free_status(), Some((Status::OnTrack, None)));
-        let high = partly_tax_free(None, &[(1_200, 10_000_001)]);
+        assert_eq!(low.tax_free_short(low.now().unwrap()), Cents::ZERO);
+        let high = partly_tax_free(&[(1_200, 10_000_001)]);
         assert_eq!(high.tax_free_status(), Some((Status::Ahead, None)));
     }
 
-    /// One cent more held outside the tax-free part is enough.
-    #[test]
-    fn a_tax_free_share_a_sliver_under_the_band_is_short_with_no_salary() {
-        let r = partly_tax_free(None, &[(1_100, 10_000_001), (0, 1)]);
-        assert_eq!(r.saved, Cents(10_000_002));
-        assert_eq!(r.tax_free_status(), Some((Status::Short, None)));
-    }
-
-    /// Two halves of a cent, one in each account, make up the whole target:
-    /// 11% of 170,000.50 and of 169,999.50 is 11% of 340,000.
+    /// Two parts of a cent, one in each account, make up the whole target.
     #[test]
     fn parts_of_a_cent_across_accounts_count_toward_the_tax_free_target() {
-        let salary = Some(Cents::from_dollars(100_000));
-        let r = partly_tax_free(salary, &[(1_100, 17_000_050), (1_100, 16_999_950)]);
+        let r = partly_tax_free(&[(1_100, 17_000_050), (1_100, 16_999_950)]);
         assert_eq!(r.tax_free_status(), Some((Status::OnTrack, None)));
-        assert_eq!(r.tax_free_short(r.now().unwrap()), Some(Cents::ZERO));
         // What is drawn as held is still each account's whole cents.
         assert_eq!(r.tax_free, Cents(3_739_999));
-
-        // 40 asks 12.5% of 400,000, held here as an eighth of a cent and
-        // seven eighths.
-        let r = partly_tax_free(salary, &[(1_250, 20_000_001), (1_250, 19_999_999)]);
-        let forty = r.rows.iter().find(|row| row.age == 40).unwrap();
-        assert_eq!(r.tax_free_short(forty), Some(Cents::ZERO));
     }
 
-    /// 11% of 3.40 × 100,001 is 37,400.374, a target between two cents.
-    #[test]
-    fn holding_exactly_a_tax_free_target_between_two_cents_meets_it() {
-        let salary = Some(Cents::from_dollars(100_001));
-        let r = partly_tax_free(salary, &[(1_100, 34_000_340)]);
-        assert_eq!(r.tax_free_status(), Some((Status::OnTrack, None)));
-        assert_eq!(r.tax_free_short(r.now().unwrap()), Some(Cents::ZERO));
-    }
-
-    /// Each is a balance one cent under the target's, so 0.11 of a cent
-    /// short: rounded up, since a Short by nothing would contradict itself.
+    /// One cent more held outside the tax-free part is enough, and the gap of
+    /// 0.11 of a cent rounds up: a Short by nothing would contradict itself.
     #[test]
     fn a_tax_free_shortfall_under_a_cent_is_short_by_a_cent() {
-        for (salary, accounts) in [
-            (100_000, vec![(1_100, 33_999_999)]),
-            (100_000, vec![(1_100, 17_000_050), (1_100, 16_999_949)]),
-            (100_001, vec![(1_100, 34_000_339)]),
-        ] {
-            let r = partly_tax_free(Some(Cents::from_dollars(salary)), &accounts);
-            let short = Some(Cents(1));
-            assert_eq!(
-                r.tax_free_status(),
-                Some((Status::Short, short)),
-                "{accounts:?}"
-            );
-            assert_eq!(r.tax_free_short(r.now().unwrap()), short, "{accounts:?}");
-        }
+        let r = partly_tax_free(&[(1_100, 10_000_001), (0, 1)]);
+        assert_eq!(r.tax_free_status(), Some((Status::Short, Some(Cents(1)))));
+    }
+
+    #[test]
+    fn with_no_age_there_is_no_tax_free_status() {
+        let db = db::open_in_memory().unwrap();
+        let pot = retirement_account(&db, "ROTH", "Untaxed Pot", TaxTreatment::TaxFree);
+        holding::insert(&db, pot, "USM", Cents::from_dollars(30_000)).unwrap();
+        assert_eq!(load(&db, today()).unwrap().tax_free_status(), None);
+    }
+
+    #[test]
+    fn the_plan_is_read_with_the_savings_and_is_absent_until_entered() {
+        let db = db::open_in_memory().unwrap();
+        assert_eq!(load(&db, today()).unwrap().plan, None);
+        let plan = crate::test_support::retirement_plan();
+        retirement_plan::set(&db, &plan).unwrap();
+        assert_eq!(load(&db, today()).unwrap().plan, Some(plan));
     }
 
     #[test]
     fn the_table_starts_at_now_and_drops_every_milestone_already_passed() {
-        let ages: Vec<(i64, bool)> = rows(Some(37), None)
-            .iter()
-            .map(|r| (r.age, r.now))
-            .collect();
+        let ages: Vec<(i64, bool)> = rows(Some(37)).iter().map(|r| (r.age, r.now)).collect();
         assert_eq!(
             ages,
             vec![
@@ -521,10 +446,7 @@ mod tests {
 
     #[test]
     fn an_age_on_a_milestone_is_one_row_marked_now() {
-        let ages: Vec<(i64, bool)> = rows(Some(40), None)
-            .iter()
-            .map(|r| (r.age, r.now))
-            .collect();
+        let ages: Vec<(i64, bool)> = rows(Some(40)).iter().map(|r| (r.age, r.now)).collect();
         assert_eq!(
             ages,
             vec![(40, true), (45, false), (50, false), (55, false)]
@@ -533,91 +455,9 @@ mod tests {
 
     #[test]
     fn past_the_last_milestone_the_table_is_now_alone_and_with_no_age_it_is_every_milestone() {
-        assert_eq!(rows(Some(60), None).len(), 1);
-        let ages: Vec<i64> = rows(None, None).iter().map(|r| r.age).collect();
+        assert_eq!(rows(Some(60)).len(), 1);
+        let ages: Vec<i64> = rows(None).iter().map(|r| r.age).collect();
         assert_eq!(ages, calc::retirement::MILESTONES.to_vec());
-        assert!(rows(None, None).iter().all(|r| !r.now));
-    }
-
-    #[test]
-    fn a_dollar_target_is_stated_only_beside_a_salary() {
-        assert!(
-            rows(Some(37), None)
-                .iter()
-                .all(|r| r.saved_dollars.is_none())
-        );
-        let now = &rows(Some(37), Some(Cents::from_dollars(100_000)))[0];
-        assert_eq!(
-            now.saved_dollars,
-            Some(Band {
-                low: Cents::from_dollars(340_000),
-                high: Cents::from_dollars(360_000)
-            })
-        );
-    }
-
-    #[test]
-    fn short_of_the_band_states_the_dollars_to_its_low_end() {
-        let db = db::open_in_memory().unwrap();
-        let ret = retirement_account(&db, "RET", "Long Haul", TaxTreatment::TaxDeferred);
-        holding::insert(&db, ret, "TDF45", Cents::from_dollars(330_000)).unwrap();
-        setting::set(&db, key::BIRTH_DATE, born_37_years_ago()).unwrap();
-        setting::set(&db, key::ANNUAL_SALARY, Cents::from_dollars(100_000)).unwrap();
-        let r = load(&db, today()).unwrap();
-        assert_eq!(r.age, Some(37));
-        assert_eq!(r.multiple(), Some(Multiple(330)));
-        assert_eq!(
-            r.saved_status(),
-            Some((Status::Short, Some(Cents::from_dollars(10_000))))
-        );
-    }
-
-    /// Every milestone is measured against today's balance, so a later one
-    /// is short by more, and one already met is short by nothing.
-    #[test]
-    fn each_milestone_is_short_by_what_todays_savings_lack_of_it() {
-        let db = db::open_in_memory().unwrap();
-        let ret = retirement_account(&db, "RET", "Long Haul", TaxTreatment::TaxDeferred);
-        let pot = retirement_account(&db, "ROTH", "Untaxed Pot", TaxTreatment::TaxFree);
-        holding::insert(&db, ret, "TDF45", Cents::from_dollars(370_000)).unwrap();
-        holding::insert(&db, pot, "USM", Cents::from_dollars(30_000)).unwrap();
-        setting::set(&db, key::BIRTH_DATE, born_37_years_ago()).unwrap();
-        setting::set(&db, key::ANNUAL_SALARY, Cents::from_dollars(100_000)).unwrap();
-        let r = load(&db, today()).unwrap();
-        let by = |age| r.rows.iter().find(|row| row.age == age).unwrap();
-
-        // 37 asks 3.40× of 100,000, which 400,000 already meets; 40 asks
-        // 4.00×, exactly met; 45 asks 5.00×, 100,000 more.
-        assert_eq!(r.saved_short(by(37)), Some(Cents::ZERO));
-        assert_eq!(r.saved_short(by(40)), Some(Cents::ZERO));
-        assert_eq!(r.saved_short(by(45)), Some(Cents::from_dollars(100_000)));
-        // 45 asks 15% of its own 500,000 tax-free, 75,000, and 30,000 is --
-        // measured against the milestone's target, not today's total.
-        assert_eq!(r.tax_free_short(by(45)), Some(Cents::from_dollars(45_000)));
-        assert_eq!(no_salary_short(&r), None);
-    }
-
-    fn no_salary_short(r: &Retirement) -> Option<Cents> {
-        let no_salary = Retirement {
-            salary: None,
-            rows: rows(Some(37), None),
-            ..r.clone()
-        };
-        assert_eq!(no_salary.saved_short(&no_salary.rows[0]), None);
-        no_salary.tax_free_short(&no_salary.rows[0])
-    }
-
-    #[test]
-    fn with_no_salary_or_no_age_there_is_no_saved_status() {
-        let db = db::open_in_memory().unwrap();
-        setting::set(&db, key::BIRTH_DATE, born_37_years_ago()).unwrap();
-        assert_eq!(
-            load(&db, today()).unwrap().saved_status(),
-            None,
-            "no salary"
-        );
-        let db = db::open_in_memory().unwrap();
-        setting::set(&db, key::ANNUAL_SALARY, Cents::from_dollars(100_000)).unwrap();
-        assert_eq!(load(&db, today()).unwrap().saved_status(), None, "no age");
+        assert!(rows(None).iter().all(|r| !r.now));
     }
 }

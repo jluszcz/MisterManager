@@ -599,6 +599,42 @@ pub(super) const MIGRATIONS: &[Migration] = &[
                 CHECK (goals_overhead_cents >= 0)",
         data: None,
     },
+    Migration {
+        version: 29,
+        // What the owner expects to spend, save and earn, which the report's
+        // Retirement tab works its targets out from. One row at most, and none
+        // until the owner enters it. The salary those targets were once a
+        // multiple of has no reader left.
+        sql: "CREATE TABLE retirement_plan (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                everyday_cents INTEGER NOT NULL CHECK (everyday_cents >= 0),
+                mortgage_cents INTEGER NOT NULL CHECK (mortgage_cents >= 0),
+                mortgage_end_age INTEGER NOT NULL CHECK (mortgage_end_age BETWEEN 0 AND 120),
+                health_pre65_cents INTEGER NOT NULL CHECK (health_pre65_cents >= 0),
+                health_65plus_cents INTEGER NOT NULL CHECK (health_65plus_cents >= 0),
+                health_growth_bp INTEGER NOT NULL CHECK (health_growth_bp BETWEEN 0 AND 10000),
+                social_security_cents INTEGER NOT NULL CHECK (social_security_cents >= 0),
+                social_security_age INTEGER NOT NULL
+                  CHECK (social_security_age BETWEEN 0 AND 120),
+                tax_rate_bp INTEGER NOT NULL CHECK (tax_rate_bp BETWEEN 0 AND 9999),
+                savings_outside_cents INTEGER NOT NULL CHECK (savings_outside_cents >= 0),
+                savings_401k_cents INTEGER NOT NULL CHECK (savings_401k_cents >= 0),
+                return_working_bp INTEGER NOT NULL CHECK (return_working_bp BETWEEN 0 AND 10000),
+                return_retired_bp INTEGER NOT NULL CHECK (return_retired_bp BETWEEN 0 AND 10000),
+                plan_through_age INTEGER NOT NULL CHECK (plan_through_age BETWEEN 0 AND 120),
+                target_age INTEGER NOT NULL CHECK (target_age BETWEEN 0 AND 120),
+                price_year INTEGER NOT NULL CHECK (price_year BETWEEN 1900 AND 9999)
+              );
+              DELETE FROM setting WHERE key = 'retirement.annual_salary'",
+        data: None,
+    },
+    Migration {
+        version: 30,
+        // A plan's amounts are read as today's dollars, so the year they were
+        // typed in has no reader.
+        sql: "ALTER TABLE retirement_plan DROP COLUMN price_year",
+        data: None,
+    },
 ];
 
 /// Arm 27's data half: the three fixed splits become the list's first three

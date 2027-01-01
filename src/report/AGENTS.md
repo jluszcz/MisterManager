@@ -64,7 +64,7 @@ about a figure, one of them is wrong.
   an indent a level at a time, and a counted row's marker is a class rather than a glyph — which is
   why `Row::counts_as_expense` is a flag. The third column mixes units and has no header, so each
   figure in it carries its own. A `Kind::Blank` becomes `gap` on the row below it.
-- **Funds and Retirement are spellings of their screens.** Funds' class order is `Class::ALL`, which
+- **Funds is a spelling of its screen, and so is Retirement below its plan.** Funds' class order is `Class::ALL`, which
   is the order of `palette::CLASSES` and so of the `--c{n}` tokens; the summary's rows carry a
   swatch, and are the bar's only key, where the screen tints its labels instead. The accounts are stacked sections, since a page
   has no `Tab`, and each is folded shut on every load, so its heading carries its value. The Retirement charts span the whole history (no key to move a window), and the

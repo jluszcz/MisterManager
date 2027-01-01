@@ -275,21 +275,28 @@ payday is written, or the source is changed or deleted.
 
 ### `8` Retirement
 
-Retirement savings against an age rule: 3× salary and 10% of it tax-free by 35, 5–6× and 15–20% by
-45, and every other age read off straight lines through those two, extended past both. What counts
-is the holdings under investment accounts marked `Retirement` on screen `0`; `e` sets the salary
-they are a multiple of and the birth date the age comes from. The top box says where you stand
-today — `Short` by how much, `On track` inside the range, or `Ahead` — and the table below runs
-from your age to 55, leaving out the milestones already behind you, each with what today's
-savings fall short of it — the dollar target, and the tax-free share of that target — with no
-growth assumed, so a later milestone reads as everything still to save for it. The top box also
-estimates a year's withdrawal from today's savings, before tax, at 3.0% to 5.0% in half points:
-`←`/`→` switch the rate, which starts at 4.0% and is not saved. The report's Retirement tab carries the same rates in a dropdown. An account that is only partly
-tax-free, a workplace plan with a Roth side, takes its tax-free part on screen `0`, as a percentage
-(to the hundredth, so `15.5` works) or as a dollar amount — typing into either works out the other from what the account holds, and
-the one you typed last is what is kept. That part counts as tax-free here and in the Funds screen's tax columns.
+The report's Retirement tab, section for section, in two views; `v` switches between them. What
+counts is the holdings under investment accounts marked `Retirement` on screen `0`.
 
-Below the milestones, two charts draw every cash account's and every investment account's balance
+The first view is the **spending plan**: the earliest age projected savings cover spending through the
+plan's last age, what a target age needs and would need held today (`←`/`→` steps the age, `Esc`
+returns to the plan's own), the spending behind it, the same by age, and a chart of needed against
+projected.
+
+`e` edits the assumptions — the birth date the age comes from, and what you expect to spend, save and
+earn in a year — and `mm import --replace` keeps them. The amounts are always read as today's dollars,
+so restate them as prices move. The report lists the same ones, worked out as of when it was written.
+
+The second view is the savings behind the plan: how much is tax-free against an age rule, and the
+accounts. The rule is 10% by 35, 15–20% by 45, and every other age read off straight lines through
+those two, extended past both. It reads `Short` by how much, `On track` inside the range, or `Ahead`;
+the by-age table runs from your age to 55, each row asking its share of what you hold today. An account
+that is only partly tax-free, a workplace plan with a Roth side, takes its tax-free part on screen `0`,
+as a percentage (to the hundredth, so `15.5` works) or as a dollar amount — typing into either works out
+the other from what the account holds, and the one you typed last is what is kept. That part counts as
+tax-free here and in the Funds screen's tax columns.
+
+Below the accounts, two charts draw every cash account's and every investment account's balance
 month by month. Each `mm` launch records this month's balances — every ledger account's balance on
 the month's last day and every fund's typed balance — and again on quit, overwriting the month so far; a month
 already over keeps what was recorded in it, until an `mm import --replace` clears the cash and

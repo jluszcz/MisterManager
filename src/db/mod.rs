@@ -24,6 +24,7 @@ pub mod id;
 mod migration;
 pub mod recurring_goal;
 pub mod recurring_txn;
+pub mod retirement_plan;
 pub mod setting;
 pub mod split;
 pub mod split_profile;
@@ -124,7 +125,7 @@ pub use jluszcz_finance_utils::sqlite::snapshot;
 /// deleted explicitly anyway so this order is self-documenting rather than
 /// relying on a cascade a reader has to go look up.
 ///
-/// **Eight tables the schema creates are deliberately not here.** `account`
+/// **Nine tables the schema creates are deliberately not here.** `account`
 /// holds the owner's own naming, banding and ordering, which the import no
 /// longer supplies — it writes a row per code and nothing more — so clearing
 /// it would throw that away on every `--replace`. `recurring_txn` only
@@ -141,7 +142,8 @@ pub use jluszcz_finance_utils::sqlite::snapshot;
 /// into the active profile, and a replace leaves them all alone. `split` and
 /// `split_share` are the list those profiles divide over, the owner's too; a
 /// split's `goal_id` is the one part of them that names a cleared row, so
-/// [`clear_imported_data`] empties it.
+/// [`clear_imported_data`] empties it. `retirement_plan` is the owner's own
+/// expectations, which no sheet carries.
 ///
 /// `balance_snapshot` *is* here, though the import never writes it: every
 /// figure in it is the ledger's, so a replace that rewrites the ledger leaves
@@ -178,6 +180,7 @@ const PRESERVED_TABLES: &[&str] = &[
     "split_profile",
     "split",
     "split_share",
+    "retirement_plan",
 ];
 
 /// Whether this database already holds imported data.
@@ -715,6 +718,7 @@ mod tests {
         .unwrap();
         crate::balance_history::take(&db, chrono::NaiveDate::from_ymd_opt(2026, 1, 15).unwrap())
             .unwrap();
+        retirement_plan::set(&db, &crate::test_support::retirement_plan()).unwrap();
 
         // Every table this test seeds a row in beforehand, so a table
         // dropped from both lists here would still be caught: a count that

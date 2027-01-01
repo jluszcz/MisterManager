@@ -302,9 +302,11 @@ pub struct App {
     /// Overview's scrub, and kept across a reload: an edge left open follows
     /// the history as it grows.
     chart_window: retirement_screen::Window,
-    /// The rate the Retirement screen states a year's withdrawal at. View
-    /// state, like the window above it.
-    withdrawal_rate: crate::rate::BasisPoints,
+    /// Which half of the report's tab the Retirement screen shows, and the
+    /// age its plan is read against where the owner has stepped off the
+    /// plan's own. View state, like the window above.
+    retirement_view: retirement_screen::View,
+    retirement_target: Option<i64>,
     /// The `[sec] contact` line from the config file, or `None` when the
     /// section is absent. Carried rather than read per press because it is a
     /// fact about the run, the same standing as `today` -- and because
@@ -442,7 +444,8 @@ impl App {
             retirement: crate::retirement::Retirement::default(),
             history: crate::balance_history::History::default(),
             chart_window: retirement_screen::Window::default(),
-            withdrawal_rate: crate::calc::retirement::DEFAULT_WITHDRAWAL_RATE,
+            retirement_view: retirement_screen::View::default(),
+            retirement_target: None,
             sec_contact,
             db,
             today,
@@ -976,7 +979,10 @@ impl App {
             }
             Screen::RecurringGoals => Topic::RecurringGoals,
             Screen::Accounts => Topic::Accounts,
-            Screen::Retirement => Topic::Retirement,
+            Screen::Retirement => match self.retirement_view {
+                retirement_screen::View::Plan => Topic::RetirementPlan,
+                retirement_screen::View::Savings => Topic::Retirement,
+            },
         }
     }
 
@@ -1361,7 +1367,8 @@ impl jluszcz_finance_utils::tui::app::App for App {
                 &self.retirement,
                 &self.history,
                 self.chart_window,
-                self.withdrawal_rate,
+                self.retirement_view,
+                self.retirement_target,
             ),
         }
 
@@ -1725,7 +1732,7 @@ mod tests {
         // salt between draws of it.
         crate::demo::install(false);
         let mut real_app = app_with_two_rows_on_every_list();
-        let reals: Vec<String> = "1234567890"
+        let reals: Vec<String> = "12345678v90"
             .chars()
             .map(|screen| {
                 press(&mut real_app, KeyCode::Char(screen));
@@ -1735,7 +1742,7 @@ mod tests {
 
         crate::demo::install_with_salt(7);
         let mut app = app_with_two_rows_on_every_list();
-        for (screen, real) in "1234567890".chars().zip(reals) {
+        for (screen, real) in "12345678v90".chars().zip(reals) {
             press(&mut app, KeyCode::Char(screen));
             let scrambled = drawn(&mut app);
             for figure in DEMO_FIXTURE_FIGURES {
@@ -1767,10 +1774,12 @@ mod tests {
     /// sweep, so a row added to that fixture is covered by both.
     #[cfg(feature = "demo")]
     const DEMO_FIXTURE_FIGURES: [&str; 13] = [
-        "1,000", "1,200", "14.99", "25.99", "15,000", "10,000", "100.00", "128", "9,000", "50,000",
-        // Screen 8 at 37 on a $50,000 salary: $13,000 saved against a band
-        // of $170,000-$180,000, so $157,000 short.
-        "13,000", "170,000", "157,000",
+        "1,000", "1,200", "14.99", "25.99", "15,000", "10,000", "100.00", "128", "9,000",
+        // Screen 8 at 37: $13,000 saved, and 11% of it asked for tax-free.
+        "13,000", "1,430",
+        // Its plan: living costs, and a year's total with $12,000 of mortgage
+        // and $6,000 of healthcare.
+        "50,000", "68,000",
     ];
 
     /// Every name and description `app_with_two_rows_on_every_list` puts in the
@@ -1812,7 +1821,7 @@ mod tests {
     fn a_demo_leaves_no_name_on_any_screen() {
         crate::demo::install_with_salt(7);
         let mut app = app_with_two_rows_on_every_list();
-        for screen in "1234567890".chars() {
+        for screen in "12345678v90".chars() {
             press(&mut app, KeyCode::Char(screen));
             let drawn = drawn(&mut app);
             for name in DEMO_FIXTURE_NAMES {
@@ -2419,7 +2428,7 @@ mod tests {
             m((EveryList, '7', stay, Char('d')), "Delete this holding?", &["Holdings", "USM"], &["9,000"]),
             m((EveryList, '7', stay, Char('s')), "fund source", &["Future Housing"], &[]),
             m((EveryList, '7', after_typing_an_investment, Char('i')), "investment amount", &[], &["1,200"]),
-            m((EveryList, '8', stay, Char('e')), "retirement", &[], &["50000"]),
+            m((EveryList, '8', stay, Char('e')), "retirement", &[], &["50,000"]),
             m((EveryList, '9', stay, Char('a')), "recurring transaction", &["Everyday"], &[]),
             m((EveryList, '9', stay, Char('e')), "recurring transaction", &["Utilities", "Everyday"], &["100.00"]),
             m((EveryList, '9', stay, Char('d')), "Delete this recurring transaction?", &["Utilities"], &["100.00"]),
@@ -3530,7 +3539,7 @@ mod tests {
     /// `the_app_wide_keys_work_from_every_screen` is what holds them up.
     #[test]
     fn every_key_a_screen_handler_matches_appears_in_its_table() {
-        let handlers: [(Topic, &[&str]); 9] = [
+        let handlers: [(Topic, &[&str]); 10] = [
             (Topic::Overview, &["←/→", "⇧←→", "Esc"]),
             (
                 Topic::Ledger,
@@ -3580,7 +3589,8 @@ mod tests {
                 &["[ ]", "Esc", "/", "a", "e", "d", "s", "l"],
             ),
             (Topic::Accounts, &["a", "e", "c", "d", "⇧↑↓"]),
-            (Topic::Retirement, &["[ ]", "{ }", "w", "Esc", "←/→", "e"]),
+            (Topic::RetirementPlan, &["←/→", "Esc", "v", "e"]),
+            (Topic::Retirement, &["[ ]", "{ }", "w", "Esc", "v", "e"]),
         ];
         assert_documented(&handlers);
     }
@@ -3855,10 +3865,14 @@ mod tests {
         holding::insert(&app.db, broker, "USM", Cents::from_dollars(9_000)).unwrap();
         holding::insert(&app.db, broker, "USB", Cents::from_dollars(4_000)).unwrap();
         account::set_retirement(&app.db, broker, true).unwrap();
-        setting::set(&app.db, key::ANNUAL_SALARY, Cents::from_dollars(50_000)).unwrap();
+        let plan = crate::db::retirement_plan::Plan {
+            everyday: Cents::from_dollars(50_000),
+            ..crate::test_support::retirement_plan()
+        };
+        crate::db::retirement_plan::set(&app.db, &plan).unwrap();
         // Derived from the fixture's day, for `app_with_mixes`' reason. An age
-        // is what puts screen 8's Saved, its targets and its shortfall on the
-        // screen for the sweeps to check, beside the salary.
+        // is what puts screen 8's tax-free target and its shortfall on the
+        // screen for the sweeps to check.
         let birth = today().with_year(today().year() - 37).unwrap();
         setting::set(&app.db, key::BIRTH_DATE, birth).unwrap();
         let checking = account::list(&app.db).unwrap()[0].id;
