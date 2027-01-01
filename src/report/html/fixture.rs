@@ -372,15 +372,13 @@ pub(super) fn snapshot(rows: Vec<crate::savings::Row>, net: i64) -> Snapshot {
     }
 }
 
-/// Thirty-seven, $330,000 saved against a $100,000 salary: short of
-/// 3.40× by $10,000, with nothing held tax-free.
+/// Thirty-seven, with $330,000 saved and none of it tax-free: $36,300 short
+/// of the 11% asked for.
 pub(super) fn retirement() -> Retirement {
     let accounts = accounts();
     let saved = Cents::from_dollars(330_000);
-    let salary = Cents::from_dollars(100_000);
     Retirement {
         age: Some(37),
-        salary: Some(salary),
         saved,
         tax_free: Cents::ZERO,
         held: vec![crate::retirement::Held {
@@ -391,7 +389,8 @@ pub(super) fn retirement() -> Retirement {
             tax_free_share: crate::rate::BasisPoints::ZERO,
             balance: saved,
         }],
-        rows: rows(Some(37), Some(salary)),
+        rows: rows(Some(37)),
+        plan: Some(crate::test_support::retirement_plan()),
     }
 }
 

@@ -8,6 +8,7 @@ mod common;
 use common::{container, imported, sheet_cents, workbook, workbook_today};
 use mistermanager::db::goal;
 use mistermanager::db::recurring_goal::{self, Cadence};
+use mistermanager::db::retirement_plan::{self, Plan};
 use mistermanager::db::setting::{self, key};
 use mistermanager::db::split;
 use mistermanager::default_source::Source;
@@ -15,6 +16,7 @@ use mistermanager::gate::{self, Gate};
 use mistermanager::goal as goal_engine;
 use mistermanager::money::Cents;
 use mistermanager::plan_line::Line;
+use mistermanager::rate::BasisPoints;
 use mistermanager::savings_block::Block;
 use mistermanager::{db, import};
 
@@ -493,24 +495,40 @@ fn a_replace_keeps_the_gates_priority_and_names() {
     assert_eq!(gate::Names::load(&db).unwrap().of(Gate::Roth), "Nest Egg");
 }
 
-/// No sheet carries a salary, so it is the owner's the way the settings
-/// above are -- and `setting` being cleared by a `--replace` would take it
-/// with nothing to put it back.
+/// No sheet carries a retirement plan, so a `--replace` has nothing to put
+/// one back from.
 #[test]
-fn a_replace_keeps_the_salary() {
+fn a_replace_keeps_the_retirement_plan() {
     let Some((db, mut sheets)) = loaded() else {
         return;
     };
     let path = workbook().expect("loaded already found it");
     let today = workbook_today(&mut sheets);
-    let salary = Cents::from_dollars(100_000);
-    setting::set(&db, key::ANNUAL_SALARY, salary).unwrap();
+    let plan = Plan {
+        everyday: Cents::from_dollars(40_000),
+        mortgage: Cents::from_dollars(12_000),
+        mortgage_end_age: 62,
+        health_pre65: Cents::from_dollars(6_000),
+        health_65plus: Cents::from_dollars(4_000),
+        health_growth: BasisPoints(100),
+        social_security: Cents::from_dollars(20_000),
+        social_security_age: 68,
+        tax_rate: BasisPoints(1_000),
+        savings_outside: Cents::from_dollars(10_000),
+        savings_401k: Cents::from_dollars(20_000),
+        return_working: BasisPoints(400),
+        return_retired: BasisPoints(200),
+        plan_through_age: 90,
+        target_age: 60,
+        price_year: 2026,
+    };
+    retirement_plan::set(&db, &plan).unwrap();
 
     import::import_all(&db, &path, today, true).unwrap();
 
     assert_eq!(
-        setting::get(&db, key::ANNUAL_SALARY).unwrap(),
-        Some(salary),
-        "the salary did not survive a --replace"
+        retirement_plan::get(&db).unwrap(),
+        Some(plan),
+        "the retirement plan did not survive a --replace"
     );
 }

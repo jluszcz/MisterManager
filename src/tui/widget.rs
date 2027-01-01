@@ -39,7 +39,8 @@ pub(super) fn field_line(label: &str, value: Label, caret: Option<Caret>) -> Tex
 /// field carries a note is a fact about the form rather than a step in
 /// drawing it.
 ///
-/// Four renders stand outside it, for three reasons. The goal form draws its
+/// Five renders stand outside it, for four reasons. Retirement's draws headings
+/// between its fields, past labels too long for this column. The goal form draws its
 /// fields in two columns (`goal_form::render_goal_fields`). The Accounts screen's has
 /// the enum and still cannot map over it: its `Color` field draws through
 /// [`field_line_tinted`], so it runs a `match` per field instead.
@@ -81,7 +82,19 @@ pub(super) fn field_line_noted(
     caret: Option<Caret>,
     note: &str,
 ) -> TextLine<'static> {
-    let mut spans = vec![Span::raw(format!("{label:>12}  "))];
+    field_line_padded(label, 12, value, caret, note)
+}
+
+/// The same, its label padded to `width` -- for a form whose fields need more
+/// than a word or two to say what they are.
+pub(super) fn field_line_padded(
+    label: &str,
+    width: usize,
+    value: Label,
+    caret: Option<Caret>,
+    note: &str,
+) -> TextLine<'static> {
+    let mut spans = vec![Span::raw(format!("{label:>width$}  "))];
     spans.extend(value_spans(&value, caret));
     spans.push(Span::raw(trailer(note)));
     TextLine::from(spans)

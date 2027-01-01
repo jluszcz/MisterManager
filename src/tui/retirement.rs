@@ -1,20 +1,24 @@
-//! Screen 8's draw. What it draws is `crate::retirement`'s; the decisions
-//! here are only a terminal's -- glyphs, widths, and which figure wears a
-//! color.
+//! Screen 8's draw: the report's Retirement tab, section for section, in two
+//! views -- the spending plan, and the savings behind it -- because a terminal
+//! has no page to scroll. What it draws is `crate::retirement`'s and
+//! `crate::spending_plan`'s; the decisions here are only a terminal's --
+//! glyphs, widths, and which figure wears a color.
 
 use super::Label;
-use super::form::{DateField, Field, Focused, FormFields, next_in, parse_whole_amount};
+use super::form::{DateField, Field, Focused, FormFields, next_in, parse_amount, parse_percent};
 use super::style;
-use super::widget::{field_stack, render_fields};
+use super::widget::{field_line_padded, field_stack, render_fields};
 use crate::balance_history::{
     self, CASH_TITLE, Charts, History, INVESTMENT_TITLE, NO_HISTORY, Series,
 };
 use crate::calc::Month;
-use crate::calc::retirement::{BAND_DASH, Band, Status};
+use crate::calc::retirement::{BAND_DASH, Status};
+use crate::db::account::AccountColor;
+use crate::db::retirement_plan::Plan;
 use crate::money::Cents;
-use crate::rate::BasisPoints;
 use crate::retirement::{Retirement, drawn_shortfall};
-use anyhow::{Result, ensure};
+use crate::spending_plan::{self, Assumption, Figure, Kind, Projection, TABLE_HEAD};
+use anyhow::{Context, Result, ensure};
 use chrono::NaiveDate;
 use jluszcz_finance_utils::money::dollar_sign;
 use jluszcz_finance_utils::tui::date::iso;
@@ -24,7 +28,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::symbols::Marker;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{
-    Axis, Block, Cell, Chart, Dataset, GraphType, LegendPosition, Paragraph, Row, Table,
+    Axis, Block, Cell, Chart, Dataset, GraphType, LegendPosition, Paragraph, Row, Table, Wrap,
 };
 
 /// What a figure that cannot be stated draws as -- the Funds screen's word
@@ -37,13 +41,6 @@ fn dollars(cents: Cents) -> String {
 
 fn compact(cents: Cents) -> String {
     dollar_sign(&crate::demo::compact_figure(cents))
-}
-
-fn dollar_band(band: Band<Cents>) -> String {
-    match band.low == band.high {
-        true => compact(band.low),
-        false => format!("{}{BAND_DASH}{}", compact(band.low), compact(band.high)),
-    }
 }
 
 fn status_span(status: Status, short_by: Option<Cents>) -> Span<'static> {
@@ -62,9 +59,6 @@ fn title(r: &Retirement, charts: Option<(Month, Month)>) -> Line<'static> {
     if let Some(age) = r.age {
         text.push_str(&format!(" · Age {age}"));
     }
-    if let Some(salary) = r.salary {
-        text.push_str(&format!(" · Salary {}", dollars(salary)));
-    }
     if let Some((first, last)) = charts {
         text.push_str(&format!(
             " · Charts {}{BAND_DASH}{}",
@@ -75,113 +69,379 @@ fn title(r: &Retirement, charts: Option<(Month, Month)>) -> Line<'static> {
     Line::from(text)
 }
 
-/// What the "Where you stand" box holds: the two standings, or the one thing
-/// standing between the owner and them, and under either a year's withdrawal
-/// -- which takes no age and no salary, so it needs only something marked.
-fn standing_lines(r: &Retirement, rate: BasisPoints) -> Vec<Line<'static>> {
-    if r.held.is_empty() {
-        return vec![Line::from(
-            "Mark investment accounts as Retirement on Accounts (0)",
-        )];
-    }
-    let withdrawal = Line::from(format!(
-        "Withdraw  {:>12}   {:>7}   a year",
-        dollars(r.withdrawal(rate)),
-        format!("{}%", rate.tenth_percent())
-    ));
-    let Some(now) = r.now() else {
-        return vec![Line::from("Press e to set a birth date"), withdrawal];
-    };
-    let saved = match (r.multiple(), r.saved_status()) {
-        (Some(multiple), Some((status, short_by))) => Line::from(vec![
-            Span::raw(format!(
-                "Saved     {:>12}   {:>7}   target now {:<16}",
-                dollars(r.saved),
-                multiple.to_string(),
-                now.saved.to_string()
-            )),
-            status_span(status, short_by),
-        ]),
-        _ => Line::from(format!(
-            "Saved     {:>12}   Press e to set a salary",
-            dollars(r.saved)
-        )),
-    };
-    let tax_free = match (r.tax_free_share(), r.tax_free_status()) {
-        (Some(share), Some((status, short_by))) => Line::from(vec![
-            Span::raw(format!(
-                "Tax-free  {:>12}   {:>7}   target now {:<16}",
-                dollars(r.tax_free),
-                format!("{}%", share.tenth_percent()),
-                now.tax_free.to_string()
-            )),
-            status_span(status, short_by),
-        ]),
-        _ => Line::from(format!("Tax-free  {:>12}   {ABSENT}", dollars(r.tax_free))),
-    };
-    vec![saved, tax_free, withdrawal]
+/// Which half of the report's tab the screen is showing.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum View {
+    #[default]
+    Plan,
+    Savings,
 }
 
-/// A milestone's shortfall in today's dollars, in the color a short
-/// standing wears; blank once met, and absent where there is no saying.
-fn short_cell(short: Option<Cents>) -> Cell<'static> {
-    match short {
-        None => Cell::from(ABSENT),
-        Some(gap) if gap.0 <= 0 => Cell::from(""),
-        Some(gap) => Cell::from(Span::styled(
-            dollars(drawn_shortfall(gap)),
-            Style::default().fg(style::standing_color(Status::Short)),
-        )),
+impl View {
+    pub fn other(self) -> View {
+        match self {
+            View::Plan => View::Savings,
+            View::Savings => View::Plan,
+        }
     }
 }
 
-fn milestone_table(r: &Retirement) -> Table<'static> {
-    let header = Row::new(vec![
-        "  Milestone",
-        "Saved × salary",
-        "Saved $",
-        "Short",
-        "Tax-free",
-        "Short",
-    ])
-    .style(Style::default().add_modifier(Modifier::BOLD));
-    let rows = r.rows.iter().map(|row| {
-        let label = match row.now {
-            true => format!("▸ Now ({})", row.age),
-            false => format!("  By {}", row.age),
-        };
-        let multiple = match r.salary {
-            Some(_) => row.saved.to_string(),
-            None => ABSENT.to_string(),
-        };
-        let target = row
-            .saved_dollars
-            .map(dollar_band)
-            .unwrap_or_else(|| ABSENT.to_string());
+fn bold(text: impl Into<String>) -> Line<'static> {
+    Line::styled(text.into(), Style::default().add_modifier(Modifier::BOLD))
+}
+
+fn right(text: impl Into<String>) -> Cell<'static> {
+    Cell::from(Line::from(text.into()).right_aligned())
+}
+
+/// A figure of the plan, rounded here and nowhere before.
+fn planned(amount: f64) -> String {
+    dollars(spending_plan::whole(amount))
+}
+
+/// A label with its figure at the box's far end.
+fn figures<'a>(rows: Vec<(String, Span<'static>)>) -> Table<'a> {
+    let rows = rows.into_iter().map(|(label, figure)| {
         Row::new(vec![
             Cell::from(label),
-            Cell::from(multiple),
-            Cell::from(target),
-            short_cell(r.saved_short(row)),
-            Cell::from(row.tax_free.to_string()),
+            Cell::from(Line::from(figure).right_aligned()),
+        ])
+    });
+    Table::new(rows, [Constraint::Fill(1), Constraint::Length(16)])
+}
+
+fn render_covered(frame: &mut Frame, area: Rect, p: &Projection) {
+    let block = Block::bordered().title(bold(p.headline()));
+    let Some(rows) = p.covering() else {
+        let note = Paragraph::new(p.uncovered_note()).wrap(Wrap { trim: true });
+        frame.render_widget(note.block(block), area);
+        return;
+    };
+    let rows = rows.map(|(label, cents)| (label, dollars(cents).into()));
+    frame.render_widget(figures(rows.into()).block(block), area);
+}
+
+fn target_table<'a>(r: &Retirement, p: &Projection, target: i64) -> Table<'a> {
+    let gap = p.gap(target, r.saved);
+    let (word, status) = match gap.0 >= 0 {
+        true => ("Ahead", Status::Ahead),
+        false => ("Short", Status::Short),
+    };
+    let mut rows: Vec<(String, Span<'static>)> = p
+        .target(target, r.saved)
+        .map(|(label, cents)| (label, dollars(cents).into()))
+        .into();
+    rows.push((
+        "Difference".into(),
+        Span::styled(
+            format!("{word} {}", dollars(Cents(gap.0.abs()))),
+            Style::default().fg(style::standing_color(status)),
+        ),
+    ));
+    figures(rows)
+}
+
+fn spending_table<'a>(p: &Projection, target: i64) -> Table<'a> {
+    let rows = p.spending(target).map(|(label, now, then)| {
+        let row = Row::new(vec![
+            Cell::from(label),
+            right(dollars(now)),
+            right(dollars(then)),
+        ]);
+        match label {
+            "Total" => row.style(Style::default().add_modifier(Modifier::BOLD)),
+            _ => row,
+        }
+    });
+    Table::new(
+        rows,
+        [
+            Constraint::Fill(1),
+            Constraint::Length(10),
+            Constraint::Length(10),
+        ],
+    )
+    .header(
+        Row::new(vec![
+            Cell::from("A year"),
+            right(format!("Now ({})", p.first_age())),
+            right(format!("At {target}")),
+        ])
+        .style(Style::default().add_modifier(Modifier::BOLD)),
+    )
+}
+
+fn by_age_table<'a>(p: &Projection) -> Table<'a> {
+    let rows = p.stated().map(|y| {
+        let (word, status) = match y.covered() {
+            true => ("Yes", Status::Ahead),
+            false => ("No", Status::Short),
+        };
+        let covered = Span::styled(word, Style::default().fg(style::standing_color(status)));
+        Row::new(vec![
+            Cell::from(y.age.to_string()),
+            right(planned(y.needed)),
+            right(planned(y.projected)),
+            Cell::from(Line::from(covered).right_aligned()),
+            right(planned(y.spending)),
+            right(planned(y.health)),
+            right(planned(y.withdrawal)),
+        ])
+    });
+    let head = TABLE_HEAD.iter().enumerate().map(|(i, h)| match i {
+        0 => Cell::from(*h),
+        _ => right(*h),
+    });
+    Table::new(
+        rows,
+        [
+            Constraint::Length(5),
+            Constraint::Length(13),
+            Constraint::Length(13),
+            Constraint::Length(9),
+            Constraint::Length(20),
+            Constraint::Length(12),
+            Constraint::Length(32),
+        ],
+    )
+    .header(Row::new(head).style(Style::default().add_modifier(Modifier::BOLD)))
+}
+
+/// Needed against projected by age, and where they cross.
+fn render_plan_chart(frame: &mut Frame, area: Rect, p: &Projection) {
+    let years = p.charted();
+    let (first, last) = (years[0].age, years[years.len() - 1].age);
+    let line = |of: fn(&spending_plan::Year) -> f64| -> Vec<(f64, f64)> {
+        years.iter().map(|y| (y.age as f64, of(y))).collect()
+    };
+    let (needed, projected) = (line(|y| y.needed), line(|y| y.projected));
+    let top = needed
+        .iter()
+        .chain(&projected)
+        .map(|(_, amount)| *amount)
+        .fold(1.0, f64::max);
+    let crossing: Vec<(f64, f64)> = p
+        .crossing()
+        .filter(|(age, _)| *age <= last as f64)
+        .into_iter()
+        .collect();
+    let set = |name: String, color, data, marker, graph| {
+        let ink = Style::default().fg(color);
+        Dataset::default()
+            .name(Span::styled(name, ink))
+            .marker(marker)
+            .graph_type(graph)
+            .style(ink)
+            .data(data)
+    };
+    let mut datasets = vec![
+        set(
+            "Needed".into(),
+            style::TOTAL,
+            &needed,
+            Marker::Braille,
+            GraphType::Line,
+        ),
+        set(
+            "Projected".into(),
+            style::palette(AccountColor::Blue),
+            &projected,
+            Marker::Braille,
+            GraphType::Line,
+        ),
+    ];
+    if let (Some(age), false) = (p.earliest, crossing.is_empty()) {
+        datasets.push(set(
+            format!("Covered at {age}"),
+            style::standing_color(Status::Ahead),
+            &crossing,
+            Marker::Dot,
+            GraphType::Scatter,
+        ));
+    }
+    // One age alone is centred, as one month is in `render_chart`.
+    let bounds = match first == last {
+        true => [first as f64 - 1.0, first as f64 + 1.0],
+        false => [first as f64, last as f64],
+    };
+    let chart = Chart::new(datasets)
+        .block(Block::bordered().title("Needed and projected by age"))
+        .x_axis(
+            Axis::default()
+                .bounds(bounds)
+                .labels([format!("Age {first}"), format!("Age {last}")]),
+        )
+        .y_axis(
+            Axis::default()
+                .bounds([0.0, top])
+                .labels([0.0, top / 2.0, top].map(|n| compact(Cents((n * 100.0) as i64)))),
+        )
+        .legend_position(Some(LegendPosition::TopLeft))
+        .hidden_legend_constraints((Constraint::Percentage(100), Constraint::Percentage(100)));
+    frame.render_widget(chart, area);
+}
+
+/// The report's sections down to its chart. Its Assumptions are the form `e`
+/// opens.
+fn render_plan(frame: &mut Frame, area: Rect, r: &Retirement, target: Option<i64>) {
+    let (Some(p), Some(plan)) = (r.projection(), &r.plan) else {
+        let note = r.missing().map_or("", |missing| missing.note());
+        frame.render_widget(
+            Paragraph::new(note).block(Block::bordered().title("Spending plan")),
+            area,
+        );
+        return;
+    };
+    let target = p.clamp(target.unwrap_or(plan.target_age));
+    // Each box is its content, a header row where it has one, and a border
+    // above and below; the chart takes whatever is left.
+    let ages = match p.stated().count() {
+        0 => 0,
+        n => n as u16 + 3,
+    };
+    let [top, table, chart, foot] = Layout::vertical([
+        Constraint::Length(7),
+        Constraint::Length(ages),
+        Constraint::Min(0),
+        Constraint::Length(1),
+    ])
+    .areas(area);
+    let [covered, aim, spending] = Layout::horizontal([
+        // `Savings cover the plan: Not reached` and its corners; then the
+        // longest label beside a seven-figure shortfall.
+        Constraint::Length(37),
+        Constraint::Min(46),
+        Constraint::Length(37),
+    ])
+    .areas(top);
+    render_covered(frame, covered, &p);
+    frame.render_widget(
+        target_table(r, &p, target)
+            .block(Block::bordered().title(format!("Retiring at a target age: ‹ {target} ›"))),
+        aim,
+    );
+    frame.render_widget(
+        spending_table(&p, target).block(Block::bordered().title("Spending behind the plan")),
+        spending,
+    );
+    if ages > 0 {
+        frame.render_widget(
+            by_age_table(&p).block(Block::bordered().title("By age")),
+            table,
+        );
+    }
+    render_plan_chart(frame, chart, &p);
+    frame.render_widget(Paragraph::new(spending_plan::footnote(plan)), foot);
+}
+
+fn tax_free_table<'a>(r: &Retirement) -> Table<'a> {
+    let row = match (r.now(), r.tax_free_share(), r.tax_free_status()) {
+        (Some(now), Some(share), Some((status, short_by))) => Row::new(vec![
+            Cell::from("Tax-free"),
+            right(dollars(r.tax_free)),
+            right(format!("{}%", share.tenth_percent())),
+            right(now.tax_free.to_string()),
+            Cell::from(status_span(status, short_by)),
+        ]),
+        _ => Row::new(vec![
+            Cell::from("Tax-free"),
+            right(dollars(r.tax_free)),
+            right(ABSENT),
+        ]),
+    };
+    Table::new(
+        [row],
+        [
+            Constraint::Length(12),
+            Constraint::Length(14),
+            Constraint::Length(8),
+            Constraint::Length(15),
+            Constraint::Min(18),
+        ],
+    )
+    .header(
+        Row::new(vec![
+            Cell::from(""),
+            right("Balance"),
+            right("Now"),
+            right("Target"),
+        ])
+        .style(Style::default().add_modifier(Modifier::BOLD)),
+    )
+}
+
+/// What today's balance lacks of an age's share, in the color a short
+/// standing wears; blank once met.
+fn short_cell(gap: Cents) -> Cell<'static> {
+    if gap.0 <= 0 {
+        return Cell::from("");
+    }
+    let figure = Span::styled(
+        dollars(drawn_shortfall(gap)),
+        Style::default().fg(style::standing_color(Status::Short)),
+    );
+    Cell::from(Line::from(figure).right_aligned())
+}
+
+fn tax_free_ages_table<'a>(r: &Retirement) -> Table<'a> {
+    let rows = r.rows.iter().map(|row| {
+        let label = match row.now {
+            true => format!("Now ({})", row.age),
+            false => format!("By {}", row.age),
+        };
+        Row::new(vec![
+            Cell::from(label),
+            right(row.tax_free.to_string()),
             short_cell(r.tax_free_short(row)),
         ])
     });
     Table::new(
         rows,
         [
-            Constraint::Length(14),
-            Constraint::Length(16),
-            // `$6.5MM – $9.5MM` and a gap.
-            Constraint::Length(18),
-            // `$10,000,000` and a gap.
+            Constraint::Length(10),
+            Constraint::Length(15),
             Constraint::Length(13),
-            // `17.5 – 25.0%` and a gap.
-            Constraint::Length(14),
-            Constraint::Min(13),
         ],
     )
-    .header(header)
+    .header(
+        Row::new(vec![Cell::from("Age"), right("Tax-free"), right("Short")])
+            .style(Style::default().add_modifier(Modifier::BOLD)),
+    )
+}
+
+fn accounts_table<'a>(r: &Retirement) -> Table<'a> {
+    let rows = r.held.iter().map(|h| {
+        let name = h.account.render_with(|text, color| {
+            Span::styled(text.to_string(), Style::default().fg(style::palette(color)))
+        });
+        let share = h
+            .share_of(r.saved)
+            .map_or(ABSENT.to_string(), |share| format!("{share}%"));
+        Row::new(vec![
+            Cell::from(name),
+            Cell::from(h.tax_label()),
+            right(dollars(h.balance)),
+            right(share),
+        ])
+    });
+    Table::new(
+        rows,
+        [
+            Constraint::Fill(1),
+            Constraint::Length(18),
+            Constraint::Length(14),
+            Constraint::Length(9),
+        ],
+    )
+    .header(
+        Row::new(vec![
+            Cell::from("Account"),
+            Cell::from("Tax"),
+            right("Balance"),
+            right("Share"),
+        ])
+        .style(Style::default().add_modifier(Modifier::BOLD)),
+    )
 }
 
 /// The months both charts are drawn across. `None` at an edge is that edge
@@ -323,31 +583,59 @@ pub(super) fn render(
     r: &Retirement,
     history: &History,
     window: Window,
-    rate: BasisPoints,
+    view: View,
+    target: Option<i64>,
 ) {
-    let standing = standing_lines(r, rate);
     let bounds = balance_history::extent(history).map(|extent| window.bounds(extent));
-    // Each box is its content plus a border above and below, the table a
-    // header row too. The charts take whatever is left.
-    let [title_area, box_area, table_area, charts_area] = Layout::vertical([
-        Constraint::Length(1),
-        Constraint::Length(standing.len() as u16 + 2),
-        Constraint::Length(r.rows.len() as u16 + 3),
+    let [title_area, body] =
+        Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(area);
+    let narrowed = bounds.filter(|_| view == View::Savings && window.is_narrowed());
+    frame.render_widget(Paragraph::new(title(r, narrowed)), title_area);
+    match view {
+        View::Plan => render_plan(frame, body, r, target),
+        View::Savings => render_savings(frame, body, r, history, bounds),
+    }
+}
+
+/// The report's sections under its plan.
+fn render_savings(
+    frame: &mut Frame,
+    area: Rect,
+    r: &Retirement,
+    history: &History,
+    bounds: Option<(Month, Month)>,
+) {
+    // Each box is its content, a header row and a border above and below; the
+    // charts take whatever is left.
+    let [share_area, tables_area, charts_area] = Layout::vertical([
+        Constraint::Length(4),
+        Constraint::Length(r.rows.len().max(r.held.len()).max(1) as u16 + 3),
         Constraint::Min(0),
     ])
     .areas(area);
-    frame.render_widget(
-        Paragraph::new(title(r, bounds.filter(|_| window.is_narrowed()))),
-        title_area,
-    );
-    frame.render_widget(
-        Paragraph::new(standing).block(Block::bordered().title("Where you stand")),
-        box_area,
-    );
-    frame.render_widget(
-        milestone_table(r).block(Block::bordered().title("Milestones")),
-        table_area,
-    );
+    if r.held.is_empty() {
+        frame.render_widget(
+            Paragraph::new(crate::retirement::Missing::Accounts.note())
+                .block(Block::bordered().title("Accounts")),
+            share_area.union(tables_area),
+        );
+    } else {
+        frame.render_widget(
+            tax_free_table(r).block(Block::bordered().title("Tax-free")),
+            share_area,
+        );
+        let [ages_area, accounts_area] =
+            Layout::horizontal([Constraint::Length(42), Constraint::Fill(1)]).areas(tables_area);
+        frame.render_widget(
+            tax_free_ages_table(r).block(Block::bordered().title("Tax-free by age")),
+            ages_area,
+        );
+        frame.render_widget(
+            accounts_table(r)
+                .block(Block::bordered().title(format!("Accounts: {}", dollars(r.saved)))),
+            accounts_area,
+        );
+    }
     // Side by side rather than stacked: a chart is read across, and height
     // is the dimension the boxes above have already spent.
     let [cash_area, investment_area] =
@@ -382,69 +670,95 @@ pub(super) fn render(
     );
 }
 
+/// A field of the form: the birth date, or one of the plan's assumptions,
+/// whose words are the page's too.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum RetirementField {
-    Salary,
     BirthDate,
+    Plan(Assumption),
 }
 
 impl RetirementField {
-    /// Tab order, and the order the fields render in.
-    pub const ORDER: [RetirementField; 2] = [RetirementField::Salary, RetirementField::BirthDate];
+    /// Tab order, and the order the fields render in: the birth date, then
+    /// [`Assumption::ALL`].
+    pub const ORDER: [RetirementField; Assumption::ALL.len() + 1] = {
+        let mut order = [RetirementField::BirthDate; Assumption::ALL.len() + 1];
+        let mut i = 0;
+        while i < Assumption::ALL.len() {
+            order[i + 1] = RetirementField::Plan(Assumption::ALL[i]);
+            i += 1;
+        }
+        order
+    };
 
     pub fn label(self) -> &'static str {
         match self {
-            RetirementField::Salary => "Salary",
             RetirementField::BirthDate => "Birth date",
+            RetirementField::Plan(a) => a.label(),
+        }
+    }
+
+    /// What is drawn past the value, the sign a rate is typed without first.
+    fn unit(self) -> String {
+        match self {
+            RetirementField::BirthDate => String::new(),
+            RetirementField::Plan(a) if a.kind() == Kind::Rate => {
+                format!("% {}", a.unit()).trim_end().to_string()
+            }
+            RetirementField::Plan(a) => a.unit().to_string(),
         }
     }
 }
 
-/// `e` on Retirement: the two facts about the owner the screen needs and no
-/// account carries. Either may be left blank, which clears it -- unset is a
-/// state each reader already draws.
+/// `e` on Retirement: the birth date, and the spending plan the report works
+/// its targets out from. The birth date may be left blank, which clears it,
+/// and so may the plan, but only as a whole: half a plan comes to nothing.
 #[derive(Debug)]
 pub struct RetirementForm {
     pub focus: RetirementField,
-    salary: Field,
     birth: DateField,
+    /// In [`Assumption::ALL`]'s order.
+    plan: [Field; Assumption::ALL.len()],
     today: NaiveDate,
 }
 
 impl RetirementForm {
-    pub fn new(
-        today: NaiveDate,
-        salary: Option<Cents>,
-        birth: Option<NaiveDate>,
-    ) -> RetirementForm {
+    pub fn new(today: NaiveDate, birth: Option<NaiveDate>, plan: Option<&Plan>) -> RetirementForm {
+        let text = |a: Assumption| {
+            let Some(p) = plan else {
+                return String::new();
+            };
+            match a.of(p) {
+                Figure::Money(cents) => cents.to_string(),
+                Figure::Rate(rate) => rate.to_string(),
+                Figure::Whole(n) => n.to_string(),
+            }
+        };
         RetirementForm {
-            focus: RetirementField::Salary,
-            // Whole dollars by construction, so the prefill round-trips
-            // through `parse_whole_amount`.
-            salary: Field::given(salary.map(|s| s.dollars().to_string()).unwrap_or_default()),
+            focus: RetirementField::BirthDate,
             birth: DateField::given(today, birth),
+            plan: Assumption::ALL.map(|a| Field::given(text(a))),
             today,
         }
     }
 
+    fn typed(&self, a: Assumption) -> &str {
+        self.plan[place(a)].value()
+    }
+
     pub fn display(&self, field: RetirementField) -> Label {
         match field {
-            RetirementField::Salary => Label::from(crate::demo::typed(self.salary.value())),
             RetirementField::BirthDate => Label::from(self.birth.display(self.focus == field)),
+            RetirementField::Plan(a) if a.kind() == Kind::Money => {
+                Label::from(crate::demo::typed(self.typed(a)))
+            }
+            RetirementField::Plan(a) => Label::from(self.typed(a).to_string()),
         }
     }
 
-    /// A salary of nothing is refused rather than stored: every multiple is a
-    /// divide by it.
-    pub fn commit(&self) -> Result<(Option<Cents>, Option<NaiveDate>)> {
-        let salary = match self.salary.value().trim() {
-            "" => None,
-            raw => {
-                let cents = parse_whole_amount(raw)?;
-                ensure!(cents.0 > 0, "salary must be more than nothing");
-                Some(cents)
-            }
-        };
+    /// The bounds on each figure are `retirement_plan::set`'s; what is refused
+    /// here is text that is not one.
+    pub fn commit(&self) -> Result<(Option<NaiveDate>, Option<Plan>)> {
         let birth = self.birth.parse_opt()?;
         // A two-digit year reads as this century, so `4/7/85` is 2085: a
         // birth date still to come would read as a negative age and quietly
@@ -456,8 +770,53 @@ impl RetirementForm {
                 iso(birth)
             );
         }
-        Ok((salary, birth))
+        if self.plan.iter().all(|f| f.value().trim().is_empty()) {
+            return Ok((birth, None));
+        }
+        let text = |field: Assumption| {
+            let raw = self.typed(field).trim();
+            ensure!(
+                !raw.is_empty(),
+                "{} is blank: a plan needs every field",
+                field.label()
+            );
+            Ok(raw)
+        };
+        let amount = |field| parse_amount(text(field)?);
+        let rate = |field| parse_percent(text(field)?);
+        let whole = |field: Assumption| {
+            let raw = text(field)?;
+            raw.parse::<i64>()
+                .with_context(|| format!("{} is not a whole number: {raw:?}", field.label()))
+        };
+        let plan = Plan {
+            everyday: amount(Assumption::Everyday)?,
+            mortgage: amount(Assumption::Mortgage)?,
+            mortgage_end_age: whole(Assumption::MortgageEnd)?,
+            health_pre65: amount(Assumption::HealthPre65)?,
+            health_65plus: amount(Assumption::Health65Plus)?,
+            health_growth: rate(Assumption::HealthGrowth)?,
+            social_security: amount(Assumption::SocialSecurity)?,
+            social_security_age: whole(Assumption::SocialSecurityAge)?,
+            tax_rate: rate(Assumption::TaxRate)?,
+            savings_outside: amount(Assumption::SavingsOutside)?,
+            savings_401k: amount(Assumption::Savings401k)?,
+            return_working: rate(Assumption::ReturnWorking)?,
+            return_retired: rate(Assumption::ReturnRetired)?,
+            plan_through_age: whole(Assumption::PlanThrough)?,
+            target_age: whole(Assumption::TargetAge)?,
+            price_year: whole(Assumption::PriceYear)?,
+        };
+        Ok((birth, Some(plan)))
     }
+}
+
+/// An assumption's place in [`Assumption::ALL`], and so in the form.
+fn place(a: Assumption) -> usize {
+    Assumption::ALL
+        .iter()
+        .position(|other| *other == a)
+        .expect("ALL lists every assumption")
 }
 
 impl FormFields for RetirementForm {
@@ -467,25 +826,35 @@ impl FormFields for RetirementForm {
 
     fn focused(&mut self) -> Focused<'_> {
         match self.focus {
-            RetirementField::Salary => Focused::Text(&mut self.salary),
             RetirementField::BirthDate => Focused::Date(&mut self.birth),
+            RetirementField::Plan(a) => Focused::Text(&mut self.plan[place(a)]),
         }
     }
 }
 
+/// As wide as the longest [`Assumption::label`].
+const LABEL_WIDTH: usize = 32;
+
 pub(super) fn render_form(frame: &mut Frame, form: &mut RetirementForm) {
     let caret = form.caret();
-    let lines = field_stack(
-        &RetirementField::ORDER,
-        form.focus,
-        caret,
-        RetirementField::label,
-        |f| form.display(f),
-        &[],
-    );
+    let mut lines = Vec::new();
+    for field in RetirementField::ORDER {
+        if let RetirementField::Plan(a) = field
+            && let Some(section) = a.section()
+        {
+            lines.push(bold(section));
+        }
+        lines.push(field_line_padded(
+            field.label(),
+            LABEL_WIDTH,
+            form.display(field),
+            (form.focus == field).then(|| caret.clone()),
+            &field.unit(),
+        ));
+    }
     render_fields(
         frame,
-        "Edit retirement — Tab field · Enter save · Esc cancel",
+        "Assumptions — Tab field · Enter save · Esc cancel",
         lines,
     );
 }
@@ -608,18 +977,74 @@ mod tests {
         for c in "4/7/1985".chars() {
             form.birth.push(c);
         }
-        assert_eq!(form.commit().unwrap().1, Some(day(1985, 4, 7)));
+        assert_eq!(form.commit().unwrap().0, Some(day(1985, 4, 7)));
+    }
+
+    /// Every field its own figure, so a prefill or a read off its neighbour
+    /// cannot round-trip.
+    #[test]
+    fn a_plan_saved_untouched_is_the_plan_the_form_opened_on() {
+        use crate::rate::BasisPoints;
+        let plan = Plan {
+            everyday: Cents(4_000_029),
+            mortgage: Cents(1_002),
+            mortgage_end_age: 51,
+            health_pre65: Cents(1_003),
+            health_65plus: Cents(1_004),
+            health_growth: BasisPoints(201),
+            social_security: Cents(1_005),
+            social_security_age: 52,
+            tax_rate: BasisPoints(202),
+            savings_outside: Cents(1_006),
+            savings_401k: Cents(1_007),
+            return_working: BasisPoints(203),
+            return_retired: BasisPoints(204),
+            plan_through_age: 54,
+            target_age: 53,
+            price_year: 2026,
+        };
+        let form = RetirementForm::new(day(2026, 8, 21), None, Some(&plan));
+        assert_eq!(form.commit().unwrap(), (None, Some(plan)));
+    }
+
+    #[test]
+    fn half_a_plan_is_refused_naming_the_first_blank_and_none_of_one_is_no_plan() {
+        let mut form = RetirementForm::new(day(2026, 8, 21), None, None);
+        assert_eq!(form.commit().unwrap(), (None, None));
+        form.plan[0].push('5');
+        let err = form.commit().unwrap_err().to_string();
+        assert!(
+            err.starts_with("Mortgage principal + interest is blank"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn every_label_fits_the_column_and_the_form_fits_a_24_row_terminal() {
+        let widest = RetirementField::ORDER.map(|f| f.label().chars().count());
+        assert_eq!(widest.into_iter().max(), Some(LABEL_WIDTH));
+        let plan = crate::test_support::retirement_plan();
+        let mut form = RetirementForm::new(day(2026, 8, 21), None, Some(&plan));
+        let buffer = draw_buffer(80, 24, |frame| render_form(frame, &mut form));
+        let screen: String = buffer.content().iter().map(|c| c.symbol()).collect();
+        for words in [
+            "Assumptions",
+            "Birth date",
+            "Amounts in the dollars of",
+            "└",
+        ] {
+            assert!(screen.contains(words), "no {words}: {screen}");
+        }
     }
 
     /// Truncated like the figures beside it, it would read `Short $0`.
     #[test]
     fn a_shortfall_under_a_dollar_draws_as_a_dollar_in_the_box_and_the_table() {
-        for cents in [1, 99, 100] {
-            let gap = Some(Cents(cents));
-            assert_eq!(status_span(Status::Short, gap).content, "Short $1");
-            assert_eq!(short_cell(gap), short_cell(Some(Cents::from_dollars(1))));
+        for gap in [1, 99, 100].map(Cents) {
+            assert_eq!(status_span(Status::Short, Some(gap)).content, "Short $1");
+            assert_eq!(short_cell(gap), short_cell(Cents::from_dollars(1)));
         }
-        assert_eq!(short_cell(Some(Cents::ZERO)), Cell::from(""));
+        assert_eq!(short_cell(Cents::ZERO), Cell::from(""));
         assert_eq!(
             status_span(Status::Short, Some(Cents(740_099))).content,
             "Short $7,400"

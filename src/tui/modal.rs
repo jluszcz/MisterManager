@@ -102,7 +102,7 @@ pub(super) enum Modal {
     History(History),
     /// `a`/`e` on Funds: a holding's account, ticker and balance.
     Holding(HoldingForm),
-    /// `e` on Retirement: the salary and the birth date.
+    /// `e` on Retirement: the birth date and the spending plan.
     Retirement(RetirementForm),
     /// `w` on Retirement: the charts' window.
     ChartWindow(WindowForm),

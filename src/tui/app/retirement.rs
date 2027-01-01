@@ -1,13 +1,12 @@
-//! Screen 8: retirement savings against the age rule. Nothing on it is
+//! Screen 8: the spending plan, and the savings behind it. Nothing on it is
 //! selectable, so it has no cursor and no scroll keys; what the keys move
-//! besides the two settings is the charts' window and the withdrawal rate.
+//! is the view, the plan's target age and the charts' window.
 
 use super::App;
-use crate::calc::retirement::WITHDRAWAL_RATES;
+use crate::db::retirement_plan;
 use crate::db::setting::{self, key};
-use crate::tui::form::next_in;
 use crate::tui::modal::Modal;
-use crate::tui::retirement::{RetirementForm, Window, WindowForm};
+use crate::tui::retirement::{RetirementForm, View, Window, WindowForm};
 use anyhow::Result;
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
 
@@ -15,12 +14,27 @@ impl App {
     pub(super) fn retirement_key(&mut self, event: KeyEvent) -> Result<()> {
         let extent = crate::balance_history::extent(&self.history);
         let window = self.chart_window;
+        if event.code == KeyCode::Char('v') {
+            self.retirement_view = self.retirement_view.other();
+            return Ok(());
+        }
+        // The window's keys move charts the plan does not draw, so each view
+        // answers only its own.
+        if self.retirement_view == View::Plan && event.code != KeyCode::Char('e') {
+            match event.code {
+                KeyCode::Left => self.step_target(-1),
+                KeyCode::Right => self.step_target(1),
+                KeyCode::Esc => self.retirement_target = None,
+                _ => {}
+            }
+            return Ok(());
+        }
         match (event.code, extent) {
             (KeyCode::Char('e'), _) => {
                 self.modal = Some(Modal::Retirement(RetirementForm::new(
                     self.today,
-                    setting::get(&self.db, key::ANNUAL_SALARY)?,
                     setting::get(&self.db, key::BIRTH_DATE)?,
+                    retirement_plan::get(&self.db)?.as_ref(),
                 )));
             }
             (KeyCode::Char('w'), _) => {
@@ -31,16 +45,19 @@ impl App {
             (KeyCode::Char(']'), Some(extent)) => self.chart_window = window.step_start(1, extent),
             (KeyCode::Char('{'), Some(extent)) => self.chart_window = window.step_end(-1, extent),
             (KeyCode::Char('}'), Some(extent)) => self.chart_window = window.step_end(1, extent),
-            (KeyCode::Left, _) => self.step_withdrawal_rate(-1),
-            (KeyCode::Right, _) => self.step_withdrawal_rate(1),
             (KeyCode::Esc, _) => self.chart_window = Window::default(),
             _ => {}
         }
         Ok(())
     }
 
-    fn step_withdrawal_rate(&mut self, step: isize) {
-        self.withdrawal_rate = next_in(&WITHDRAWAL_RATES, self.withdrawal_rate, step);
+    fn step_target(&mut self, step: i64) {
+        let (Some(projection), Some(plan)) = (self.retirement.projection(), &self.retirement.plan)
+        else {
+            return;
+        };
+        let from = projection.clamp(self.retirement_target.unwrap_or(plan.target_age));
+        self.retirement_target = Some(projection.clamp(from + step));
     }
 
     /// With nothing recorded there is no history to hold the window inside,
@@ -58,17 +75,19 @@ impl App {
         Ok(())
     }
 
-    /// Both settings in one transaction, so a refusal of the second cannot
+    /// The birth date and the plan in one transaction, so a refusal of the second cannot
     /// leave the first written.
     pub(super) fn commit_retirement_form(&mut self) -> Result<()> {
         let Some(Modal::Retirement(form)) = &self.modal else {
             return Ok(());
         };
-        let (salary, birth) = form.commit()?;
+        let (birth, plan) = form.commit()?;
+        let aim = |plan: &Option<retirement_plan::Plan>| plan.as_ref().map(|p| p.target_age);
+        let retargeted = aim(&plan) != aim(&self.retirement.plan);
         self.db.transaction(|db| {
-            match salary {
-                Some(s) => setting::set(db, key::ANNUAL_SALARY, s)?,
-                None => setting::clear(db, key::ANNUAL_SALARY)?,
+            match &plan {
+                Some(plan) => retirement_plan::set(db, plan)?,
+                None => retirement_plan::clear(db)?,
             }
             match birth {
                 Some(b) => setting::set(db, key::BIRTH_DATE, b)?,
@@ -76,6 +95,11 @@ impl App {
             }
             Ok(())
         })?;
+        // An age just saved is the one to read the plan against, not one
+        // stepped to before it.
+        if retargeted {
+            self.retirement_target = None;
+        }
         self.status = "retirement saved".to_string();
         self.close_modal();
         // A full reload rather than this screen's: the birth date is also
@@ -88,16 +112,20 @@ impl App {
 mod tests {
     use crate::db::account::{self, Kind, TaxTreatment};
     use crate::db::holding;
+    use crate::db::retirement_plan;
     use crate::db::setting::{self, key};
     use crate::money::Cents;
+    use crate::spending_plan::Assumption;
     use crate::test_support::day;
+    use crate::test_support::walk_until;
     use crate::tui::app::App;
     use crate::tui::app::test_support::*;
+    use crate::tui::modal::Modal;
+    use crate::tui::retirement::RetirementField;
     use chrono::Datelike;
     use ratatui::crossterm::event::KeyCode;
 
-    /// Thirty-seven, $330,000 saved against a $100,000 salary: 3.30× against
-    /// a band of 3.40–3.60×, so $10,000 short.
+    /// Thirty-seven, $330,000 saved and none of it tax-free, with a plan.
     fn retirement_app() -> App {
         let mut app = app();
         let ret = account::insert(
@@ -113,74 +141,127 @@ mod tests {
         holding::insert(&app.db, ret, "TDF45", Cents::from_dollars(330_000)).unwrap();
         let birth = today().with_year(today().year() - 37).unwrap();
         setting::set(&app.db, key::BIRTH_DATE, birth).unwrap();
-        setting::set(&app.db, key::ANNUAL_SALARY, Cents::from_dollars(100_000)).unwrap();
+        retirement_plan::set(&app.db, &crate::test_support::retirement_plan()).unwrap();
         app.reload().unwrap();
         app
     }
 
+    /// The savings view, which is where the charts and their keys are.
+    fn open_savings(app: &mut App) {
+        press(app, KeyCode::Char('8'));
+        press(app, KeyCode::Char('v'));
+    }
+
+    /// The boxes are the page's sections, by the page's names.
     #[test]
-    fn zero_opens_the_retirement_screen_and_it_draws_where_the_owner_stands() {
+    fn eight_opens_on_the_plan_and_every_section_the_page_has() {
         let mut app = retirement_app();
         press(&mut app, KeyCode::Char('8'));
+        let screen = drawn_at(&mut app, CHART_HEIGHT);
+        let p = app.retirement.projection().unwrap();
+        for words in [
+            format!("Savings cover the plan: From age {}", p.earliest.unwrap()),
+            "Retiring at a target age: ‹ 60 ›".into(),
+            "Needed today to be on track".into(),
+            "Spending behind the plan".into(),
+            "By age".into(),
+            "First-year withdrawal, with tax".into(),
+            "Needed and projected by age".into(),
+            "Returns are not guaranteed.".into(),
+        ] {
+            assert!(screen.contains(&words), "no {words}:\n{screen}");
+        }
+        let needed = crate::demo::whole_figure(crate::spending_plan::whole(p.needed_today(60)));
+        assert!(screen.contains(&needed), "no {needed}:\n{screen}");
+    }
+
+    #[test]
+    fn a_plan_savings_never_cover_says_so_in_the_pages_words() {
+        let mut app = retirement_app();
+        let plan = retirement_plan::Plan {
+            everyday: Cents::from_dollars(9_000_000),
+            ..crate::test_support::retirement_plan()
+        };
+        retirement_plan::set(&app.db, &plan).unwrap();
+        app.reload().unwrap();
+        press(&mut app, KeyCode::Char('8'));
+        let screen = drawn(&mut app);
+        assert!(screen.contains("Not reached"), "{screen}");
+        assert!(screen.contains("Projected savings stay"), "{screen}");
+    }
+
+    #[test]
+    fn the_arrows_step_the_target_age_and_esc_brings_back_the_plans_own() {
+        let mut app = retirement_app();
+        press(&mut app, KeyCode::Char('8'));
+        press(&mut app, KeyCode::Right);
+        let screen = drawn(&mut app);
+        assert!(screen.contains("‹ 61 ›"), "{screen}");
+        assert!(screen.contains("Needed at 61"), "{screen}");
+        press(&mut app, KeyCode::Esc);
+        press(&mut app, KeyCode::Left);
+        assert!(drawn(&mut app).contains("‹ 59 ›"));
+        for _ in 0..60 {
+            press(&mut app, KeyCode::Left);
+        }
+        assert!(drawn(&mut app).contains("‹ 37 ›"), "stepped past today");
+        assert_eq!(
+            retirement_plan::get(&app.db).unwrap(),
+            Some(crate::test_support::retirement_plan())
+        );
+    }
+
+    #[test]
+    fn a_target_age_saved_in_the_form_replaces_the_one_stepped_to() {
+        let mut app = retirement_app();
+        press(&mut app, KeyCode::Char('8'));
+        press(&mut app, KeyCode::Right);
+        press(&mut app, KeyCode::Char('e'));
+        press(&mut app, KeyCode::Enter);
+        assert!(app.modal.is_none(), "the form stayed open: {}", app.status);
+        let screen = drawn(&mut app);
+        assert!(
+            screen.contains("‹ 61 ›"),
+            "an untouched age moved:\n{screen}"
+        );
+
+        press(&mut app, KeyCode::Char('e'));
+        let target = RetirementField::Plan(Assumption::TargetAge);
+        walk_until!(
+            matches!(&app.modal, Some(Modal::Retirement(f)) if f.focus == target),
+            press(&mut app, KeyCode::Tab)
+        );
+        ctrl_press(&mut app, 'u');
+        type_str(&mut app, "55");
+        press(&mut app, KeyCode::Enter);
+        assert!(app.modal.is_none(), "the form stayed open: {}", app.status);
+        let screen = drawn(&mut app);
+        assert!(screen.contains("‹ 55 ›"), "{screen}");
+    }
+
+    #[test]
+    fn v_shows_the_savings_behind_the_plan() {
+        let mut app = retirement_app();
+        open_savings(&mut app);
         let screen = drawn(&mut app);
         assert!(screen.contains("Age 37"), "{screen}");
-        assert!(screen.contains("3.30×"), "{screen}");
-        assert!(screen.contains("Short $10,000"), "{screen}");
+        assert!(screen.contains("Accounts: $330,000"), "{screen}");
         assert!(screen.contains("Now (37)"), "{screen}");
         assert!(
             !screen.contains("By 35"),
             "a passed milestone is drawn:\n{screen}"
         );
-        for title in ["Where you stand", "Milestones", "Cash balances over time"] {
+        for title in [
+            "Tax-free",
+            "Tax-free by age",
+            "Accounts",
+            "Cash balances over time",
+        ] {
             assert!(
                 screen.lines().any(|l| l.contains('┌') && l.contains(title)),
                 "no {title} box:\n{screen}"
             );
         }
-    }
-
-    /// The whole row, so a step that moved the rate and not the figure fails.
-    fn withdrawal_line(app: &mut App) -> String {
-        let screen = drawn(app);
-        screen
-            .lines()
-            .find(|l| l.contains("Withdraw "))
-            .unwrap_or_else(|| panic!("no withdrawal:\n{screen}"))
-            .to_string()
-    }
-
-    #[test]
-    fn the_arrows_toggle_the_annual_withdrawals_rate_and_esc_leaves_it() {
-        let mut app = retirement_app();
-        press(&mut app, KeyCode::Char('8'));
-        for (key, rate, figure) in [
-            (None, " 4.0% ", "$13,200"),
-            (Some(KeyCode::Left), " 3.5% ", "$11,550"),
-            (Some(KeyCode::Left), " 3.0% ", "$9,900"),
-            (Some(KeyCode::Left), " 5.0% ", "$16,500"),
-            (Some(KeyCode::Left), " 4.5% ", "$14,850"),
-            (Some(KeyCode::Right), " 5.0% ", "$16,500"),
-            (Some(KeyCode::Right), " 3.0% ", "$9,900"),
-            (Some(KeyCode::Right), " 3.5% ", "$11,550"),
-            (Some(KeyCode::Esc), " 3.5% ", "$11,550"),
-        ] {
-            if let Some(key) = key {
-                press(&mut app, key);
-            }
-            let line = withdrawal_line(&mut app);
-            assert!(line.contains(rate) && line.contains(figure), "{line}");
-        }
-    }
-
-    #[test]
-    fn the_annual_withdrawal_needs_neither_a_birth_date_nor_a_salary() {
-        let mut app = retirement_app();
-        setting::clear(&app.db, key::BIRTH_DATE).unwrap();
-        setting::clear(&app.db, key::ANNUAL_SALARY).unwrap();
-        app.reload().unwrap();
-        press(&mut app, KeyCode::Char('8'));
-        let line = withdrawal_line(&mut app);
-        assert!(line.contains("$13,200"), "{line}");
     }
 
     /// The terminal height the charts are held to: the boxes above them take
@@ -195,7 +276,7 @@ mod tests {
         let mut app = retirement_app();
         crate::balance_history::take(&app.db, today()).unwrap();
         app.reload().unwrap();
-        press(&mut app, KeyCode::Char('8'));
+        open_savings(&mut app);
         let screen = drawn_at(&mut app, CHART_HEIGHT);
         for title in ["Cash balances over time", "Investment balances over time"] {
             assert!(
@@ -224,7 +305,7 @@ mod tests {
         write(&app.db, everyday, day(2026, 5, 10), 50_000, "Paycheck");
         crate::balance_history::take(&app.db, today()).unwrap();
         app.reload().unwrap();
-        press(&mut app, KeyCode::Char('8'));
+        open_savings(&mut app);
         app
     }
 
@@ -356,7 +437,7 @@ mod tests {
     #[test]
     fn with_no_history_a_chart_says_so() {
         let mut app = app();
-        press(&mut app, KeyCode::Char('8'));
+        open_savings(&mut app);
         let screen = drawn_at(&mut app, CHART_HEIGHT);
         assert!(screen.contains("Nothing recorded yet"), "{screen}");
     }
@@ -367,7 +448,7 @@ mod tests {
         press(&mut app, KeyCode::Char('8'));
         let screen = drawn(&mut app);
         assert!(
-            screen.contains("Mark investment accounts as Retirement on Accounts (0)"),
+            screen.contains("Mark investment accounts as Retirement on the Accounts screen."),
             "{screen}"
         );
     }
@@ -379,7 +460,12 @@ mod tests {
         app.reload().unwrap();
         press(&mut app, KeyCode::Char('8'));
         let screen = drawn(&mut app);
-        assert!(screen.contains("Press e to set a birth date"), "{screen}");
+        assert!(
+            screen.contains("Set a birth date on the Retirement screen."),
+            "{screen}"
+        );
+        press(&mut app, KeyCode::Char('v'));
+        let screen = drawn(&mut app);
         assert!(
             screen.contains("By 35"),
             "with no age every milestone is drawn:\n{screen}"
@@ -387,57 +473,55 @@ mod tests {
     }
 
     #[test]
-    fn with_no_salary_the_multiples_read_as_absent_and_the_prompt_asks_for_one() {
+    fn with_no_plan_the_screen_asks_for_one() {
         let mut app = retirement_app();
-        setting::clear(&app.db, key::ANNUAL_SALARY).unwrap();
+        retirement_plan::clear(&app.db).unwrap();
         app.reload().unwrap();
         press(&mut app, KeyCode::Char('8'));
         let screen = drawn(&mut app);
-        assert!(screen.contains("Press e to set a salary"), "{screen}");
-        assert!(!screen.contains("3.30×"), "{screen}");
-    }
-
-    #[test]
-    fn e_saves_a_salary_and_the_multiple_moves_with_it() {
-        let mut app = retirement_app();
-        press(&mut app, KeyCode::Char('8'));
-        press(&mut app, KeyCode::Char('e'));
-        ctrl_press(&mut app, 'u');
-        type_str(&mut app, "110000");
-        press(&mut app, KeyCode::Enter);
-        assert!(app.modal.is_none(), "the form stayed open: {}", app.status);
-        assert_eq!(
-            setting::get(&app.db, key::ANNUAL_SALARY).unwrap(),
-            Some(Cents::from_dollars(110_000))
+        assert!(
+            screen.contains("Enter a spending plan on the Retirement screen."),
+            "{screen}"
         );
-        // 330,000 / 110,000 = 3.00×.
-        assert!(drawn(&mut app).contains("3.00×"));
     }
 
     #[test]
-    fn an_emptied_salary_clears_the_setting() {
+    fn e_edits_the_plan_and_leaves_the_rest_of_it() {
         let mut app = retirement_app();
         press(&mut app, KeyCode::Char('8'));
         press(&mut app, KeyCode::Char('e'));
+        press(&mut app, KeyCode::Tab);
         ctrl_press(&mut app, 'u');
+        type_str(&mut app, "41000.29");
         press(&mut app, KeyCode::Enter);
         assert!(app.modal.is_none(), "the form stayed open: {}", app.status);
-        assert_eq!(setting::get(&app.db, key::ANNUAL_SALARY).unwrap(), None);
+        assert_eq!(
+            retirement_plan::get(&app.db).unwrap(),
+            Some(retirement_plan::Plan {
+                everyday: Cents(4_100_029),
+                ..crate::test_support::retirement_plan()
+            })
+        );
     }
 
+    /// The birth date beside it is valid, and is not written without it.
     #[test]
-    fn a_salary_of_nothing_is_refused_and_the_form_stays_open() {
+    fn a_plan_with_a_field_emptied_is_refused_and_the_form_stays_open() {
         let mut app = retirement_app();
         press(&mut app, KeyCode::Char('8'));
         press(&mut app, KeyCode::Char('e'));
+        press(&mut app, KeyCode::Tab);
         ctrl_press(&mut app, 'u');
-        type_str(&mut app, "0");
         press(&mut app, KeyCode::Enter);
-        assert!(app.modal.is_some(), "a zero salary was accepted");
-        assert!(!app.status.is_empty(), "the refusal said nothing");
+        assert!(app.modal.is_some(), "half a plan was accepted");
+        assert!(
+            app.status.contains("Living costs is blank"),
+            "{}",
+            app.status
+        );
         assert_eq!(
-            setting::get(&app.db, key::ANNUAL_SALARY).unwrap(),
-            Some(Cents::from_dollars(100_000))
+            retirement_plan::get(&app.db).unwrap(),
+            Some(crate::test_support::retirement_plan())
         );
     }
 
@@ -446,7 +530,6 @@ mod tests {
         let mut app = retirement_app();
         press(&mut app, KeyCode::Char('8'));
         press(&mut app, KeyCode::Char('e'));
-        press(&mut app, KeyCode::Tab);
         ctrl_press(&mut app, 'u');
         let birth = today().with_year(today().year() - 41).unwrap();
         type_str(&mut app, &birth.format("%Y-%m-%d").to_string());
@@ -456,27 +539,21 @@ mod tests {
         assert!(drawn(&mut app).contains("Age 41"));
     }
 
-    /// 37's target is $340,000 and its tax-free band starts at 11.0%, and
-    /// nothing here is held tax-free: 11% of $340,000, in the box and on the
-    /// Now row alike.
+    /// 37 asks for 11% of the $330,000 held and none of it is tax-free, in
+    /// the box and on the Now row alike; 45 asks for 15% of the same.
     #[test]
-    fn a_short_tax_free_standing_names_the_dollars_of_the_target() {
+    fn a_short_tax_free_standing_is_measured_against_what_is_held() {
         let mut app = retirement_app();
-        press(&mut app, KeyCode::Char('8'));
+        open_savings(&mut app);
         let screen = drawn(&mut app);
-        assert!(screen.contains("Short $37,400"), "{screen}");
-        let now = screen.lines().find(|l| l.contains("Now (37)")).unwrap();
-        assert!(now.contains("$37,400"), "the Now row disagrees: {now}");
-        assert!(screen.contains("$400K – $450K"), "{screen}");
-        // Tenths in the standing and the milestones.
+        assert!(screen.contains("Short $36,300"), "{screen}");
         assert!(screen.contains("0.0%"), "{screen}");
-        assert!(screen.contains("11.0 – 12.0%"), "{screen}");
-        assert!(screen.contains("12.5 – 15.0%"), "{screen}");
-
-        // Each milestone's shortfall against today's $330,000 -- 45 asks
-        // $500,000, and 15% of that, $75,000, tax-free.
-        let by_45 = screen.lines().find(|l| l.contains("By 45")).unwrap();
-        assert!(by_45.contains("$170,000"), "{by_45}");
-        assert!(by_45.contains("$75,000"), "{by_45}");
+        for (age, band, short) in [
+            ("Now (37)", "11.0 – 12.0%", "$36,300"),
+            ("By 45", "15.0 – 20.0%", "$49,500"),
+        ] {
+            let row = screen.lines().find(|l| l.contains(age)).unwrap();
+            assert!(row.contains(band) && row.contains(short), "{row}");
+        }
     }
 }

@@ -174,22 +174,6 @@
     return wrap;
   }
 
-  function pick(b) {
-    var wrap = el("div");
-    var label = dropdown(b.label, b.options.map(function (o, i) {
-      return [o[0], i];
-    }), b.opens, draw);
-    var shown = el("div");
-    function draw() {
-      shown.textContent = "";
-      shown.appendChild(block(b.options[+label.lastChild.value][1]));
-    }
-    draw();
-    wrap.appendChild(label);
-    wrap.appendChild(shown);
-    return wrap;
-  }
-
   function bar(b) {
     var track = el("div", "bar");
     b.segments.forEach(function (s) {
@@ -363,8 +347,6 @@
         return table(b.class, b.head, b.rows);
       case "Ledger":
         return ledger(b);
-      case "Pick":
-        return pick(b);
       case "Bar":
         return bar(b);
       case "Chart":

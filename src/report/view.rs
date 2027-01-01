@@ -89,23 +89,15 @@ pub enum Block {
         opens: Option<String>,
         empty: Option<String>,
     },
-    /// One of several blocks, chosen by a dropdown; each option is its label
-    /// and what it shows. `opens` is the index of the one shown first.
-    Pick {
-        label: &'static str,
-        options: Vec<(String, Block)>,
-        opens: usize,
-    },
     /// Segments are `(width %, palette::CLASSES index)`; the summary rows
     /// above the bar wear the same index as a `c{n}` class.
     Bar {
         segments: Vec<(String, usize)>,
     },
     /// `svg` is the whole `<svg>` element, built in Rust, its lines colored
-    /// by class. A legend
-    /// entry is an account ([`Cell::Account`]) or the Total line
-    /// (`Cell::Toned("Total", "total")`). `hover` is one entry per month
-    /// drawn, in month order, for the script's readout.
+    /// by class. A legend entry is an account ([`Cell::Account`]) or a line
+    /// named with its class (`Cell::Toned("Total", "total")`). `hover` is one
+    /// entry per month or age drawn, in order, for the script's readout.
     Chart {
         title: String,
         svg: String,
@@ -114,7 +106,7 @@ pub enum Block {
     },
 }
 
-/// One month of a chart's readout: where it sits across the SVG's
+/// One month, or one age, of a chart's readout: where it sits across the SVG's
 /// `viewBox`, its label, and every line with a point there as
 /// `(legend index, height in the viewBox, figure)`. The script snaps the
 /// pointer to the nearest `x` and draws the rest as given.

@@ -20,6 +20,30 @@ use crate::plan_line::{Line, Names};
 
 pub use jluszcz_finance_utils::testing::day;
 
+/// A retirement plan in round invented figures.
+pub fn retirement_plan() -> db::retirement_plan::Plan {
+    use crate::money::Cents;
+    use crate::rate::BasisPoints;
+    db::retirement_plan::Plan {
+        everyday: Cents::from_dollars(40_000),
+        mortgage: Cents::from_dollars(12_000),
+        mortgage_end_age: 62,
+        health_pre65: Cents::from_dollars(6_000),
+        health_65plus: Cents::from_dollars(4_000),
+        health_growth: BasisPoints(100),
+        social_security: Cents::from_dollars(20_000),
+        social_security_age: 68,
+        tax_rate: BasisPoints(1_000),
+        savings_outside: Cents::from_dollars(10_000),
+        savings_401k: Cents::from_dollars(20_000),
+        return_working: BasisPoints(400),
+        return_retired: BasisPoints(200),
+        plan_through_age: 90,
+        target_age: 60,
+        price_year: 2026,
+    }
+}
+
 /// The name `AGENTS.md`'s fixture vocabulary pairs with a code, by kind.
 ///
 /// The pairing is stated once here rather than at each fixture, because a

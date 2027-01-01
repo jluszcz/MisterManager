@@ -28,7 +28,7 @@ item and named here, never restated.
 | `F` | narrow to the rows `f` has marked, on Savings |
 | `r` | reconcile the ledgers' filtered account against a statement |
 | `[` / `]` | step a month: the filter a screen narrows by, or the date a field holds |
-| `←` / `→` | move the caret in a text field, step a date a day, or cycle the focused selector; on a screen, the Overview's scrub, the Planning Split block's profile and Retirement's withdrawal rate |
+| `←` / `→` | move the caret in a text field, step a date a day, or cycle the focused selector; on a screen, the Overview's scrub and the Planning Split block's profile |
 | `Shift`+`←` / `→` | the same nudge, a week at a time on a date; one choice on a selector |
 | `Shift`+`↑` / `↓` | move the selected row one place in an order kept by hand; in the goal panel, which has no such order, move between its halves |
 | `Ctrl`+a letter | edit the text under the caret, in every box in the app |
@@ -59,6 +59,7 @@ holds the split up. The divergences so far:
   and `i` on Savings (interest) is an unrelated action on another screen.
 - **`s` on Funds chooses the Fund source** — *source*. It is a setting of the screen, not of a
   holding, so `e` is not free for it, and it works with no holding and no investment account.
+- **`v` switches Retirement's view** — no relative elsewhere; `Tab` is a filter or a field.
 - **`{`/`}` step the end of Retirement's chart window** where `[`/`]` step its start — the month keys
   shifted for the window's other edge. **`w` types both edges**; `E` would read as the full form of
   what `e` edits rather than a second object.
@@ -553,7 +554,11 @@ or a result would expire on the frame it appeared in.
   asked only for an investment account**, on both forms, because the schema refuses that row
   without one and a mis-pick must be correctable. The `Savings` field is the one thing on the screen
   an import reads. `AccountForm::fields` says which fields show for which kind.
-- **Retirement's chart window, withdrawal rate and `Total` lines are view state over
+- **Retirement is the report's tab in two views, `v` between them**: the plan, then the savings behind
+  it. Section names, labels and column heads match the page's, most of them read from
+  `crate::spending_plan`; a section added to either belongs on both. The page lists the
+  Assumptions, which here are the `e` form. The view and the target age `←`/`→` step are view state; `e` edits the stored age.
+- **Retirement's chart window and `Total` lines are view state over
   `balance_history::Charts`**, which the report draws too; the screen decides only glyphs and the
   window. A `Total` line is drawn in the terminal's own foreground, since black vanishes on a dark
   theme.

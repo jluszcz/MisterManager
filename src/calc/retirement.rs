@@ -1,11 +1,9 @@
-//! Where retirement savings should stand at an age: a multiple of salary, and
-//! the share of it held tax-free; and the rates a year's withdrawal from it is
-//! stated at.
+//! The share of retirement savings to hold tax-free at an age.
 //!
-//! Two anchors, the owner's: 3× and 10% by 35; 5–6× and 15–20% by 45. Every
-//! other age is read off straight lines through them -- one for each end of
-//! each band -- extended past both anchors and floored at zero. No database;
-//! `crate::retirement` is what reads one.
+//! Two anchors, the owner's: 10% by 35; 15–20% by 45. Every other age is read
+//! off straight lines through them -- one for each end of the band -- extended
+//! past both anchors and floored at zero. No database; `crate::retirement` is
+//! what reads one.
 
 use crate::money::Cents;
 use crate::rate::BasisPoints;
@@ -45,41 +43,6 @@ pub fn compact(cents: Cents) -> String {
     }
 }
 
-/// The shares of retirement savings a year's withdrawal may be stated at, in
-/// the order a toggle walks them.
-pub const WITHDRAWAL_RATES: [BasisPoints; 5] = [
-    BasisPoints(300),
-    BasisPoints(350),
-    BasisPoints(400),
-    BasisPoints(450),
-    BasisPoints(500),
-];
-
-/// The one of [`WITHDRAWAL_RATES`] both mediums open on.
-pub const DEFAULT_WITHDRAWAL_RATE: BasisPoints = BasisPoints(400);
-
-/// A multiple of salary in hundredths: `Multiple(340)` is 3.40×.
-#[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Debug, Default)]
-pub struct Multiple(pub i64);
-
-impl Multiple {
-    pub fn of(self, salary: Cents) -> Cents {
-        Cents(salary.0 * self.0 / 100)
-    }
-
-    /// `None` for a salary at or under zero -- a multiple of nothing is not a
-    /// figure, and a negative one would read as savings running backwards.
-    pub fn between(saved: Cents, salary: Cents) -> Option<Multiple> {
-        (salary.0 > 0).then(|| Multiple(saved.0 * 100 / salary.0))
-    }
-}
-
-impl fmt::Display for Multiple {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}.{:02}×", self.0 / 100, self.0 % 100)
-    }
-}
-
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub struct Band<T> {
     pub low: T,
@@ -98,20 +61,6 @@ impl<T> Band<T> {
 /// On the type rather than beside a screen, for `BasisPoints`' reason: the
 /// screen and the report both print a band, and two spellings of one target
 /// would read as two targets.
-impl fmt::Display for Band<Multiple> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self.low == self.high {
-            true => write!(f, "{}", self.low),
-            false => write!(
-                f,
-                "{}{BAND_DASH}{}",
-                self.low.to_string().trim_end_matches('×'),
-                self.high
-            ),
-        }
-    }
-}
-
 impl fmt::Display for Band<BasisPoints> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self.low == self.high {
@@ -173,10 +122,6 @@ fn band(first: (i64, i64), second: (i64, i64), age: i64) -> Band<i64> {
     }
 }
 
-pub fn saved_band(age: i64) -> Band<Multiple> {
-    band((300, 300), (500, 600), age).map(Multiple)
-}
-
 pub fn tax_free_band(age: i64) -> Band<BasisPoints> {
     band((1_000, 1_000), (1_500, 2_000), age).map(BasisPoints)
 }
@@ -187,20 +132,6 @@ mod tests {
 
     #[test]
     fn both_anchors_reproduce_exactly() {
-        assert_eq!(
-            saved_band(35),
-            Band {
-                low: Multiple(300),
-                high: Multiple(300)
-            }
-        );
-        assert_eq!(
-            saved_band(45),
-            Band {
-                low: Multiple(500),
-                high: Multiple(600)
-            }
-        );
         assert_eq!(
             tax_free_band(35),
             Band {
@@ -218,14 +149,7 @@ mod tests {
     }
 
     #[test]
-    fn forty_is_halfway_between_the_anchors_on_both_lines() {
-        assert_eq!(
-            saved_band(40),
-            Band {
-                low: Multiple(400),
-                high: Multiple(450)
-            }
-        );
+    fn forty_is_halfway_between_the_anchors() {
         assert_eq!(
             tax_free_band(40),
             Band {
@@ -237,13 +161,6 @@ mod tests {
 
     #[test]
     fn past_the_second_anchor_the_lines_carry_on() {
-        assert_eq!(
-            saved_band(55),
-            Band {
-                low: Multiple(700),
-                high: Multiple(900)
-            }
-        );
         assert_eq!(
             tax_free_band(55),
             Band {
@@ -258,13 +175,6 @@ mod tests {
     #[test]
     fn under_the_first_anchor_the_band_is_still_low_then_high() {
         assert_eq!(
-            saved_band(30),
-            Band {
-                low: Multiple(150),
-                high: Multiple(200)
-            }
-        );
-        assert_eq!(
             tax_free_band(30),
             Band {
                 low: BasisPoints(500),
@@ -275,13 +185,6 @@ mod tests {
 
     #[test]
     fn a_line_extended_far_enough_back_floors_at_zero() {
-        assert_eq!(
-            saved_band(20),
-            Band {
-                low: Multiple(0),
-                high: Multiple(0)
-            }
-        );
         assert_eq!(
             tax_free_band(20),
             Band {
@@ -303,30 +206,13 @@ mod tests {
     /// 35's band has no width, so there is nothing to be on track *within*.
     #[test]
     fn meeting_a_band_with_no_width_is_ahead_never_on_track() {
-        let band = saved_band(35);
-        assert_eq!(status(Multiple(300), band), Status::Ahead);
-        assert_eq!(status(Multiple(299), band), Status::Short);
-    }
-
-    #[test]
-    fn a_multiple_is_floored_to_a_hundredth_and_needs_a_positive_salary() {
-        let salary = Cents::from_dollars(100_000);
-        assert_eq!(
-            Multiple::between(Cents::from_dollars(339_999), salary),
-            Some(Multiple(339))
-        );
-        assert_eq!(Multiple::between(Cents::from_dollars(1), Cents::ZERO), None);
-        assert_eq!(
-            Multiple::between(Cents::from_dollars(1), Cents::from_dollars(-5)),
-            None
-        );
-        assert_eq!(Multiple(340).of(salary), Cents::from_dollars(340_000));
+        let band = tax_free_band(35);
+        assert_eq!(status(BasisPoints(1_000), band), Status::Ahead);
+        assert_eq!(status(BasisPoints(999), band), Status::Short);
     }
 
     #[test]
     fn a_band_prints_one_figure_when_it_has_no_width_and_a_range_otherwise() {
-        assert_eq!(saved_band(35).to_string(), "3.00×");
-        assert_eq!(saved_band(40).to_string(), "4.00 – 4.50×");
         assert_eq!(tax_free_band(35).to_string(), "10.0%");
         assert_eq!(tax_free_band(40).to_string(), "12.5 – 15.0%");
     }

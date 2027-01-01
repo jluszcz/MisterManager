@@ -140,11 +140,12 @@ Layered, and the layering is enforced by module privacy rather than convention.
   `import` feature, so a default build compiles no spreadsheet parser), `reqwest`/`tokio`/`jluszcz_rust_utils` in
   `src/mix/sec.rs`, `ratatui`/`crossterm` in `src/tui/`, and `serde` in `src/config.rs`, `src/mix/sec.rs` and
   `src/report/view.rs`.
-- **`Cents(i64)` is the only money type; there are no floats anywhere in the crate.** `Percent` (/100) and
+- **`Cents(i64)` is the only money type, and no stored figure is a float.** The one exception is the
+  retirement projection, in `f64` in `crate::spending_plan`, rounded as it is drawn. `Percent` (/100) and
   `BasisPoints` (/10,000) are distinct types, and each prints itself, so two screens cannot render one share two
   ways.
 - **Anything both the TUI and the report draw is computed once, "in neither medium"** — `overview`, `savings`,
-  `plan_rows`, `allocation`, `retirement`, `balance_history` — and each medium only spells it. The same goes for
+  `plan_rows`, `allocation`, `retirement`, `spending_plan`, `balance_history` — and each medium only spells it. The same goes for
   colour (`palette`), descriptions (`description`) and fund names (`fund_label`). A second reader of a rule means
   moving the rule there, not copying it.
 - `calc` is pure: no database.
@@ -241,8 +242,8 @@ the code. The same rule governs each module `AGENTS.md` against the code beneath
   (losing the paycheck flag would move the waterfall's excess), `split_profile`,
   `split` (a goal it lands in is recreated, so the import finds that again by name or makes the split
   a withdrawal and says so), `split_share`, `holding`,
-  `fund_mix`, `holding_snapshot`. `setting` is cleared, so `mm import` carries across by hand the
-  keys the sheet does not hold (`Source`, `INVESTMENT_ACCOUNT`, `ANNUAL_SALARY`, the gate priority
+  `fund_mix`, `holding_snapshot`, `retirement_plan`. `setting` is cleared, so `mm import` carries across by hand the
+  keys the sheet does not hold (`Source`, `INVESTMENT_ACCOUNT`, the gate priority
   and names). `balance_snapshot` is cleared although the import never writes it, because every figure
   in it was read off the ledger the replace throws away; `mm import` re-takes it.
 - **`goal.favorite`, `goal.floating` and `goal.note` are the owner's, and a `--replace` loses all

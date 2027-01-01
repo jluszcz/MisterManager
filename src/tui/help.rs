@@ -152,6 +152,9 @@ pub(super) enum Topic {
     RecurringTxns,
     RecurringGoals,
     Accounts,
+    /// Retirement's first view, the spending plan.
+    RetirementPlan,
+    /// Its second, the savings behind the plan.
     Retirement,
     /// `/` on either ledger.
     LedgerSearch,
@@ -515,12 +518,32 @@ const ACCOUNTS: [Entry; 5] = [
 ];
 
 /// What `e` on Retirement edits -- and, on a build with an importer, which of
-/// the two an `mm import --replace` takes back: the birth date is `Constants!K2`,
-/// where the salary is on no sheet and is carried across.
+/// it an `mm import --replace` takes back: the birth date is `Constants!K2`,
+/// where the plan is on no sheet.
 #[cfg(feature = "import")]
-const RETIREMENT_EDIT: &str = "Edit the salary the savings are a multiple of, and the birth date the age comes from. The birth date also sets the Funds screen's target, and mm import --replace takes it back from the workbook; the salary survives.";
+const RETIREMENT_EDIT: &str = "Edit the birth date the age comes from, and the plan's assumptions, in a year's amounts. The birth date also sets the Funds screen's target, and mm import --replace takes it back from the workbook; the plan survives.";
 #[cfg(not(feature = "import"))]
-const RETIREMENT_EDIT: &str = "Edit the salary the savings are a multiple of, and the birth date the age comes from. The birth date is also what the Funds screen's target is set by.";
+const RETIREMENT_EDIT: &str = "Edit the birth date the age comes from, and the plan's assumptions, in a year's amounts. The birth date is also what the Funds screen's target is set by.";
+
+/// `Esc` follows the keys it undoes, as in [`RETIREMENT`].
+const RETIREMENT_PLAN: [Entry; 4] = [
+    Entry {
+        key: "←/→",
+        label: Label::Own("target age"),
+        detail: "Read the plan against retiring a year earlier or later. View state only: 'e' changes the age it opens on.",
+    },
+    filter_entry(CLEAR_FILTER, "Go back to the plan's own target age."),
+    Entry {
+        key: "v",
+        label: Label::Own("savings"),
+        detail: "Show the savings behind the plan: the tax-free share, the accounts and their history.",
+    },
+    Entry {
+        key: "e",
+        label: Label::Own("edit"),
+        detail: RETIREMENT_EDIT,
+    },
+];
 
 /// The window's three keys lead, and `Esc` follows them rather than leading
 /// as a filter, for the Overview's reason: it undoes the keys before it. `[ ]`
@@ -549,14 +572,14 @@ const RETIREMENT: [Entry; 6] = [
         "Draw the charts across the whole history again.",
     ),
     Entry {
+        key: "v",
+        label: Label::Own("plan"),
+        detail: "Show the spending plan: when savings cover it, and what a target age needs.",
+    },
+    Entry {
         key: "e",
         label: Label::Own("edit"),
         detail: RETIREMENT_EDIT,
-    },
-    Entry {
-        key: "←/→",
-        label: Label::Own("rate"),
-        detail: "Change the rate a year's withdrawal is stated at: 3.0% to 5.0% of what is saved, in half points, before tax. View state only: restarting shows 4.0% again.",
     },
 ];
 
@@ -1095,6 +1118,7 @@ impl Topic {
             Topic::RecurringTxns => &RECURRING_TXNS,
             Topic::RecurringGoals => &RECURRING_GOALS,
             Topic::Accounts => &ACCOUNTS,
+            Topic::RetirementPlan => &RETIREMENT_PLAN,
             Topic::Retirement => &RETIREMENT,
             Topic::LedgerSearch
             | Topic::SavingsSearch
@@ -1130,7 +1154,8 @@ impl Topic {
             Topic::RecurringTxns => "Recurring Transactions",
             Topic::RecurringGoals => "Recurring Goals",
             Topic::Accounts => "Accounts",
-            Topic::Retirement => "Retirement",
+            Topic::RetirementPlan => "Retirement: the plan",
+            Topic::Retirement => "Retirement: the savings",
             Topic::LedgerSearch => "Ledger search",
             Topic::SavingsSearch => "Savings search",
             Topic::FundsSearch => "Funds search",
@@ -1179,6 +1204,7 @@ impl Topic {
             | Topic::RecurringTxns
             | Topic::RecurringGoals
             | Topic::Accounts
+            | Topic::RetirementPlan
             | Topic::Retirement => true,
             Topic::LedgerSearch
             | Topic::SavingsSearch
@@ -1233,6 +1259,7 @@ impl Topic {
             | Topic::RecurringTxns
             | Topic::RecurringGoals
             | Topic::Accounts
+            | Topic::RetirementPlan
             | Topic::Retirement
             | Topic::Worksheet
             | Topic::Picker
@@ -1281,6 +1308,7 @@ impl Topic {
             | Topic::RecurringTxns
             | Topic::RecurringGoals
             | Topic::Accounts
+            | Topic::RetirementPlan
             | Topic::Retirement
             | Topic::Picker
             | Topic::Destination
@@ -1516,7 +1544,7 @@ mod tests {
 
     /// Every topic there is. `SCREENS` stays separate because only those nine
     /// join a footer.
-    const ALL: [Topic; 29] = [
+    const ALL: [Topic; 30] = [
         Topic::Overview,
         Topic::Ledger,
         Topic::Savings,
@@ -1525,6 +1553,7 @@ mod tests {
         Topic::RecurringTxns,
         Topic::RecurringGoals,
         Topic::Accounts,
+        Topic::RetirementPlan,
         Topic::Retirement,
         Topic::LedgerSearch,
         Topic::SavingsSearch,
@@ -1651,7 +1680,10 @@ mod tests {
         let scrub_clear = format!("{} {}", CLEAR_FILTER.key, CLEAR_FILTER.word);
         for topic in SCREENS {
             let mut items = footer_items(&[topic.keys()]);
-            if matches!(topic, Topic::Overview | Topic::Retirement) {
+            if matches!(
+                topic,
+                Topic::Overview | Topic::RetirementPlan | Topic::Retirement
+            ) {
                 items.retain(|item| *item != scrub_clear);
             }
             let places: Vec<Option<usize>> = items
@@ -1686,7 +1718,7 @@ mod tests {
 
     /// Every screen topic, so a new one must be added to the footer
     /// assertions below.
-    const SCREENS: [Topic; 9] = [
+    const SCREENS: [Topic; 10] = [
         Topic::Overview,
         Topic::Ledger,
         Topic::Savings,
@@ -1695,6 +1727,7 @@ mod tests {
         Topic::RecurringTxns,
         Topic::RecurringGoals,
         Topic::Accounts,
+        Topic::RetirementPlan,
         Topic::Retirement,
     ];
 
@@ -1733,8 +1766,12 @@ mod tests {
             "a add · e edit · c archive · ⇧↑↓ move"
         );
         assert_eq!(
+            Topic::RetirementPlan.footer(),
+            "←/→ target age · Esc clear · v savings · e edit"
+        );
+        assert_eq!(
             Topic::Retirement.footer(),
-            "[ ] graph start · { } graph end · w graph window · Esc clear · e edit · ←/→ rate"
+            "[ ] graph start · { } graph end · w graph window · Esc clear · v plan · e edit"
         );
     }
 
