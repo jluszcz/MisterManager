@@ -205,7 +205,8 @@ mod tests {
         let range: SheetRange = Range::from_sparse(vec![
             Cell::new((0, 0), Data::Empty),
             Cell::new((1, 1), Data::Float(2.5)),
-        ]);
+        ])
+        .unwrap();
 
         assert_eq!(at(&range, 1, 1), Data::Float(2.5));
         assert_eq!(at(&range, 0, 0), Data::Empty);

@@ -574,7 +574,8 @@ mod tests {
             cell(10, 8, Data::String("stray note".into())),
             cell(10, 9, Data::Float(999.0)),
             cell(10, 10, Data::Float(999.0)),
-        ]);
+        ])
+        .unwrap();
 
         let rows = bucket_rows(&range).unwrap();
         let names: Vec<&str> = rows.iter().map(|r| r.name.as_str()).collect();
@@ -601,7 +602,8 @@ mod tests {
             cell(6, 8, Data::String("Beta".into())),
             // Row 7 has a name and a target, but no current value.
             cell(6, 10, Data::Float(75.0)),
-        ]);
+        ])
+        .unwrap();
 
         let err = bucket_rows(&range).unwrap_err();
         let text = err.to_string();
