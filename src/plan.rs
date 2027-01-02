@@ -65,7 +65,7 @@ pub fn toggle_gate(db: &Db, gate: Gate) -> Result<bool> {
 /// Point a gate at a goal. One switched off comes back on, since the switch is
 /// for the goal it was set over; choosing that same goal keeps it.
 ///
-/// Coming back on is refused for a goal that cannot be priced, for
+/// A gate left on is refused a goal that cannot be priced, for
 /// [`toggle_gate`]'s reason.
 pub fn point_gate(db: &Db, gate: Gate, goal: GoalId) -> Result<()> {
     db.transaction(|db| {
@@ -73,9 +73,18 @@ pub fn point_gate(db: &Db, gate: Gate, goal: GoalId) -> Result<()> {
         setting::set(db, gate.key(), goal)?;
         if back_on {
             gate.set_off(db, false)?;
-            gate_state(db, gate)?;
         }
+        gate_state(db, gate)?;
         Ok(())
+    })
+}
+
+/// Leave a gate naming no goal. Its switch goes too, since the switch is for
+/// the goal it was set over.
+pub fn clear_gate(db: &Db, gate: Gate) -> Result<()> {
+    db.transaction(|db| {
+        setting::clear(db, gate.key())?;
+        gate.set_off(db, false)
     })
 }
 
@@ -647,6 +656,15 @@ mod tests {
             setting::get(&db, Gate::Roth.key()).unwrap(),
             Some(GoalId(999))
         );
+    }
+
+    #[test]
+    fn a_gate_that_is_on_is_not_pointed_at_a_goal_that_cannot_be_priced() {
+        let db = db::open_in_memory().unwrap();
+        let unpriced = roth_gate_over(&db, true);
+        setting::clear(&db, Gate::Roth.key()).unwrap();
+        assert!(point_gate(&db, Gate::Roth, unpriced).is_err());
+        assert_eq!(setting::get(&db, Gate::Roth.key()).unwrap(), None);
     }
 
     #[test]

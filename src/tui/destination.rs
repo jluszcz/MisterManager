@@ -320,7 +320,7 @@ pub(super) fn render(frame: &mut Frame, chooser: &Chooser) -> Viewport {
         .map(|choice| match choice {
             Choice::Unset => Row::new(vec![
                 Cell::from(match chooser.line().gate() {
-                    Some(_) => "— off: the gate draws nothing —",
+                    Some(_) => "— none: the gate draws nothing —",
                     None => "— withdrawal: leaves the tracked system —",
                 }),
                 Cell::from(""),

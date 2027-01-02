@@ -573,18 +573,16 @@ impl App {
         };
         let status = match chosen {
             None => return self.nothing_selected(),
-            Some(destination::Choice::Unset) => {
-                point_at(None)?;
-                match line.gate() {
-                    Some(gate) => {
-                        // The switch is for the goal it was set over: left
-                        // behind, it would hold the next one off.
-                        gate.set_off(&self.db, false)?;
-                        format!("{} gate off", names.drawn(line))
-                    }
-                    None => format!("{} now leaves the tracked system", names.drawn(line)),
+            Some(destination::Choice::Unset) => match line.gate() {
+                Some(gate) => {
+                    plan::clear_gate(&self.db, gate)?;
+                    format!("{} gate has no goal", names.drawn(line))
                 }
-            }
+                None => {
+                    point_at(None)?;
+                    format!("{} now leaves the tracked system", names.drawn(line))
+                }
+            },
             Some(destination::Choice::Account { id, name, .. }) => {
                 point_at_account(id)?;
                 format!("{} → {}", names.drawn(line), crate::demo::text(&name))
@@ -2951,7 +2949,7 @@ mod tests {
         let mut app = planning_app();
         cursor_to_gate(&mut app, Gate::Roth);
         press(&mut app, KeyCode::Char('e'));
-        assert_eq!(choices(&app), Some(2), "Roth IRA and off");
+        assert_eq!(choices(&app), Some(2), "Roth IRA and none");
 
         press(&mut app, KeyCode::Esc);
         let open = goal::all_with_balances(&app.db).unwrap().len();
@@ -2970,7 +2968,7 @@ mod tests {
         for c in "Lego".chars() {
             press(&mut app, KeyCode::Char(c));
         }
-        assert_eq!(choices(&app), Some(2), "Lego and off");
+        assert_eq!(choices(&app), Some(2), "Lego and none");
     }
 
     #[test]
@@ -3017,7 +3015,7 @@ mod tests {
     }
 
     #[test]
-    fn the_unset_choice_switches_a_gate_off() {
+    fn the_unset_choice_leaves_a_gate_no_goal() {
         let mut app = planning_app();
         cursor_to_gate(&mut app, Gate::Roth);
         press(&mut app, KeyCode::Char('e'));

@@ -198,6 +198,8 @@ fn import_from(
             setting::set(db, key::INVESTMENT_ACCOUNT, id)?;
         }
         gate_names.store(db)?;
+        // The switch stays with the gate, as its name does, whichever goal the
+        // sheet gives it: coming back on unasked would move a payday's money.
         for gate in gates_off {
             gate.set_off(db, true)?;
         }
