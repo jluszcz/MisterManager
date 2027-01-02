@@ -86,7 +86,8 @@ impl Progress {
 /// What a gate finds at the goal it names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum GateState {
-    /// The gate names no goal, which is how one is switched off.
+    /// The gate names no goal, or the owner has switched it off. It draws
+    /// nothing, as one whose goal is met does.
     #[default]
     Off,
     /// The gate names a goal that has ended. Nothing is drawn for it, and

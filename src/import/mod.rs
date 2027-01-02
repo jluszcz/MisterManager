@@ -156,9 +156,16 @@ fn import_from(
         // The Accounts screen's third such setting, carried across for the
         // same reason and with the same tolerance: a stale id reads as unset.
         let investment = setting::get(db, key::INVESTMENT_ACCOUNT)?;
-        // And the gates' order and names, which the sheet states nowhere.
+        // And the gates' order, names and switches, which the sheet states
+        // nowhere.
         let priority = setting::get(db, gate::PRIORITY)?;
         let gate_names = gate::Names::load(db)?;
+        let mut gates_off = Vec::new();
+        for gate in gate::Gate::ALL {
+            if gate.is_off(db)? {
+                gates_off.push(gate);
+            }
+        }
 
         // The sheet has a say in the splits only while nothing has been
         // imported, and then only over the list it was written for. Read
@@ -191,6 +198,11 @@ fn import_from(
             setting::set(db, key::INVESTMENT_ACCOUNT, id)?;
         }
         gate_names.store(db)?;
+        // The switch stays with the gate, as its name does, whichever goal the
+        // sheet gives it: coming back on unasked would move a payday's money.
+        for gate in gates_off {
+            gate.set_off(db, true)?;
+        }
         if let Some(priority) = priority {
             setting::set(db, gate::PRIORITY, priority)?;
         }
@@ -1693,15 +1705,18 @@ mod tests {
     }
 
     #[test]
-    fn a_replace_keeps_the_gates_priority_and_names() {
+    fn a_replace_keeps_the_gates_priority_names_and_switches() {
         let order = gate::Priority::default().moved(gate::Gate::Roth, 0);
         for db in replaced_after(|db| {
             setting::set(db, gate::PRIORITY, order).unwrap();
             gate::rename(db, gate::Gate::Roth, "Nest Egg").unwrap();
+            gate::Gate::Roth.set_off(db, true).unwrap();
         }) {
             assert_eq!(setting::get(&db, gate::PRIORITY).unwrap(), Some(order));
             let names = gate::Names::load(&db).unwrap();
             assert_eq!(names.of(gate::Gate::Roth), "Nest Egg");
+            assert!(gate::Gate::Roth.is_off(&db).unwrap());
+            assert!(!gate::Gate::EmergencyFund.is_off(&db).unwrap());
             assert_eq!(
                 names.of(gate::Gate::EmergencyFund),
                 gate::Gate::EmergencyFund.label()

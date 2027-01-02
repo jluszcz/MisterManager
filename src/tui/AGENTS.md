@@ -28,7 +28,7 @@ item and named here, never restated.
 | `F` | narrow to the rows `f` has marked, on Savings |
 | `r` | reconcile the ledgers' filtered account against a statement |
 | `[` / `]` | step a month: the filter a screen narrows by, or the date a field holds |
-| `←` / `→` | move the caret in a text field, step a date a day, or cycle the focused selector; on a screen, the Overview's scrub and the Planning Split block's profile |
+| `←` / `→` | move the caret in a text field, step a date a day, or cycle the focused selector; on a screen, the Overview's scrub and the Planning Split block's profile and a gate's on/off |
 | `Shift`+`←` / `→` | the same nudge, a week at a time on a date; one choice on a selector |
 | `Shift`+`↑` / `↓` | move the selected row one place in an order kept by hand; in the goal panel, which has no such order, move between its halves |
 | `Ctrl`+a letter | edit the text under the caret, in every box in the app |

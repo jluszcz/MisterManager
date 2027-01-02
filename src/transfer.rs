@@ -1044,7 +1044,7 @@ fn closed_gates(db: &Db) -> Result<Vec<String>> {
     for gate in Gate::ALL {
         if resolve_goal(db, gate.key(), Reading::Tolerant)?.is_some_and(|g| g.closed) {
             out.push(format!(
-                "the {} gate names a closed goal: choose another, or switch it off, in the Gates \
+                "the {} gate names a closed goal: choose another, or none, in the Gates \
                  block of the Planning screen",
                 names.drawn(Line::Gate(gate))
             ));

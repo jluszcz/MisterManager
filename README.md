@@ -123,9 +123,11 @@ up to two decimals, so the split can be `10.5 / 20.5 / 69`.
 `Shift`+`↑`/`↓` moves a bill among the housing bills or among the others.
 
 A gate fills its goal before the split's shares reach their own lines, and takes no more than the
-goal still needs. The gates draw in the order shown: `Shift`+`↑`/`↓` moves one, and `e` chooses the
-goal it fills or switches it off, on a list that opens filtered to its goal's name until `Esc`
-clears it; `e` again, inside that list, renames the gate. A gate whose goal has been closed says so, and no payday is
+goal still needs. The gates draw in the order shown: `Shift`+`↑`/`↓` moves one, and `←`/`→`
+switches one off or back on: off, it draws nothing, as if its goal were met, and keeps its goal and
+its place. `e` chooses the goal it fills, or none, on a list that opens filtered to its goal's name
+until `Esc` clears it; another goal switches the gate back on. `e` again, inside that list, renames
+the gate. A gate whose goal has been closed says so, and no payday is
 written until it is pointed at another. Where a line lands works the same way: one whose goal has
 been closed stops any payday it moves money in, until it is pointed at another goal or cleared, which
 makes its money a withdrawal. A split pointed straight at the account the payday leaves from, which
