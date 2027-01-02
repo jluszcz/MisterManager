@@ -3,7 +3,8 @@
 The page is **a static shell, one JSON payload and one script**, and it is read offline on a phone.
 Almost everything below follows from those two facts: where a decision is allowed to be made, how
 owner text gets onto the page, and why the file is renamed onto its name rather than written to it.
-The shell, the minifier and the atomic write are `finance-utils`'.
+The shell and the atomic write are `finance-utils`', and the minifier it calls is `rust-utils`'
+`html::minify`.
 
 `src/tui/AGENTS.md` is the companion for the screens the page mirrors — where the two disagree
 about a figure, one of them is wrong.
@@ -81,4 +82,6 @@ about a figure, one of them is wrong.
 - **The page is minified on the way to the disk, not on the way out of `html`**, so the page-level
   tests assert against what `html` built rather than against the minifier. The minifier is aggressive,
   so `minification_keeps_the_payload_and_the_renderer` is what proves the payload still parses back
-  to the same view beside a working script.
+  to the same view beside a working script. It also strips comment lines without parsing the
+  script, so no line of `report.js` inside a multi-line template literal or block comment may start
+  with `//`; `html::minify` documents the rest of its limits.
