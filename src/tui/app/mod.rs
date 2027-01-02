@@ -862,7 +862,10 @@ impl App {
                         "f",
                         bill || target.is_some_and(|t| t.counts_as_expense_key().is_some()),
                     ),
-                    ("←/→", in_split),
+                    (
+                        "←/→",
+                        in_split || matches!(target, Some(planning_screen::Target::Gate(_))),
+                    ),
                     (
                         "⇧↑↓",
                         bill || matches!(
@@ -2839,11 +2842,14 @@ mod tests {
         press(&mut app, KeyCode::Char('5'));
         let split = crate::test_support::split_named(&app.db, "Investment");
         for (target, keys) in [
-            (Target::SplitProfile, " · d delete · ←/→ profile"),
-            (Target::Split(split), " · d delete · ←/→ profile · ⇧↑↓ move"),
-            (Target::GoalsSplit, " · ←/→ profile"),
-            (Target::GoalsOverhead, " · f expense · ←/→ profile"),
-            (Target::Gate(crate::gate::Gate::Roth), " · ⇧↑↓ move"),
+            (Target::SplitProfile, " · d delete · ←/→ switch"),
+            (Target::Split(split), " · d delete · ←/→ switch · ⇧↑↓ move"),
+            (Target::GoalsSplit, " · ←/→ switch"),
+            (Target::GoalsOverhead, " · f expense · ←/→ switch"),
+            (
+                Target::Gate(crate::gate::Gate::Roth),
+                " · ←/→ switch · ⇧↑↓ move",
+            ),
             (Target::GoalsFloor, " · f expense"),
             (Target::Buffer, ""),
         ] {

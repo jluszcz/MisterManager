@@ -174,6 +174,9 @@ A gate is its place in the priority order and nothing more: `calc` takes `GateSt
   number of splits, and knows each by its place in the list alone.
 - **A gate on a closed goal draws nothing, and `transfer::plan` refuses the payday.** The waterfall
   is still drawn, because the Gates block is where the gate is pointed elsewhere.
+- **A gate switched off reads as `GateState::Off`, the same as one naming no goal**, and its goal is
+  still claimed: like a met gate's, it is not among the goals the plug funds. A closed goal is
+  refused even under a gate that is off.
 - **A gate's line is summed first and floored once**, so separate floors don't leak a dollar out of
   the total.
 

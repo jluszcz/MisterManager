@@ -408,8 +408,8 @@ const PLANNING: [Entry; 10] = [
     },
     Entry {
         key: "←/→",
-        label: Label::Own("profile"),
-        detail: "On the Split block, switch to the previous or next split profile. The switch is live: the waterfall, the transfers t writes and the report all divide by the profile showing. A percentage edited belongs to that profile alone; the splits and their order are shared.",
+        label: Label::Own("switch"),
+        detail: "On a gate, switch it off or back on. Off, it draws nothing, as if its goal were met, and keeps the goal for when it is back on. On the Split block, switch to the previous or next split profile. The switch is live: the waterfall, the transfers t writes and the report all divide by the profile showing. A percentage edited belongs to that profile alone; the splits and their order are shared.",
     },
     Entry {
         key: "⇧↑↓",
@@ -1619,7 +1619,7 @@ mod tests {
             // Planning's focus keys belong to different rows: no one footer
             // names a split's, the gates' and the countable rows'.
             let apart: &[&[&str]] = match topic {
-                Topic::Planning => &[&["←/→", "⇧↑↓"], &["f"], &["d", "f", "←/→"]],
+                Topic::Planning => &[&["←/→", "⇧↑↓"], &["f"], &["d", "f"]],
                 _ => &[&[]],
             };
             for omit in apart {
@@ -1747,7 +1747,7 @@ mod tests {
         );
         assert_eq!(
             Topic::Planning.footer(),
-            "e edit · a add · t transfers · p pin · P unpin · Enter why · d delete · f expense · ←/→ profile · ⇧↑↓ move"
+            "e edit · a add · t transfers · p pin · P unpin · Enter why · d delete · f expense · ←/→ switch · ⇧↑↓ move"
         );
         assert_eq!(
             Topic::Funds.footer(),

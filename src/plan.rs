@@ -2,7 +2,7 @@ use crate::calc::planning::{self, GATES, GateState, PlanInputs, PlanSettings};
 use crate::calc::{Paydays, period_days};
 use crate::db::account;
 use crate::db::setting::key;
-use crate::db::{Db, bill, goal, setting, split, split_profile, txn};
+use crate::db::{Db, GoalId, bill, goal, setting, split, split_profile, txn};
 use crate::gate::{self, Gate, NAME_LIMIT, Priority};
 use crate::goal as goal_engine;
 use crate::money::Cents;
@@ -21,15 +21,62 @@ use chrono::NaiveDate;
 /// is an error rather than a silently disabled gate: the gates decide
 /// where roughly half the waterfall's money goes, and one switching itself
 /// off unnoticed is the bug this indirection exists to prevent.
+///
+/// A gate the owner switched off still has its goal looked up, so that a
+/// missing one is an error and a closed one says so: `transfer::plan` refuses
+/// a payday over a closed goal whatever the gate would draw. Its goal is not
+/// priced, since nothing is drawn for it.
 fn gate_state(db: &Db, gate: Gate) -> Result<GateState> {
     let key = gate.key();
-    match setting::get(db, key)? {
-        None => Ok(GateState::Off),
-        Some(id) if goal::get(db, id)?.is_some_and(|g| g.closed) => Ok(GateState::Closed),
-        Some(id) => goal_engine::progress(db, id)
+    let Some(id) = setting::get(db, key)? else {
+        return Ok(GateState::Off);
+    };
+    match goal::get(db, id)? {
+        Some(goal) if goal.closed => Ok(GateState::Closed),
+        Some(_) if gate.is_off(db)? => Ok(GateState::Off),
+        _ => goal_engine::progress(db, id)
             .map(GateState::Open)
             .with_context(|| format!("setting {key} = {id}")),
     }
+}
+
+/// Switch a gate off, or back on, keeping the goal it names. Returns whether
+/// it is now on.
+///
+/// Refused for a gate with no open goal, which has nothing to switch, and for
+/// one whose goal cannot be priced: with it on the whole plan would fail, and
+/// the failure replaces the screen it would be switched off from.
+pub fn toggle_gate(db: &Db, gate: Gate) -> Result<bool> {
+    db.transaction(|db| {
+        anyhow::ensure!(
+            setting::get(db, gate.key())?.is_some(),
+            "the gate has no goal — e chooses one"
+        );
+        let on = gate.is_off(db)?;
+        gate.set_off(db, !on)?;
+        anyhow::ensure!(
+            gate_state(db, gate)? != GateState::Closed,
+            "the gate's goal is closed — e chooses another"
+        );
+        Ok(on)
+    })
+}
+
+/// Point a gate at a goal. One switched off comes back on, since the switch is
+/// for the goal it was set over; choosing that same goal keeps it.
+///
+/// Coming back on is refused for a goal that cannot be priced, for
+/// [`toggle_gate`]'s reason.
+pub fn point_gate(db: &Db, gate: Gate, goal: GoalId) -> Result<()> {
+    db.transaction(|db| {
+        let back_on = gate.is_off(db)? && setting::get(db, gate.key())? != Some(goal);
+        setting::set(db, gate.key(), goal)?;
+        if back_on {
+            gate.set_off(db, false)?;
+            gate_state(db, gate)?;
+        }
+        Ok(())
+    })
 }
 
 /// The tuned constants, as stored -- each with the default the waterfall has
@@ -483,7 +530,6 @@ pub fn already_written(
 mod tests {
     use super::*;
     use crate::db;
-    use crate::db::GoalId;
     use crate::db::account::{Group, Kind};
     use crate::db::goal::NewGoal;
     use crate::test_support::{day, split_line, split_named};
@@ -535,6 +581,93 @@ mod tests {
             gate_state(&db, Gate::Roth).unwrap().shortfall(),
             Cents::from_dollars(3_500)
         );
+    }
+
+    /// An empty goal under the Roth gate, taxed with no rate on record if
+    /// `taxed`, which no plan can price.
+    fn roth_gate_over(db: &Db, taxed: bool) -> GoalId {
+        let savings = account::insert(db, "SAV", "Rainy Day", Kind::Cash, 0, None).unwrap();
+        let id = goal::insert(
+            db,
+            &NewGoal {
+                name: "Roth IRA".to_string(),
+                container_account_id: savings,
+                base_cents: Cents::from_dollars(1_000),
+                goal_date: None,
+                recurring_goal_id: None,
+                interest_eligible: true,
+                sort: 0,
+                taxed,
+                floating: false,
+                note: None,
+            },
+        )
+        .unwrap();
+        setting::set(db, Gate::Roth.key(), id).unwrap();
+        id
+    }
+
+    #[test]
+    fn a_gate_switched_off_draws_nothing_and_keeps_its_goal_for_when_it_is_back_on() {
+        let db = db::open_in_memory().unwrap();
+        let id = roth_gate_over(&db, false);
+        let on = gate_state(&db, Gate::Roth).unwrap();
+        assert_eq!(on.shortfall(), Cents::from_dollars(1_000));
+
+        assert!(!toggle_gate(&db, Gate::Roth).unwrap());
+        assert_eq!(gate_state(&db, Gate::Roth).unwrap(), GateState::Off);
+        assert_eq!(setting::get(&db, Gate::Roth.key()).unwrap(), Some(id));
+
+        assert!(toggle_gate(&db, Gate::Roth).unwrap());
+        assert_eq!(gate_state(&db, Gate::Roth).unwrap(), on);
+    }
+
+    #[test]
+    fn a_gate_whose_goal_cannot_be_priced_switches_off_and_not_back_on() {
+        let db = db::open_in_memory().unwrap();
+        roth_gate_over(&db, true);
+        assert!(gate_state(&db, Gate::Roth).is_err());
+
+        assert!(!toggle_gate(&db, Gate::Roth).unwrap());
+        assert!(toggle_gate(&db, Gate::Roth).is_err());
+        assert_eq!(gate_state(&db, Gate::Roth).unwrap(), GateState::Off);
+    }
+
+    #[test]
+    fn a_gate_switched_off_is_not_pointed_at_a_goal_that_cannot_be_priced() {
+        let db = db::open_in_memory().unwrap();
+        let unpriced = roth_gate_over(&db, true);
+        // Stands in for the goal the switch was set over, which is not read.
+        setting::set(&db, Gate::Roth.key(), GoalId(999)).unwrap();
+        Gate::Roth.set_off(&db, true).unwrap();
+
+        assert!(point_gate(&db, Gate::Roth, unpriced).is_err());
+        assert!(Gate::Roth.is_off(&db).unwrap());
+        assert_eq!(
+            setting::get(&db, Gate::Roth.key()).unwrap(),
+            Some(GoalId(999))
+        );
+    }
+
+    #[test]
+    fn a_gate_with_no_goal_or_a_closed_one_is_not_switched() {
+        let db = db::open_in_memory().unwrap();
+        assert!(toggle_gate(&db, Gate::Roth).is_err());
+        let id = roth_gate_over(&db, false);
+        goal::close(&db, id).unwrap();
+        assert!(toggle_gate(&db, Gate::Roth).is_err());
+        assert!(!Gate::Roth.is_off(&db).unwrap());
+    }
+
+    #[test]
+    fn a_gate_switched_off_over_a_goal_that_is_closed_or_gone_still_says_so() {
+        let db = db::open_in_memory().unwrap();
+        let id = roth_gate_over(&db, false);
+        toggle_gate(&db, Gate::Roth).unwrap();
+        goal::close(&db, id).unwrap();
+        assert_eq!(gate_state(&db, Gate::Roth).unwrap(), GateState::Closed);
+        setting::set(&db, Gate::Roth.key(), GoalId(999)).unwrap();
+        assert!(gate_state(&db, Gate::Roth).is_err());
     }
 
     /// A gate over a taxed goal is not satisfied until the *taxed* figure is

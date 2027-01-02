@@ -47,6 +47,11 @@ impl App {
         match key.code {
             KeyCode::Left if in_split => self.cycle_split_profile(false)?,
             KeyCode::Right if in_split => self.cycle_split_profile(true)?,
+            KeyCode::Left | KeyCode::Right => {
+                if let Some(Target::Gate(gate)) = target {
+                    self.toggle_gate(gate)?;
+                }
+            }
             KeyCode::Char('e') => self.open_value_edit()?,
             KeyCode::Char('a') if target == Some(Target::SplitProfile) => {
                 self.open_new_split_profile()
@@ -367,6 +372,14 @@ impl App {
         self.reload()
     }
 
+    /// Either arrow, as on any selector with two choices.
+    fn toggle_gate(&mut self, gate: Gate) -> Result<()> {
+        let on = plan::toggle_gate(&self.db, gate)?;
+        let name = Names::load(&self.db)?.drawn(Line::Gate(gate));
+        self.status = format!("{name} gate {}", if on { "on" } else { "off" });
+        self.reload()
+    }
+
     /// Count the selected row into the Biweekly Expenses figure, or stop
     /// counting it.
     ///
@@ -563,7 +576,12 @@ impl App {
             Some(destination::Choice::Unset) => {
                 point_at(None)?;
                 match line.gate() {
-                    Some(_) => format!("{} gate off", names.drawn(line)),
+                    Some(gate) => {
+                        // The switch is for the goal it was set over: left
+                        // behind, it would hold the next one off.
+                        gate.set_off(&self.db, false)?;
+                        format!("{} gate off", names.drawn(line))
+                    }
                     None => format!("{} now leaves the tracked system", names.drawn(line)),
                 }
             }
@@ -584,8 +602,10 @@ impl App {
                             return Ok(());
                         }
                     }
+                    plan::point_gate(&self.db, gate, id)?;
+                } else {
+                    point_at(Some(id))?;
                 }
-                point_at(Some(id))?;
                 format!("{} → {}", names.drawn(line), crate::demo::text(&name))
             }
         };
@@ -3001,10 +3021,70 @@ mod tests {
         let mut app = planning_app();
         cursor_to_gate(&mut app, Gate::Roth);
         press(&mut app, KeyCode::Char('e'));
+        Gate::Roth.set_off(&app.db, true).unwrap();
         press(&mut app, KeyCode::Down);
         press(&mut app, KeyCode::Enter);
         assert_eq!(setting::get(&app.db, Gate::Roth.key()).unwrap(), None);
+        assert!(!Gate::Roth.is_off(&app.db).unwrap());
         assert_eq!(app.planning.selected().unwrap().value, "off");
+    }
+
+    #[test]
+    fn a_gate_switched_off_comes_back_on_over_another_goal_and_not_over_its_own() {
+        let mut app = planning_app();
+        cursor_to_gate(&mut app, Gate::Roth);
+        press(&mut app, KeyCode::Left);
+        assert!(Gate::Roth.is_off(&app.db).unwrap());
+
+        press(&mut app, KeyCode::Char('e'));
+        press(&mut app, KeyCode::Enter);
+        assert!(app.modal.is_none(), "{}", app.status);
+        assert!(Gate::Roth.is_off(&app.db).unwrap());
+
+        let lego = goal_named(&app, "Lego");
+        press(&mut app, KeyCode::Char('e'));
+        press(&mut app, KeyCode::Esc);
+        walk_until!(
+            matches!(&app.modal, Some(Modal::Destination(c)) if matches!(
+                c.selected(), Some(destination::Choice::Goal { id, .. }) if *id == lego)),
+            press(&mut app, KeyCode::Down)
+        );
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(setting::get(&app.db, Gate::Roth.key()).unwrap(), Some(lego));
+        assert!(!Gate::Roth.is_off(&app.db).unwrap());
+        assert_eq!(app.planning.selected().unwrap().value, "0/1,000");
+    }
+
+    #[test]
+    fn either_arrow_on_a_gate_switches_it_off_and_back_on() {
+        let mut app = planning_app();
+        let lego = goal_named(&app, "Lego");
+        setting::set(&app.db, Gate::Roth.key(), lego).unwrap();
+        app.reload().unwrap();
+        cursor_to_gate(&mut app, Gate::Roth);
+        let profile = active_name(&app);
+        for arrow in [KeyCode::Left, KeyCode::Right] {
+            assert_eq!(app.planning.selected().unwrap().value, "0/1,000");
+            press(&mut app, arrow);
+            assert_eq!(app.planning.selected().unwrap().value, "off");
+            assert_eq!(app.status, "Roth gate off");
+            press(&mut app, arrow);
+            assert_eq!(app.status, "Roth gate on");
+        }
+        assert_eq!(app.planning.selected().unwrap().value, "0/1,000");
+        assert_eq!(setting::get(&app.db, Gate::Roth.key()).unwrap(), Some(lego));
+        assert_eq!(active_name(&app), profile);
+    }
+
+    #[test]
+    fn an_arrow_on_a_gate_with_no_goal_says_how_to_choose_one() {
+        let mut app = planning_app();
+        setting::clear(&app.db, Gate::Roth.key()).unwrap();
+        app.reload().unwrap();
+        cursor_to_gate(&mut app, Gate::Roth);
+        press(&mut app, KeyCode::Right);
+        assert!(app.status.contains("has no goal"), "{}", app.status);
+        assert!(!Gate::Roth.is_off(&app.db).unwrap());
     }
 
     #[test]

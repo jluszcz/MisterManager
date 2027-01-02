@@ -251,8 +251,8 @@ the code. The same rule governs each module `AGENTS.md` against the code beneath
   `split` (a goal it lands in is recreated, so the import finds that again by name or makes the split
   a withdrawal and says so), `split_share`, `holding`,
   `fund_mix`, `holding_snapshot`, `retirement_plan`. `setting` is cleared, so `mm import` carries across by hand the
-  keys the sheet does not hold (`Source`, `INVESTMENT_ACCOUNT`, the gate priority
-  and names). `balance_snapshot` is cleared although the import never writes it, because every figure
+  keys the sheet does not hold (`Source`, `INVESTMENT_ACCOUNT`, the gate priority,
+  names and switches). `balance_snapshot` is cleared although the import never writes it, because every figure
   in it was read off the ledger the replace throws away; `mm import` re-takes it.
 - **`goal.favorite`, `goal.floating` and `goal.note` are the owner's, and a `--replace` loses all
   three** with the goals themselves — goal names are not unique, so there is no key to re-attach

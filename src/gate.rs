@@ -63,6 +63,28 @@ impl Gate {
         }
     }
 
+    /// The key holding whether the owner has switched this gate off while
+    /// keeping the goal it names. Unset is on.
+    fn off_key(self) -> Key<bool> {
+        match self {
+            Gate::EmergencyFund => Key::new("planning.gate_off.emergency"),
+            Gate::Roth => Key::new("planning.gate_off.roth"),
+        }
+    }
+
+    pub fn is_off(self, db: &Db) -> Result<bool> {
+        setting::get_or(db, self.off_key(), false)
+    }
+
+    /// The write alone. `plan::toggle_gate` is what checks that the waterfall
+    /// can still be computed with the gate back on.
+    pub fn set_off(self, db: &Db, off: bool) -> Result<()> {
+        match off {
+            true => setting::set(db, self.off_key(), true),
+            false => setting::clear(db, self.off_key()),
+        }
+    }
+
     /// The name the screens show for a gate the owner has not named.
     pub fn label(self) -> &'static str {
         match self {
@@ -299,7 +321,10 @@ mod tests {
     /// there and nothing else would catch it.
     #[test]
     fn every_gate_has_its_own_key() {
-        let mut keys: Vec<&str> = Gate::ALL.iter().map(|g| g.key().name()).collect();
+        let mut keys: Vec<&str> = Gate::ALL
+            .iter()
+            .flat_map(|g| [g.key().name(), g.name_key().name(), g.off_key().name()])
+            .collect();
         keys.sort_unstable();
         let before = keys.len();
         keys.dedup();
