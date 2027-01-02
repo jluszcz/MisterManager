@@ -3,7 +3,7 @@ use crate::money::Cents;
 use crate::rate::BasisPoints;
 use anyhow::{Context, Result, bail, ensure};
 use jluszcz_finance_utils::text_enum;
-use rusqlite::types::{FromSql, FromSqlResult, ToSqlOutput, ValueRef};
+use rusqlite::types::{Assign, FromSql, FromSqlResult, ValueRef};
 use rusqlite::{OptionalExtension, Result as SqlResult, Row, ToSql, params};
 
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
@@ -361,8 +361,8 @@ macro_rules! account_text {
         }
 
         impl ToSql for $name {
-            fn to_sql(&self) -> SqlResult<ToSqlOutput<'_>> {
-                self.0.to_sql()
+            fn to_sql(&self, assign: Assign<'_>) -> SqlResult<()> {
+                self.0.to_sql(assign)
             }
         }
 

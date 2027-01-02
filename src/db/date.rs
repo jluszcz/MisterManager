@@ -8,7 +8,7 @@
 use crate::calc::Month;
 use chrono::{Datelike, NaiveDate};
 use rusqlite::ToSql;
-use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ToSqlOutput, Type, ValueRef};
+use rusqlite::types::{Assign, FromSql, FromSqlError, FromSqlResult, Type, ValueRef};
 
 /// The format every stored date is written in.
 const FORMAT: &str = "%Y-%m-%d";
@@ -41,8 +41,8 @@ pub fn parse_opt(raw: Option<String>, column: usize) -> rusqlite::Result<Option<
 
 /// A month is stored as its first day, in the format every date column has.
 impl ToSql for Month {
-    fn to_sql(&self) -> rusqlite::Result<ToSqlOutput<'_>> {
-        Ok(ToSqlOutput::from(iso(self.first_day())))
+    fn to_sql(&self, assign: Assign<'_>) -> rusqlite::Result<()> {
+        iso(self.first_day()).to_sql(assign)
     }
 }
 

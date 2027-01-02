@@ -81,4 +81,6 @@ about a figure, one of them is wrong.
 - **The page is minified on the way to the disk, not on the way out of `html`**, so the page-level
   tests assert against what `html` built rather than against the minifier. The minifier is aggressive,
   so `minification_keeps_the_payload_and_the_renderer` is what proves the payload still parses back
-  to the same view beside a working script.
+  to the same view beside a working script. It also strips every line of `report.js` that starts
+  with `//` without parsing the script, so no line inside a multi-line template literal or block
+  comment may start with `//`.
